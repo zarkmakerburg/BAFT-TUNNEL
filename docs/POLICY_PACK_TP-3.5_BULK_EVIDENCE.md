@@ -338,3 +338,25 @@ so the run-to-run spread is unknown. Still **unmeasured**, and the reasons the i
 60-minute run; repeat runs for a spread; and the adaptive controller, which was off in every arm.
 No benefit is claimed for this row from this run: the scheduler rows delivered markedly less bulk
 goodput than the control on this path.
+
+## Why this row's bulk goodput is low: measured attribution (2026-11-28)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` (`success`) ran this row beside the same window with no scheduler and beside the 1 MiB and
+4 MiB points ([finding](POLICY_PACK_BULK_GOODPUT_FINDING.md)):
+
+| arm | window | quantum / cap | sink goodput | p50 | p95 | samples |
+|---|---|---|---|---|---|---|
+| control (pack off) | 4 MiB | — | 18.07 MiB/s | 144,253 µs | 279,155 µs | 31 |
+| `window/2097152` (no scheduler) | 2 MiB | — | 10.07 MiB/s | 140,875 µs | 238,132 µs | 61 |
+| `bulk/1` (this row) | 2 MiB | 64 KiB / 256 KiB | 12.62 MiB/s | 113,457 µs | 151,978 µs | 55 |
+| `window/1048576` | 1 MiB | — | 6.54 MiB/s | 111,284 µs | 159,605 µs | 112 |
+
+**The delivered-goodput item this record listed as not measured is now measured on this path**, and
+it is the window's: 12.62 MiB/s against 18.07 unmanaged (70%), tracking window size rather than the
+row's quantum (2 MiB ÷ 0.158 s ≈ 12.6). The row beats the window-only 2 MiB arm by 25% in the same
+run, but that arm's own p50 was 140.9 ms against the row's 113.5 ms — a slower path window, not a
+mechanism — so the gap is recorded, not credited. Widen the window and the goodput rises
+proportionally (1 MiB → 6.54, 4 MiB → 18.07), which is the one lever this row has and the reason its
+stated purpose still holds: at 2 MiB it is the only row that keeps most of the unmanaged throughput
+(~106 Mbit/s) on a ~110 ms path.

@@ -293,3 +293,23 @@ so the run-to-run spread is unknown. Still **unmeasured**, and the reasons the i
 60-minute run; repeat runs for a spread; and the adaptive controller, which was off in every arm.
 No benefit is claimed for this row from this run: the scheduler rows delivered markedly less bulk
 goodput than the control on this path.
+
+## Why this row's bulk goodput is low: measured attribution (2026-11-28)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` (`success`) ran this row beside the same window with no scheduler
+([finding](POLICY_PACK_BULK_GOODPUT_FINDING.md)):
+
+| arm | window | quantum / cap | sink goodput | p50 | p95 | samples |
+|---|---|---|---|---|---|---|
+| `window/524288` (no scheduler) | 512 KiB | — | 3.62 MiB/s | 109,367 µs | 135,975 µs | 210 |
+| `streaming/1` (this row) | 512 KiB | 32 KiB / 128 KiB | 3.59 MiB/s | 110,546 µs | 152,134 µs | 210 |
+| `window/262144` | 256 KiB | — | 1.83 MiB/s | 109,320 µs | 140,716 µs | 414 |
+
+The row is its window: 0.8% below the window-only arm and almost exactly twice the 256 KiB arm,
+i.e. one window's worth of bytes per round trip. Its doubled quantum and cap cost nothing
+measurable. So "sustained medium-bitrate delivery" is real on this path but capped by the *window*,
+not by the row's parameters: ~30 Mbit/s (3.6 MiB/s) at 512 KiB against ~152 Mbit/s unmanaged. That
+is the price of the bound, not of Streaming, and it is the number an operator choosing this row for
+a ~30 Mbit/s stream should expect — with the loaded p50 still ~110 ms, i.e. roughly the path's own
+round-trip time, which is the trade the row is defined to make.

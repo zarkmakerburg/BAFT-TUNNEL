@@ -281,3 +281,24 @@ so the run-to-run spread is unknown. Still **unmeasured**, and the reasons the i
 60-minute run; repeat runs for a spread; and the adaptive controller, which was off in every arm.
 No benefit is claimed for this row from this run: the scheduler rows delivered markedly less bulk
 goodput than the control on this path.
+
+## Why this row's bulk goodput is low: measured attribution (2026-11-28)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` (`success`) put this row beside arms that hold one parameter at a time
+([finding](POLICY_PACK_BULK_GOODPUT_FINDING.md)):
+
+| arm | window | quantum / cap | sink goodput | p50 | p95 | samples |
+|---|---|---|---|---|---|---|
+| `window/262144` (no scheduler) | 256 KiB | — | 1.83 MiB/s | 109,320 µs | 140,716 µs | 414 |
+| `gaming/1` | 256 KiB | 4 KiB / 16 KiB | 1.76 MiB/s | 109,764 µs | 150,314 µs | 426 |
+| `trading/1` (this row) | 256 KiB | 2 KiB / 8 KiB | 1.79 MiB/s | 109,212 µs | 145,479 µs | 422 |
+| `sched/16384/65536` | 256 KiB | 16 KiB / 64 KiB | 1.78 MiB/s | 110,552 µs | 147,751 µs | 422 |
+
+The 2 KiB quantum — the finest interleaving the pack can produce — delivered 1.79 MiB/s against
+1.83 for the same window with no scheduler at all: no measurable cost, and no measurable gain, from
+the interleaving itself. Its loaded p50 (109,212 µs) is also the lowest of the 256 KiB group, by
+about 0.5% against window-only, which is inside the spread and is not a claim. The row's throughput
+is the carrier floor's throughput. This makes the question the earlier record put to the LAB
+sharper: Trading is not worse than Balanced on this path, it is the same, and the CPU-per-MB cost
+measured in the harness is still unmeasured here.
