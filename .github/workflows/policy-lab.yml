@@ -47,7 +47,7 @@ on:
         description: Space-separated arms; first "control", then profile ids and/or mechanism arms (window/<bytes>, sched/<quantum>/<cap>)
         required: false
         type: string
-        default: 'control balanced/1 gaming/1 trading/1 streaming/1 bulk/1'
+        default: 'control balanced/1 gaming/1 trading/1 streaming/1 bulk/1 idle-RTT'
 
 permissions:
   contents: read
