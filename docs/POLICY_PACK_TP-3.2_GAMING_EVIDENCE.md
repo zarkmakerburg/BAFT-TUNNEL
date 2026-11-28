@@ -232,3 +232,23 @@ so the run-to-run spread is unknown. Still **unmeasured**, and the reasons the i
 60-minute run; repeat runs for a spread; and the adaptive controller, which was off in every arm.
 No benefit is claimed for this row from this run: the scheduler rows delivered markedly less bulk
 goodput than the control on this path.
+
+## Why this row's bulk goodput is low: measured attribution (2026-11-28)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` (`success`) ran this row beside arms that hold one parameter at a time on the same two
+hosts, to answer which of the row's three numbers costs the bulk flow its throughput
+([finding](POLICY_PACK_BULK_GOODPUT_FINDING.md)):
+
+| arm | window | quantum / cap | sink goodput | p50 | p95 | samples |
+|---|---|---|---|---|---|---|
+| `window/262144` (no scheduler) | 256 KiB | — | 1.83 MiB/s | 109,320 µs | 140,716 µs | 414 |
+| `sched/16384/65536` | 256 KiB | 16 KiB / 64 KiB | 1.78 MiB/s | 110,552 µs | 147,751 µs | 422 |
+| `gaming/1` (this row) | 256 KiB | 4 KiB / 16 KiB | 1.76 MiB/s | 109,764 µs | 150,314 µs | 426 |
+| `trading/1` (2 KiB / 8 KiB) | 256 KiB | 2 KiB / 8 KiB | 1.79 MiB/s | 109,212 µs | 145,479 µs | 422 |
+
+So the row reproduces the window-only arm within 4%, and an eightfold change in quantum and cap
+across the three rows moves nothing. The cost is the 256 KiB in-flight window (one window per
+round trip), not the small quantum and cap this profile is defined by; the row's queueing claim is
+therefore still unrefuted, and still unproven at any window above the carrier floor. Nothing in this
+row's numbers changed, and no benefit is claimed.

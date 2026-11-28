@@ -424,3 +424,28 @@ Phases 0-5 as in the plan. The pack starts only after Stable 0.2.0 and must not 
 - Separate engines per use case (duplication, larger attack surface).
 - Kernel tc/qdisc shaping (needs `CAP_NET_ADMIN`, rejected by owner in ADR-0030).
 - Traffic classification by payload inspection (privacy, complexity, fragile).
+
+## Implementation note 2026-11-28: why the rows lose bulk goodput (LAB, mechanism arms)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` separated the three parameters a row changes at once, on the same two LAB hosts, by
+measuring the window **without** a scheduler (`window/<bytes>`) beside the rows and the scheduler at
+the default window (`sched/<quantum>/<cap>`). Full table, arithmetic and limits:
+[POLICY_PACK_BULK_GOODPUT_FINDING.md](POLICY_PACK_BULK_GOODPUT_FINDING.md).
+
+- **The window is the whole cost.** At 256 KiB the window-only arm delivered 1.83 MiB/s and the
+  three 256 KiB rows delivered 1.76-1.79 (−2% to −4%); at 512 KiB 3.62 against Streaming's 3.59
+  (−0.8%). Goodput ≈ window ÷ 0.137 s up to 512 KiB, i.e. one window's worth of bytes per round
+  trip.
+- **Arbitration, quantum and cap are invisible on this path.** Rows differing 8× in quantum and cap
+  at one window sit inside a 1.7% band.
+- **This is decision 4's and decision 15's expected consequence, not a defect.** ADR-0048 decision 4
+  chose the per-stream window as the in-flight bound and left real-path goodput under it unclaimed;
+  this run claims it. No product code changed.
+- **The consequence for the rows:** on a ~110 ms path, enabling the pack at 256 KiB keeps ~10% of the
+  unmanaged bulk throughput and Streaming at 512 KiB keeps ~30%. That is why decision 2's "off by
+  default" is load-bearing, why no row may be offered for bulk traffic on such a path, and why any
+  fix belongs to a new carrier decision (a BDP-aware/adaptive window or a larger floor), not to the
+  pack. The rows and their numbers are unchanged; no profile gains a benefit claim from this.
+- **Evidence level:** LAB, one run per arm, TCP/Yamux `tcp-tls` only; `noise-tcp` and the datagram
+  carrier remain unmeasured.
