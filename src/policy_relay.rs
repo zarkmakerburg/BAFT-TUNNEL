@@ -99,7 +99,17 @@ impl PolicyRelay {
     /// no profile this is exactly the switch's own numbers, so the default path is unchanged.
     pub(crate) fn from_env_and_profile(profile: Option<PolicyProfile>) -> Option<Self> {
         let value = std::env::var(ENV_POLICY).ok()?;
-        Self::resolve(&value, profile)
+        let relay = Self::resolve(&value, profile)?;
+        // A configured profile prints its own line from [`PolicySession`], which knows the
+        // adaptive flag. A switch used without a profile has no session (and `window-cap` has no
+        // scheduler at all), so it states its numbers here: without that, "the bound applied" and
+        // "the switch was ignored" look identical from outside, which is exactly what a
+        // mechanism measurement has to tell apart.
+        if profile.is_none() {
+            static SWITCH: std::sync::Once = std::sync::Once::new();
+            SWITCH.call_once(|| eprintln!("{}", relay.switch_summary()));
+        }
+        Some(relay)
     }
 
     /// Pure form of [`Self::from_env_and_profile`]: the switch decides *whether* the pack runs, a
@@ -186,6 +196,33 @@ impl PolicyRelay {
                 max_queued_bytes: cap,
             }),
         })
+    }
+}
+
+impl PolicyRelay {
+    /// The line for a switch that runs the pack **without** a configured profile: the mechanism and
+    /// the numbers actually in use. A profile row's line comes from [`engaged_summary`]; this one
+    /// deliberately leaves `profile` as `none` so no reader can mistake it for a measured row.
+    pub(crate) fn switch_summary(&self) -> String {
+        let (quantum, cap) = match self.scheduler {
+            Some(config) => (
+                config.quantum_bytes.to_string(),
+                config.max_queued_bytes.to_string(),
+            ),
+            None => ("none".to_string(), "none".to_string()),
+        };
+        format!(
+            "policy pack engaged: profile=none window_bytes={} quantum_bytes={} max_queued_bytes={} \
+             adaptive=off mechanism={}",
+            self.stream_window,
+            quantum,
+            cap,
+            if self.scheduler.is_some() {
+                "sched"
+            } else {
+                "window-cap"
+            }
+        )
     }
 }
 
@@ -686,6 +723,31 @@ mod tests {
         // M1's relay-level credit budget was rejected by the experiments; it is not a switch.
         assert_eq!(PolicyRelay::parse("credit-budget:65536"), None);
         assert_eq!(PolicyRelay::parse("on"), None);
+    }
+
+    #[test]
+    fn a_switch_without_a_profile_states_its_own_numbers_and_claims_no_row() {
+        // The LAB isolates a profile's numbers by running the same bound with no profile at all,
+        // so this line has to name the mechanism and the real numbers while saying plainly that
+        // no row was involved.
+        let window = PolicyRelay::parse("window-cap:524288").expect("window-cap");
+        assert_eq!(
+            window.switch_summary(),
+            "policy pack engaged: profile=none window_bytes=524288 quantum_bytes=none \
+             max_queued_bytes=none adaptive=off mechanism=window-cap"
+        );
+        let sched = PolicyRelay::parse("sched:2048:8192").expect("sched");
+        assert_eq!(
+            sched.switch_summary(),
+            "policy pack engaged: profile=none window_bytes=262144 quantum_bytes=2048 \
+             max_queued_bytes=8192 adaptive=off mechanism=sched"
+        );
+        // It must never be mistakable for a profile row: the profile arms' line names the id.
+        assert!(sched.switch_summary().starts_with("policy pack engaged: profile=none "));
+        assert_ne!(
+            sched.switch_summary(),
+            engaged_summary(PolicyProfile::Balanced, false)
+        );
     }
 
     #[test]

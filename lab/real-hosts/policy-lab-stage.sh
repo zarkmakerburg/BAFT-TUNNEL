@@ -74,6 +74,7 @@ done
 read -r -a ARM_LIST <<<"$ARMS"
 [[ "${ARM_LIST[0]}" == control ]] || die "the first arm must be the control"
 PROFILE_ARMS=0
+MECH_ARMS=0
 ARM_SEEN=" "
 for arm in "${ARM_LIST[@]}"; do
   # Every arm's evidence lives in files named after it. A repeated arm would read the previous
@@ -83,10 +84,50 @@ for arm in "${ARM_LIST[@]}"; do
   if [[ "$arm" == control ]]; then
     continue
   fi
-  [[ "$arm" =~ ^(balanced|gaming|trading|streaming|bulk)/1$ ]] || die "unknown arm '$arm'"
-  PROFILE_ARMS=$(( PROFILE_ARMS + 1 ))
+  if [[ "$arm" =~ ^(balanced|gaming|trading|streaming|bulk)/1$ ]]; then
+    PROFILE_ARMS=$(( PROFILE_ARMS + 1 ))
+    continue
+  fi
+  # Mechanism arms exist to separate the causes behind a profile's numbers: the same per-stream
+  # window with no scheduler (`window/<bytes>`), and the scheduler at the default window
+  # (`sched/<quantum>/<cap>`). They are not profiles and are never reported as a triple.
+  if [[ "$arm" =~ ^window/([0-9]+)$ ]]; then
+    window_bytes="${BASH_REMATCH[1]}"
+    (( window_bytes >= 262144 && window_bytes <= 4194304 )) || die "window arm '$arm' must be 262144-4194304"
+    (( window_bytes % 1024 == 0 )) || die "window arm '$arm' must be a whole number of KiB"
+    MECH_ARMS=$(( MECH_ARMS + 1 ))
+    continue
+  fi
+  if [[ "$arm" =~ ^sched/([0-9]+)/([0-9]+)$ ]]; then
+    quantum="${BASH_REMATCH[1]}"
+    cap="${BASH_REMATCH[2]}"
+    (( quantum >= 1024 && quantum <= 262144 )) || die "sched arm '$arm' quantum must be 1024-262144"
+    (( cap >= quantum && cap <= 1048576 )) || die "sched arm '$arm' cap must be quantum-1048576"
+    MECH_ARMS=$(( MECH_ARMS + 1 ))
+    continue
+  fi
+  die "unknown arm '$arm'"
 done
-(( PROFILE_ARMS >= 1 )) || die "need at least one profile arm beside the control"
+(( PROFILE_ARMS + MECH_ARMS >= 1 )) || die "need at least one profile or mechanism arm beside the control"
+
+# The switch and the config field are different things, and an arm is one or the other: a profile
+# row is selected by `policy.profile`, while a mechanism arm can only be asked for through the
+# switch, which is also why only a mechanism arm can run a window with no scheduler.
+arm_switch() { # arm -> the BAFT_TUNNEL_POLICY_PACK value, empty for the control
+  case "$1" in
+    control) echo "" ;;
+    window/*) echo "window-cap:${1#window/}" ;;
+    sched/*) echo "${1//\//:}" ;;
+    *) echo "sched" ;;
+  esac
+}
+arm_kind() { # arm -> control | profile | mechanism
+  case "$1" in
+    control) echo control ;;
+    balanced/1|gaming/1|trading/1|streaming/1|bulk/1) echo profile ;;
+    *) echo mechanism ;;
+  esac
+}
 
 BINARY_SHA="$(sha256sum "$POLICY_LAB_BINARY" | awk '{print $1}')"
 pin() { openssl x509 -in "$1" -outform DER | sha256sum | awk '{print $1}'; }
@@ -244,7 +285,9 @@ done
 # Written here and streamed to the host so the JSON is reviewable in this script's structure.
 write_config() { # arm mode outfile
   local arm="$1" mode="$2" out="$3" policy=""
-  [[ "$arm" != control ]] && policy=",\"policy\":{\"profile\":\"$arm\"}"
+  # Only a profile arm carries the config field; a mechanism arm must not, or it would silently
+  # become the very profile row it is meant to be compared against.
+  [[ "$(arm_kind "$arm")" == profile ]] && policy=",\"policy\":{\"profile\":\"$arm\"}"
   if [[ "$mode" == serve ]]; then
     cat >"$out" <<EOF
 {
@@ -319,8 +362,9 @@ CONTROL_LINE=""
 FAILED=0
 for arm in "${ARM_LIST[@]}"; do
   label="${arm//\//-}"   # balanced/1 -> balanced-1 for filenames; $arm stays the profile id
-  pack=sched
-  if [[ "$arm" == control ]]; then pack=off; fi
+  KIND="$(arm_kind "$arm")"
+  SWITCH="$(arm_switch "$arm")"
+  pack="${SWITCH:-off}"
   write_config "$arm" serve "$WORK/serve.json"
   write_config "$arm" forward "$WORK/forward.json"
   copy_to_host abroad "$WORK/serve.json" "$REMOTE_DIR/serve.json" || die "config copy failed"
@@ -343,14 +387,14 @@ for arm in "${ARM_LIST[@]}"; do
       --idle 30 --json sink-$label.json > server-$label.log 2>&1 < /dev/null &
     for n in \$(seq 1 40); do grep -q listening server-$label.log 2>/dev/null && exit 0; sleep 0.25; done
     exit 1" >/dev/null || die "sink did not start on abroad for $arm"
-  if [[ "$pack" == sched ]]; then
+  if [[ "$pack" != off ]]; then
     ssh_host abroad "set -eu; cd '$REMOTE_DIR'
-      BAFT_TUNNEL_POLICY_PACK=sched setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config serve.json --confirm \
+      BAFT_TUNNEL_POLICY_PACK='$SWITCH' setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config serve.json --confirm \
         > serve-$label.log 2>&1 < /dev/null &
       sleep 2; ss -ltnH | awk '{print \$4}' | grep -qE ':$TP\$'" >/dev/null ||
       die "listener did not open $TP on abroad for $arm"
     ssh_host iran "set -eu; cd '$REMOTE_DIR'
-      BAFT_TUNNEL_POLICY_PACK=sched setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config forward.json --confirm \
+      BAFT_TUNNEL_POLICY_PACK='$SWITCH' setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config forward.json --confirm \
         > forward-$label.log 2>&1 < /dev/null &
       sleep 2; ss -ltnH | awk '{print \$4}' | grep -qE ':$ENTRY_PORT\$'" >/dev/null ||
       die "joiner did not open $ENTRY_PORT on iran for $arm"
@@ -451,7 +495,9 @@ PY
   probe_total="$(json_value "$WORK/probe-$label.json" samples_total)"
   sender_mibs="$(json_value "$WORK/send-$label.json" sender_MiB_per_s)"
 
-  line="POLICY_LAB_ARM arm=$label profile=$([[ $arm == control ]] && echo none || echo "$arm") pack=$pack pack_engaged=$engaged_both engine=tcp-tls carrier=tcp bytes=$BULK_BYTES delivered_bytes=${delivered:-0} sink_secs=${sink_secs:-none} sink_MiB_per_s=${sink_mibs:-none} sender_MiB_per_s=${sender_mibs:-none} interactive_p50_us=${probe_p50:-none} interactive_p95_us=${probe_p95:-none} probe_samples=${probe_ok:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=${probe_bulk_window:-unknown} probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=${sink_echo_streams:-0} sha_match=$sha_ok evidence=LAB"
+  profile_field=none
+  [[ "$KIND" == profile ]] && profile_field="$arm"
+  line="POLICY_LAB_ARM arm=$label kind=$KIND switch=$pack profile=$profile_field pack=$pack pack_engaged=$engaged_both engine=tcp-tls carrier=tcp bytes=$BULK_BYTES delivered_bytes=${delivered:-0} sink_secs=${sink_secs:-none} sink_MiB_per_s=${sink_mibs:-none} sender_MiB_per_s=${sender_mibs:-none} interactive_p50_us=${probe_p50:-none} interactive_p95_us=${probe_p95:-none} probe_samples=${probe_ok:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=${probe_bulk_window:-unknown} probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=${sink_echo_streams:-0} sha_match=$sha_ok evidence=LAB"
   echo "$line"
   [[ "$arm" == control ]] && CONTROL_LINE="$line"
   if (( sha_ok != 1 )); then FAILED=1; fi
@@ -489,4 +535,4 @@ if (( FAILED != 0 )); then
   echo "POLICY_LAB_RESULT result=fail arms=${#ARM_LIST[@]} binary_sha256=$BINARY_SHA (a measured arm did not deliver its bytes or its interactive sample; see the lines above)" >&2
   exit 1
 fi
-echo "POLICY_LAB_RESULT result=pass arms=${#ARM_LIST[@]} control=off measured_triples=$((${#ARM_LIST[@]} - 1)) binary_sha256=$BINARY_SHA runner_dir=$REMOTE_DIR (engine=tcp-tls carrier=TCP/Yamux profile rows above; LAB evidence for this path and window only)"
+echo "POLICY_LAB_RESULT result=pass arms=${#ARM_LIST[@]} control=off profile_arms=$PROFILE_ARMS mechanism_arms=$MECH_ARMS binary_sha256=$BINARY_SHA runner_dir=$REMOTE_DIR (engine=tcp-tls carrier=TCP/Yamux profile rows and mechanism arms above; LAB evidence for this path and window only)"
