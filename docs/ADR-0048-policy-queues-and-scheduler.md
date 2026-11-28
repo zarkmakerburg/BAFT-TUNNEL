@@ -240,3 +240,22 @@ leaves the rotation without stopping the survivors).
 - M2 as specified: pacing the receiving sink does not change what already sits in the sender's window (measured equal to Baseline).
 - M3 alone: the queue is above the socket, so clamping the socket buffer changes nothing (measured equal to Baseline).
 - Choosing a mechanism before measuring all three.
+
+## Follow-up measurement 2026-11-28 (LAB): the window's goodput cost, quantified
+
+Decision 4's reservation — "real-path goodput under a smaller window (bandwidth-delay product) still
+needs a delay model and is not claimed" — is now measured on the two-host LAB, and it confirms the
+mechanism rather than contradicting the choice. Run
+[46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` ran the per-stream window alone (`window-cap:<bytes>`, no scheduler) beside the scheduler
+at the same windows: 256 KiB 1.83 MiB/s window-only against 1.78 with the arbiter, 512 KiB 3.62
+against 3.59, and goodput ≈ window ÷ 0.137 s up to 512 KiB, which is one window per round trip. The
+scheduler therefore adds nothing measurable to the bound's cost, and the 4 MiB unmanaged path
+(control, 18.07 MiB/s) is the same law at a larger numerator. Table, arithmetic and limits:
+[POLICY_PACK_BULK_GOODPUT_FINDING.md](POLICY_PACK_BULK_GOODPUT_FINDING.md).
+
+What that changes here: nothing in the code or the default. It strengthens the default decision —
+a 256 KiB bound costs about 90% of bulk throughput on a ~110 ms path, so "off unless an operator
+chooses a row" is the only defensible default — and it turns "a smaller window's goodput cost" from
+an open question into a known cost that a future carrier-level decision (BDP-aware or adaptive
+window, or a larger floor) would have to beat. One run per arm, one path, TCP carrier only.

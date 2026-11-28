@@ -1,6 +1,6 @@
 # TP-3.5 Bulk profile: per-tuple evidence record
 
-**Status: harness evidence only (`simulated`); the profile is not measured and not accepted.**
+**Status: `(tcp-tls, TCP/Yamux, `bulk/1`)` is `measured` on the two-host LAB (2026-11-28, run 46150559605); every other tuple is unmeasured and the item stays open.**
 Item: TP-3.5 (#237), `bulk/1`. Decision: [ADR-0031](ADR-0031-adaptive-traffic-policy-pack.md)
 decisions 15-20 and its TP-3.5 implementation note. Acceptance list:
 [ADAPTIVE_TRAFFIC_POLICY_PACK.md](ADAPTIVE_TRAFFIC_POLICY_PACK.md) §6, plus the item's own wording in
@@ -309,3 +309,54 @@ POLICY_EXPERIMENT {"profile_run":"tp-3.5","scenario":"relay_cpu_probe","mechanis
 
 Test summary: `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 485 filtered out;
 finished in 166.21s`.
+
+## LAB measurement of this profile on the real path (2026-11-28)
+
+Run [46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605) on `main` `d6dcf2c` is `success`. `lab/real-hosts/policy-lab-stage.sh` drove
+the two LAB hosts for six arms under `.github/workflows/policy-lab.yml`, which builds the binary
+from the dispatched `main` commit with `--features policy-pack`. This profile's arm was:
+
+```
+POLICY_LAB_ARM arm=bulk-1 profile=bulk/1 pack=sched pack_engaged=1 engine=tcp-tls carrier=tcp
+  bytes=134217728 delivered_bytes=134217728 sink_MiB_per_s=13.04 interactive_p50_us=111,374 interactive_p95_us=164,145
+  probe_samples=55 probe_bulk_window=True sha_match=1 evidence=LAB
+  policy pack engaged: profile=bulk/1 window_bytes=2097152 quantum_bytes=65536 max_queued_bytes=262144 adaptive=off
+```
+
+What that is: 128 MiB of a deterministic stream that the sink, behind the tunnel on the abroad
+host, hashed byte-exact (`sha_match=1`); a sink-clocked throughput of **13.04 MiB/s**; and 64-byte
+echo round trips from the Iran host, sampled **only inside the bulk window** (55 samples, p50
+**111,374 µs**, p95 **164,145 µs**), so the two flows competed for one tunnel session. The pack's own
+`policy pack engaged` line appeared on **both** hosts with the row above and `adaptive=off`; the
+control arm in the same run engaged nothing. For scale in that same run: control 19.44 MiB/s and
+125,836 µs p50; `balanced/1` 1.82 MiB/s and 110,634 µs.
+
+So `(tcp-tls, TCP/Yamux, bulk/1)` is **`measured` for this path and window**, once — one run,
+so the run-to-run spread is unknown. Still **unmeasured**, and the reasons the item stays open:
+`(noise-tcp, TCP, bulk/1)`; the UDP/datagram carrier, which has no arm in this harness at all
+(**NOT TESTED**, not approximated); loss and jitter/impairment (no shaper on this path); RSS; the
+60-minute run; repeat runs for a spread; and the adaptive controller, which was off in every arm.
+No benefit is claimed for this row from this run: the scheduler rows delivered markedly less bulk
+goodput than the control on this path.
+
+## Why this row's bulk goodput is low: measured attribution (2026-11-28)
+
+Run [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) on `main`
+`993b0f1` (`success`) ran this row beside the same window with no scheduler and beside the 1 MiB and
+4 MiB points ([finding](POLICY_PACK_BULK_GOODPUT_FINDING.md)):
+
+| arm | window | quantum / cap | sink goodput | p50 | p95 | samples |
+|---|---|---|---|---|---|---|
+| control (pack off) | 4 MiB | — | 18.07 MiB/s | 144,253 µs | 279,155 µs | 31 |
+| `window/2097152` (no scheduler) | 2 MiB | — | 10.07 MiB/s | 140,875 µs | 238,132 µs | 61 |
+| `bulk/1` (this row) | 2 MiB | 64 KiB / 256 KiB | 12.62 MiB/s | 113,457 µs | 151,978 µs | 55 |
+| `window/1048576` | 1 MiB | — | 6.54 MiB/s | 111,284 µs | 159,605 µs | 112 |
+
+**The delivered-goodput item this record listed as not measured is now measured on this path**, and
+it is the window's: 12.62 MiB/s against 18.07 unmanaged (70%), tracking window size rather than the
+row's quantum (2 MiB ÷ 0.158 s ≈ 12.6). The row beats the window-only 2 MiB arm by 25% in the same
+run, but that arm's own p50 was 140.9 ms against the row's 113.5 ms — a slower path window, not a
+mechanism — so the gap is recorded, not credited. Widen the window and the goodput rises
+proportionally (1 MiB → 6.54, 4 MiB → 18.07), which is the one lever this row has and the reason its
+stated purpose still holds: at 2 MiB it is the only row that keeps most of the unmanaged throughput
+(~106 Mbit/s) on a ~110 ms path.
