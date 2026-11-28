@@ -47,6 +47,16 @@ grep -F '(( PROFILE_ARMS + MECH_ARMS >= 1 ))' "$stage" >/dev/null
 grep -F 'balanced/1|gaming/1|trading/1|streaming/1|bulk/1) echo profile' "$stage" >/dev/null
 grep -F 'window/*) echo "window-cap:${1#window/}"' "$stage" >/dev/null
 grep -F '${1//\//:}' "$stage" >/dev/null
+# the quantum-isolating arm exists, keeps its window explicit, and reaches the switch as
+# `window-sched:<window>:<quantum>:<cap>` rather than through the default-window `sched` path
+grep -F 'winsched/*) rest="${1#winsched/}"' "$stage" >/dev/null
+grep -F 'echo "window-sched:${rest//\//:}"' "$stage" >/dev/null
+grep -F 'winsched arm '\''$arm'\'' quantum must be 1024-window' "$stage" >/dev/null
+grep -F 'winsched arm '\''$arm'\'' window must be 262144-4194304' "$stage" >/dev/null
+grep -F 'winsched arm '\''$arm'\'' cap must be quantum-1048576' "$stage" >/dev/null
+# the window-sched value the arm maps to is the product's own grammar, so a rename here cannot
+# silently become an unknown switch value that the binary ignores
+grep -F 'window-sched:<bytes>[:<quantum>[:<cap>]]' "$root/src/policy_relay.rs" >/dev/null
 grep -F '[[ "$(arm_kind "$arm")" == profile ]] && policy=' "$stage" >/dev/null
 grep -F '[[ "$KIND" == profile ]] && profile_field="$arm"' "$stage" >/dev/null
 grep -F 'profile_arms=$PROFILE_ARMS mechanism_arms=$MECH_ARMS' "$stage" >/dev/null
@@ -115,6 +125,22 @@ grep -F "could not read an engagement log" "$stage" >/dev/null
 # a measured arm that did not deliver its bytes fails the run
 grep -F 'if (( sha_ok != 1 )); then FAILED=1; fi' "$stage" >/dev/null
 grep -F 'exit 1' "$stage" >/dev/null
+
+# --- the arm grammar maps to the product's switch values, exercised rather than grepped --------
+eval "$(sed -n '/^arm_switch() {/,/^}/p' "$stage")"
+for pair in "control|" "window/262144|window-cap:262144" \
+            "sched/16384/65536|sched:16384:65536" \
+            "winsched/2097152/65536/262144|window-sched:2097152:65536:262144" \
+            "winsched/2097152/8192/32768|window-sched:2097152:8192:32768"; do
+  arm="${pair%%|*}"
+  want="${pair#*|}"
+  got="$(arm_switch "$arm")"
+  [[ "$got" == "$want" ]] || {
+    echo "arm_switch '$arm' produced '$got', expected '$want'" >&2
+    exit 1
+  }
+done
+unset arm want got
 
 # --- cleanup kills only this run's directory --------------------------------------------
 grep -F "pattern=\"/tmp/\${token}/\"" "$stage" >/dev/null
