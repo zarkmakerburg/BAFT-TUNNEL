@@ -32,6 +32,32 @@ AUTO_PAIR_ECHO_PORT=""
 [[ "$(id -u)" == 0 ]] || die "must run as root"
 [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || die "invalid candidate SHA-256"
 [[ "$REMOTE_DIR" =~ ^/tmp/baft-tunnel-e2e-[A-Za-z0-9._-]+$ ]] || die "invalid run directory"
+
+# A round can invoke this helper twice: once when the round finishes and once from the
+# stage's EXIT trap. The first pass removes the installation (including the config root and
+# the run directory), so the second pass must be a successful no-op instead of failing on an
+# absent config root. Exit 0 only when every artifact this helper owns is already gone; any
+# partial state still falls through to the strict, fail-closed checks below.
+installation_absent() {
+  local path
+  for path in "$UB" "$EB" /var/lib/baft-tunnel "$AGENT_STATE_DIR" /var/lib/baft-tunnel-control \
+    /run/baft-tunnel /usr/local/lib/baft-tunnel "$ENGINE_STORE" \
+    /etc/tmpfiles.d/baft-tunnel-control.conf; do
+    [[ ! -e "$path" && ! -L "$path" ]] || return 1
+  done
+  [[ -z "$(find "$UNIT_DIR" -mindepth 1 -name 'baft-tunnel*' -print -quit 2>/dev/null)" ]] || return 1
+  ! systemctl list-unit-files --no-legend 'baft-tunnel*' 2>/dev/null | grep -q '^baft-tunnel' || return 1
+  [[ -z "$(find /var/backups -maxdepth 1 \( -name 'baft-tunnel-install.*' -o -name 'baft-tunnel-backup.*' \) -print -quit 2>/dev/null)" ]] || return 1
+  for account in baft-tunnel baft-tunnel-agent; do
+    ! getent passwd "$account" >/dev/null 2>&1 || return 1
+    ! getent group "$account" >/dev/null 2>&1 || return 1
+  done
+  return 0
+}
+if installation_absent; then
+  echo 'auto-pair cleanup: installation already absent; nothing to remove'
+  exit 0
+fi
 [[ -d "$REMOTE_DIR" && ! -L "$REMOTE_DIR" ]] || die "run directory is missing or unsafe"
 [[ "$(stat -c '%U:%G %a' "$REMOTE_DIR")" == root:root\ 700 ]] || die "run directory ownership or mode changed"
 run_marker="$REMOTE_DIR/.baft-tunnel-e2e-run-owner"
@@ -42,6 +68,7 @@ run_marker="$REMOTE_DIR/.baft-tunnel-e2e-run-owner"
 [[ -d "$PKG" && ! -L "$PKG" ]] || die "package directory is missing or unsafe"
 [[ "$(stat -c '%U:%G' "$PKG")" == root:root ]] || die "package directory is not root-owned"
 [[ "$AGENT_STATE_DIR" == /var/lib/baft-tunnel-agent ]] || die "unexpected agent state directory"
+
 [[ -d "$EB" && ! -L "$EB" ]] || die "config root is missing or unsafe"
 [[ "$(stat -c '%U:%G %a' "$EB")" == root:baft-tunnel\ 750 ]] || die "config root ownership or mode changed"
 # This LAB never creates credential directories; preserve any that appear.
@@ -353,6 +380,9 @@ if [[ -d "$CONTROL_DIR" ]]; then
 elif [[ -e "$CONTROL_DIR" || -L "$CONTROL_DIR" ]]; then
   die "control path has an unexpected type; preserving it"
 fi
+# /run/baft-tunnel holds the control request directory and the control-manage socket
+# directory the product creates (tmpfiles entry plus baft-tunnel-control-manage@.socket).
+# scripts/uninstall.sh removes both; any other runtime resource is still refused.
 if [[ -d /run/baft-tunnel ]]; then
   # Exactly two children are the product's own: control (checked above) and manage. Both are
   # validated; any third entry stops the cleanup instead of being removed.
@@ -415,7 +445,44 @@ cmp -s "$REMOTE_DIR/expected-unit-files.txt" "$REMOTE_DIR/actual-unit-files.txt"
   die "unexpected top-level BAFT-TUNNEL unit files remain; preserving installation"
 cmp -s "$PKG/systemd/control/baft-tunnel-control.conf" /etc/tmpfiles.d/baft-tunnel-control.conf ||
   die "tmpfiles template changed; preserving installation"
-if find "$UNIT_DIR" -mindepth 2 -name 'baft-tunnel*' -print -quit | grep -q .; then
+# Per-instance systemd resources are expected at this point: the round enabled the agent,
+# its lifecycle path units, the manage socket and the tunnel instance for these instances,
+# and `install-agent-control.sh --remove` above clears only part of that. What must not exist
+# is a per-instance BAFT-TUNNEL resource that belongs to another instance, has an unknown
+# shape, or points outside the unit templates. uninstall.sh removes the rest below and its
+# result is asserted afterwards, so the product's own claim is still tested.
+instance_is_ours() {
+  local candidate=$1 instance
+  for instance in "${INSTANCES[@]}"; do
+    [[ "$candidate" == "$instance" ]] && return 0
+  done
+  return 1
+}
+foreign_instance_resources=()
+while IFS= read -r -d '' path; do
+  rel="${path#"$UNIT_DIR"/}"
+  if [[ "$rel" =~ ^(multi-user\.target\.wants|sockets\.target\.wants)/baft-tunnel[a-z-]*@([A-Za-z0-9_.-]+)\.(path|service|socket)$ ]]; then
+    instance="${BASH_REMATCH[2]}"
+    if [[ -L "$path" ]]; then
+      # `systemctl enable` may record either a relative (../baft-tunnel@.service) or an
+      # absolute (/etc/systemd/system/baft-tunnel@.service) target, so resolve the link
+      # and require the template it names to live in the unit directory itself.
+      resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+      case "$resolved" in
+        "$UNIT_DIR"/baft-tunnel*.service|"$UNIT_DIR"/baft-tunnel*.socket|"$UNIT_DIR"/baft-tunnel*.path) ;;
+        *) die "per-instance want points outside the unit templates: $rel; preserving installation" ;;
+      esac
+    fi
+  elif [[ "$rel" =~ ^baft-tunnel[a-z-]*@([A-Za-z0-9_.-]+)\.(service|socket|path)\.d(/.*)?$ ]]; then
+    instance="${BASH_REMATCH[1]}"
+  else
+    die "unexpected per-instance systemd resource: $rel; preserving installation"
+  fi
+  instance_is_ours "$instance" || foreign_instance_resources+=("$rel")
+done < <(find "$UNIT_DIR" -mindepth 2 -name 'baft-tunnel*' -print0)
+if (( ${#foreign_instance_resources[@]} > 0 )); then
+  printf 'auto-pair cleanup: per-instance resources for an instance outside this run remain:\n' >&2
+  printf '  %s\n' "${foreign_instance_resources[@]:0:20}" >&2
   die "unexpected per-instance systemd resources remain; preserving installation"
 fi
 
@@ -445,15 +512,25 @@ for account in baft-tunnel-agent baft-tunnel; do
   ! pgrep -u "$account" >/dev/null 2>&1 || die "$account process remains; preserving account"
 done
 
-userdel baft-tunnel-agent
-groupdel baft-tunnel-agent
+# `userdel` also removes a user-private group (USERGROUPS_ENAB), which is how Ubuntu and
+# Debian are shipped; deleting a group that is already gone would abort the cleanup under
+# `set -e`, and run 46110313716 failed exactly there after the account was removed. The
+# post-conditions below still require both the account and the group to be absent, so a
+# group that survives `userdel` is deleted here and a group that outlives both is still fatal.
+delete_account_and_group() {
+  local account=$1
+  userdel "$account"
+  if getent group "$account" >/dev/null 2>&1; then
+    groupdel "$account"
+  fi
+}
+delete_account_and_group baft-tunnel-agent
 service_group_before="$REMOTE_DIR/account-baft-tunnel.group.before"
 [[ -f "$service_group_before" && ! -L "$service_group_before" ]] || die "original service-group manifest is missing"
 [[ "$(stat -c '%U:%G %a' "$service_group_before")" == root:root\ 600 ]] || die "original service-group manifest ownership or mode changed"
 [[ "$(getent group baft-tunnel || true)" == "$(cat "$service_group_before")" ]] ||
   die "service group did not return to its original membership; preserving it"
-userdel baft-tunnel
-groupdel baft-tunnel
+delete_account_and_group baft-tunnel
 
 # Installer backups are removed only by exact path returned by this run, and only when empty.
 for backup_dir in "${BACKUP_DIRS[@]}"; do
@@ -464,7 +541,13 @@ for backup_dir in "${BACKUP_DIRS[@]}"; do
     scope_marker="$backup_dir/scope-binary"
     if [[ -e "$scope_marker" || -L "$scope_marker" ]]; then
       [[ -f "$scope_marker" && ! -L "$scope_marker" ]] || die "backup scope marker has an unexpected type"
-      [[ "$(stat -c '%U:%G %a' "$scope_marker")" == root:root\ 600 && ! -s "$scope_marker" ]] ||
+      # install.sh runs with umask 022, so the empty marker it writes is 0600 or 0644; the
+      # safety property is that it is root-owned, empty and not writable by group or other,
+      # not one exact mode string. The LAB failed on this in run 46111713482.
+      marker_meta="$(stat -c '%U:%G %a' "$scope_marker")"
+      marker_mode="${marker_meta##* }"
+      [[ "${marker_meta% *}" == root:root && ! -s "$scope_marker" ]] &&
+        (( (8#$marker_mode & 8#0022) == 0 )) ||
         die "backup scope marker changed; preserving backup"
       rm -f -- "$scope_marker"
     fi
