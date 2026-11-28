@@ -53,6 +53,8 @@ not_contains "$install_helper" 'agent --config'
 contains "$cleanup_helper" 'systemctl reset-failed "baft-tunnel@$instance.service"'
 contains "$cleanup_helper" 'rmdir -- "$backup_dir"'
 contains "$cleanup_helper" 'scope-binary'
+contains "$cleanup_helper" 'marker_mode="${marker_meta##* }"'
+contains "$cleanup_helper" '(( (8#$marker_mode & 8#0022) == 0 ))'
 contains "$cleanup_helper" 'backup contains unexpected pre-existing resources'
 contains "$cleanup_helper" 'pairing-state.json'
 contains "$cleanup_helper" 'installed-lib-dirs.txt'
@@ -62,6 +64,17 @@ contains "$cleanup_helper" 'unexpected agent state files remain'
 contains "$cleanup_helper" 'agent-token.sha256'
 contains "$cleanup_helper" 'package directory is not root-owned'
 contains "$cleanup_helper" 'config root ownership or mode changed'
+contains "$cleanup_helper" 'MANAGE_DIR=/run/baft-tunnel/manage'
+contains "$cleanup_helper" 'baft_runtime_children_known /run/baft-tunnel "$CONTROL_DIR" "$MANAGE_DIR"'
+contains "$cleanup_helper" 'baft_manage_dir_known "$MANAGE_DIR"'
+contains "$cleanup_helper" 'installation already absent; nothing to remove'
+not_contains "$cleanup_helper" 'rm -rf /run/baft-tunnel'
+contains "$cleanup_helper" 'instance_is_ours()'
+contains "$cleanup_helper" 'per-instance want points outside the unit templates'
+contains "$cleanup_helper" '"$UNIT_DIR"/baft-tunnel*.service'
+contains "$cleanup_helper" 'readlink -f -- "$path"'
+contains "$cleanup_helper" 'unexpected per-instance systemd resource: $rel; preserving installation'
+not_contains "$cleanup_helper" "-mindepth 2 -name 'baft-tunnel*' -print -quit"
 contains "$cleanup_helper" 'at least one explicit --instance is required'
 contains "$cleanup_helper" 'no run-owned installer backup path was supplied or recovered'
 contains "$cleanup_helper" 'unit remains active; preserving cleanup target'
@@ -138,8 +151,11 @@ contains "$stage" 'lab/real-hosts/auto-pair-cleanup-host.sh'
 not_contains "$cleanup_helper" 'rm -rf /run/baft-tunnel'
 bash "$root/lab/real-hosts/test-runtime-children.sh"
 
-agent_userdel_line="$(grep -nF 'userdel baft-tunnel-agent'  "$cleanup_helper" | cut -d: -f1)"
-service_userdel_line="$(grep -nF 'userdel baft-tunnel' "$cleanup_helper" | tail -1 | cut -d: -f1)"
+contains "$cleanup_helper" 'delete_account_and_group() {'
+contains "$cleanup_helper" 'if getent group "$account" >/dev/null 2>&1; then'
+not_contains "$cleanup_helper" 'groupdel baft-tunnel-agent'
+agent_userdel_line="$(grep -nF 'delete_account_and_group baft-tunnel-agent'  "$cleanup_helper" | cut -d: -f1)"
+service_userdel_line="$(grep -nF 'delete_account_and_group baft-tunnel' "$cleanup_helper" | tail -1 | cut -d: -f1)"
 [[ -n "$agent_userdel_line" && -n "$service_userdel_line" && "$agent_userdel_line" -lt "$service_userdel_line" ]] ||
   fail "agent account must be deleted before the service account"
 
@@ -147,5 +163,12 @@ install_agent_line="$(grep -nF 'bash "$PKG/scripts/install-agent-control.sh"' "$
 service_group_after_line="$(grep -nF 'getent group baft-tunnel > "$REMOTE_DIR/account-baft-tunnel.group"' "$install_helper" | cut -d: -f1)"
 [[ -n "$install_agent_line" && -n "$service_group_after_line" && "$service_group_after_line" -gt "$install_agent_line" ]] ||
   fail "service-group manifest must capture the agent supplementary membership"
+
+fast_path_line="$(grep -nF 'if installation_absent; then' "$cleanup_helper" | cut -d: -f1)"
+run_dir_line="$(grep -nF '|| die "run directory is missing or unsafe"' "$cleanup_helper" | cut -d: -f1)"
+config_root_line="$(grep -nF '|| die "config root is missing or unsafe"' "$cleanup_helper" | cut -d: -f1)"
+[[ -n "$fast_path_line" && -n "$run_dir_line" && -n "$config_root_line" &&
+   "$fast_path_line" -lt "$run_dir_line" && "$fast_path_line" -lt "$config_root_line" ]] ||
+  fail "the already-clean fast path must be evaluated before the run-directory and config-root requirements"
 
 echo 'Automatic pairing cleanup and signed-candidate safety contract: PASS'
