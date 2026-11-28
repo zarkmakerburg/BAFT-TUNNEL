@@ -743,7 +743,11 @@ mod tests {
              max_queued_bytes=8192 adaptive=off mechanism=sched"
         );
         // It must never be mistakable for a profile row: the profile arms' line names the id.
-        assert!(sched.switch_summary().starts_with("policy pack engaged: profile=none "));
+        assert!(
+            sched
+                .switch_summary()
+                .starts_with("policy pack engaged: profile=none ")
+        );
         assert_ne!(
             sched.switch_summary(),
             engaged_summary(PolicyProfile::Balanced, false)
