@@ -13,7 +13,13 @@
 //! |---|---|
 //! | unset, empty, `off` | pack off; today's data path, byte for byte |
 //! | `window-cap[:<bytes>]` | only the per-stream window bound (decision 4) |
-//! | `sched[:<quantum>[:<cap>]]` | window bound **and** the per-direction DRR scheduler |
+//! | `sched[:<quantum>[:<cap>]]` | 256 KiB window **and** the per-direction DRR scheduler |
+//! | `window-sched:<bytes>[:<quantum>[:<cap>]]` | an explicit window **and** the scheduler |
+//!
+//! `window-sched` exists so one measurement can hold the window at a profile row's size and vary
+//! only the scheduler run underneath it. Without it the two knobs move together, and a row that
+//! differs from its window-only twin in both the window and the quantum cannot say which one the
+//! difference came from (LAB arm `winsched/<window>/<quantum>/<cap>`).
 //!
 //! `sched` uses the 256 KiB window, a 16 KiB quantum and a 64 KiB per-flow queue cap. Under `sched`
 //! each relay direction gets one [`Arbiter`] per session; the relay asks it before every write, so
@@ -161,6 +167,44 @@ impl PolicyRelay {
             return Some(Self {
                 stream_window: window_cap(argument)?,
                 scheduler: None,
+            });
+        }
+        // The window and the scheduler in one value: an explicit in-flight bound plus the
+        // scheduler that runs under it, so a measurement can hold the window at a row's size and
+        // vary only the quantum/cap. `sched` cannot do this because its window is fixed at the
+        // default. The same bounds apply, with the quantum checked against *this* window rather
+        // than the default one: a quantum larger than the in-flight bound would outlive it.
+        if name.eq_ignore_ascii_case("window-sched") {
+            let mut parts = argument
+                .into_iter()
+                .flat_map(|argument| argument.split(':'));
+            let window: u32 = parts.next()?.trim().parse().ok()?;
+            if window < tokio_yamux::config::INITIAL_STREAM_WINDOW {
+                return None;
+            }
+            let quantum = match parts.next() {
+                None => DEFAULT_QUANTUM_BYTES,
+                Some(argument) => argument.trim().parse::<usize>().ok()?,
+            };
+            let cap = match parts.next() {
+                None => (quantum * 4).clamp(quantum, MAX_QUEUE_CAP_BYTES),
+                Some(argument) => argument.trim().parse::<usize>().ok()?,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            if quantum < 1024 || quantum > window as usize || cap < quantum {
+                return None;
+            }
+            if cap > MAX_QUEUE_CAP_BYTES {
+                return None;
+            }
+            return Some(Self {
+                stream_window: window,
+                scheduler: Some(SchedulerConfig {
+                    quantum_bytes: quantum,
+                    max_queued_bytes: cap,
+                }),
             });
         }
         if !name.eq_ignore_ascii_case("sched") {
@@ -808,6 +852,67 @@ mod tests {
             PolicyRelay::parse("sched").map(|p| p.stream_window),
             Some(DEFAULT_STREAM_WINDOW)
         );
+    }
+
+    #[test]
+    fn window_sched_holds_the_window_and_sets_only_the_scheduler() {
+        // The LAB separates `bulk/1` from `window/2097152` by holding the window at 2 MiB and
+        // running the row's scheduler pair underneath it with no profile, so this arm has to be
+        // able to hold a window that is *not* the default while the scheduler changes.
+        let arm = PolicyRelay::parse("window-sched:2097152:65536:262144").expect("window-sched");
+        assert_eq!(arm.stream_window, 2_097_152);
+        assert_eq!(
+            arm.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: 64 * 1024,
+                max_queued_bytes: 256 * 1024,
+            })
+        );
+        // Its numbers are the Bulk row's numbers, which is what makes the pair comparable.
+        assert_eq!(arm.stream_window, PolicyProfile::Bulk.window_bytes());
+        assert_eq!(
+            arm.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: PolicyProfile::Bulk.quantum_bytes(),
+                max_queued_bytes: PolicyProfile::Bulk.max_queued_bytes(),
+            })
+        );
+        // Omitted quantum/cap fall back exactly as `sched` does; only the window is explicit.
+        let defaults = PolicyRelay::parse("window-sched:1048576").expect("window-sched defaults");
+        assert_eq!(defaults.stream_window, 1_048_576);
+        assert_eq!(
+            defaults.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: DEFAULT_QUANTUM_BYTES,
+                max_queued_bytes: DEFAULT_QUANTUM_BYTES * 4,
+            })
+        );
+        // It is not `sched`: the same quantum under the default window is a different arm, which
+        // is the whole reason the branch exists.
+        assert_ne!(
+            arm,
+            PolicyRelay::parse("sched:65536:262144").expect("sched")
+        );
+        assert_ne!(arm.stream_window, DEFAULT_STREAM_WINDOW);
+        // Bounds: a window below the carrier floor, a quantum above *this* window, a cap below the
+        // quantum, an over-large cap, a fourth argument, a non-numeric window and a bare name are
+        // all refused rather than guessed.
+        assert_eq!(PolicyRelay::parse("window-sched:131072:16384:65536"), None);
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:4194304:8388608"),
+            None
+        );
+        assert_eq!(PolicyRelay::parse("window-sched:2097152:65536:16384"), None);
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:65536:2097152"),
+            None
+        );
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:16384:65536:1"),
+            None
+        );
+        assert_eq!(PolicyRelay::parse("window-sched:lots"), None);
+        assert_eq!(PolicyRelay::parse("window-sched"), None);
     }
 
     #[tokio::test]

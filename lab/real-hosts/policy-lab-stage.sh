@@ -95,6 +95,10 @@ for arm in "${ARM_LIST[@]}"; do
   # Mechanism arms exist to separate the causes behind a profile's numbers: the same per-stream
   # window with no scheduler (`window/<bytes>`), and the scheduler at the default window
   # (`sched/<quantum>/<cap>`). They are not profiles and are never reported as a triple.
+  #
+  # `winsched/<window>/<quantum>/<cap>` holds an explicit window and runs the scheduler under it,
+  # which is the only way to ask what the quantum/cap cost or earn at a row's window: `sched` is
+  # pinned to the default window, and a profile row moves the window and the quantum together.
   if [[ "$arm" =~ ^window/([0-9]+)$ ]]; then
     window_bytes="${BASH_REMATCH[1]}"
     (( window_bytes >= 262144 && window_bytes <= 4194304 )) || die "window arm '$arm' must be 262144-4194304"
@@ -110,6 +114,17 @@ for arm in "${ARM_LIST[@]}"; do
     MECH_ARMS=$(( MECH_ARMS + 1 ))
     continue
   fi
+  if [[ "$arm" =~ ^winsched/([0-9]+)/([0-9]+)/([0-9]+)$ ]]; then
+    window_bytes="${BASH_REMATCH[1]}"
+    quantum="${BASH_REMATCH[2]}"
+    cap="${BASH_REMATCH[3]}"
+    (( window_bytes >= 262144 && window_bytes <= 4194304 )) || die "winsched arm '$arm' window must be 262144-4194304"
+    (( window_bytes % 1024 == 0 )) || die "winsched arm '$arm' window must be a whole number of KiB"
+    (( quantum >= 1024 && quantum <= window_bytes )) || die "winsched arm '$arm' quantum must be 1024-window"
+    (( cap >= quantum && cap <= 1048576 )) || die "winsched arm '$arm' cap must be quantum-1048576"
+    MECH_ARMS=$(( MECH_ARMS + 1 ))
+    continue
+  fi
   die "unknown arm '$arm'"
 done
 (( PROFILE_ARMS + MECH_ARMS >= 1 )) || die "need at least one profile or mechanism arm beside the control"
@@ -122,6 +137,7 @@ arm_switch() { # arm -> the BAFT_TUNNEL_POLICY_PACK value, empty for the control
     control) echo "" ;;
     window/*) echo "window-cap:${1#window/}" ;;
     sched/*) echo "${1//\//:}" ;;
+    winsched/*) rest="${1#winsched/}"; echo "window-sched:${rest//\//:}" ;;
     idle-RTT) echo "" ;;
     *) echo "sched" ;;
   esac
