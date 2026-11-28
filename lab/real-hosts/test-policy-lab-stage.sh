@@ -41,7 +41,25 @@ grep -F 'POLICY_LAB_HOST_CLEANUP side=$side result=PASS' "$stage" >/dev/null
 grep -F 'POLICY_LAB_ARM arm=$label' "$stage" >/dev/null
 grep -F 'evidence=LAB' "$stage" >/dev/null
 grep -F '[[ "${ARM_LIST[0]}" == control ]]' "$stage" >/dev/null
-grep -F '(( PROFILE_ARMS >= 1 ))' "$stage" >/dev/null
+grep -F '(( PROFILE_ARMS + MECH_ARMS >= 1 ))' "$stage" >/dev/null
+# A profile row is selected by the config field, a mechanism arm only by the switch: the two must
+# not collapse into one, and a mechanism arm must never be counted or reported as a triple.
+grep -F 'balanced/1|gaming/1|trading/1|streaming/1|bulk/1) echo profile' "$stage" >/dev/null
+grep -F 'window/*) echo "window-cap:${1#window/}"' "$stage" >/dev/null
+grep -F '${1//\//:}' "$stage" >/dev/null
+grep -F '[[ "$(arm_kind "$arm")" == profile ]] && policy=' "$stage" >/dev/null
+grep -F '[[ "$KIND" == profile ]] && profile_field="$arm"' "$stage" >/dev/null
+grep -F 'profile_arms=$PROFILE_ARMS mechanism_arms=$MECH_ARMS' "$stage" >/dev/null
+# a mechanism arm's bounds are checked before its numbers can reach the switch
+python3 - "$stage" <<'PY3'
+import sys
+text = open(sys.argv[1]).read()
+for needle in ('window_bytes >= 262144 && window_bytes <= 4194304',
+               'quantum >= 1024 && quantum <= 262144',
+               'cap >= quantum && cap <= 1048576'):
+    assert needle in text, needle
+assert text.index('window arm') < text.index('arm_switch()')
+PY3
 # the profile id keeps its slash in the config, but files use a safe label
 grep -F 'label="${arm//\//-}"' "$stage" >/dev/null
 # an unvalidated value must never reach bash arithmetic expansion

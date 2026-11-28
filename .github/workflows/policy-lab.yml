@@ -15,6 +15,12 @@ name: LAB policy triples (two-host measurement of engine x carrier x profile, wi
 # Evidence level: LAB only, for this path and this window. UDP has no arm in this workflow: the
 # datagram carrier is behind a separate feature and this harness cannot drive it, so it stays
 # NOT TESTED. Hosts are shared: one run at a time (concurrency group).
+#
+# Arm forms: `control` (no switch, no profile), a profile id (`balanced/1` … `bulk/1`, selected by
+# `policy.profile`), or a mechanism arm that only the switch can express — `window/<bytes>` (the same
+# per-stream window with no scheduler) and `sched/<quantum>/<cap>` (the scheduler at the default
+# window). Mechanism arms are not triples: they exist to attribute a profile row's numbers to the
+# window or to arbitration, and they are counted separately in the result line.
 on:
   workflow_dispatch:
     inputs:
@@ -38,7 +44,7 @@ on:
         type: string
         default: '20'
       arms:
-        description: Space-separated arms; the first must be "control"
+        description: Space-separated arms; first "control", then profile ids and/or mechanism arms (window/<bytes>, sched/<quantum>/<cap>)
         required: false
         type: string
         default: 'control balanced/1 gaming/1 trading/1 streaming/1 bulk/1'
@@ -138,7 +144,7 @@ jobs:
             grep -E 'POLICY_LAB_|E2E_REMOTE_TMP_CLEANUP' "$f" || true
             echo '```'
             echo ""
-            echo "LAB evidence for this path and window only; UDP has no arm here and stays NOT TESTED."
+            echo "LAB evidence for this path and window only; mechanism arms are not profile triples; UDP has no arm here and stays NOT TESTED."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
