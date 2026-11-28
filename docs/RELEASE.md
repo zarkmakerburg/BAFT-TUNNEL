@@ -49,9 +49,16 @@ installer and verifier; publish a new tag after this change is merged.
 
 ## Next release: v0.4.0 (Adaptive Traffic Policy Pack) — not yet gated
 
-`v0.3.1` is the latest Stable. Between its tag and `main` only documentation and the
-`policy-pack` work merged (#448-#452 and the scheduler-wiring PR), so no `v0.3.2` is planned: a
-Stable tag has to carry a product change. The next Stable is `v0.4.0` (roadmap §9.5). It is **not
+`v0.3.1` is the latest Stable. Between its tag and `main` only documentation, the
+`policy-pack` work (#448-#452 and the scheduler-wiring PR), the UDP-carrier gate work that stays
+behind the non-default `udp-carrier` feature, and LAB/harness work merged, so no `v0.3.2` is
+planned: a Stable tag has to carry a product change on the default path. Three preview-surface
+defects were fixed on 2026-11-28 (#492 — the UDP carrier now binds its hello reply to the
+client's nonce; #493 — a zero-length sample interval no longer counts as a measured estimate;
+#494 — `GET /v1/fleet/nodes` now returns the `rtt_ms`/`jitter_ms` it collects). They are real
+fixes but all three sit behind the non-default `udp-carrier`/`policy-pack` features or in the
+Preview Fleet API, so they ship with the next Stable instead of a patch tag that would carry no
+change an ordinary user could upgrade to. The next Stable is `v0.4.0` (roadmap §9.5). It is **not
 taggable yet**:
 
 - the policy pack lives behind the `policy-pack` cargo feature, is off by default, and only its
@@ -60,9 +67,7 @@ taggable yet**:
   today's 4 MiB window, today's pump and today's data path. The scheduler was measured as neither
   a win nor a regression in the two-flow harness scenario, per-MB CPU is unmeasured, and no
   profile has measured evidence, so there is nothing to ship;
-- no profile has measured evidence against Balanced and Baseline; the two-host LAB stays
-  suspended, so any number produced before an owner-authorized window is harness or CI level
-  and must keep the `simulated` label; it is never LAB evidence;
+- no profile has measured evidence against Balanced and Baseline. The two-host LAB is **open again** under the owner's delegation (2026-11-28): runs 46150559605, 46162584930 and 46191377089 measured the five rows, the mechanism arms and the path's idle round trip (`105.8 ms p50`) on the Iran↔abroad pair, so those rows now carry a LAB label **for that path and window only**. Everything measured before that window keeps the `simulated` label and is never promoted retroactively. What the LAB has *not* measured is the rest of the gate below;
 - the gate is the acceptance table in
   [ADAPTIVE_TRAFFIC_POLICY_PACK.md](ADAPTIVE_TRAFFIC_POLICY_PACK.md). A profile that cannot
   beat Balanced is dropped or documented as limited, not shipped as a claim.
