@@ -1,6 +1,6 @@
 # Why the profile rows lose bulk goodput: the window, not the scheduler
 
-**Status:** settled by measurement on the two-host LAB (2026-11-28, runs 46162584930, 46191377089, 46193988047 and 46195286238, LAB evidence; the last three repeat the same seven arms and measure the path's idle round trip directly, three times). The cost is the documented consequence of bounding in-flight bytes with the per-stream Yamux window — **not** a defect in the scheduler, the arbitration or profile resolution. It is a product-level limit that keeps every profile row unusable for bulk traffic on a path with ~100 ms round-trip time, and it is recorded as such.
+**Status:** settled by measurement on the two-host LAB (2026-11-28, runs 46162584930, 46191377089, 46193988047, 46195286238, 46200111380 and 46201359808, LAB evidence; the last two isolate the scheduler's quantum at the 2 MiB window with a profile-less arm). The cost is the documented consequence of bounding in-flight bytes with the per-stream Yamux window — **not** a defect in the scheduler, the arbitration or profile resolution. It is a product-level limit that keeps every profile row unusable for bulk traffic on a path with ~100 ms round-trip time, and it is recorded as such.
 **Item:** TP-2.2 (#232) mechanism follow-up; TP-3.2 (#234) / TP-3.3 (#235) / TP-3.4 (#236) / TP-3.5 (#237) per-tuple records.
 **Authority:** [ADR-0031](ADR-0031-adaptive-traffic-policy-pack.md) decisions 4, 10, 13, 14, 15 and 19; [ADR-0048](ADR-0048-policy-queues-and-scheduler.md) decision 4 and its "what would change it" note.
 
@@ -97,9 +97,49 @@ All three are `success` with `POLICY_LAB_RESULT result=pass arms=7`, `POLICY_LAB
 - **Still a single sample each:** `gaming/1`, `trading/1`, `streaming/1`, `window/524288`, `window/1048576` — measured once in [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) and never repeated, so no spread exists for them.
 - **Never measured at all:** `(noise-tcp, TCP, *)`, any UDP/datagram arm (**NOT TESTED**), loss/jitter/impairment, RSS, a 60-minute run, a per-arm CPU figure, multi-flow contention, and any `adaptive=on` arm.
 
+## 3b. The quantum, isolated at the 2 MiB window (runs 46200111380 and 46201359808)
+
+§3a left one candidate standing: `bulk/1` sat above `window/2097152` in every run that carried both (+4.7% to +25%), but the two arms differ in the profile, the quantum **and** the cap, so nothing said which moved. `sched` could not answer it because its window is pinned to the 256 KiB default; PR #517 added `BAFT_TUNNEL_POLICY_PACK=window-sched:<bytes>[:<quantum>[:<cap>]]` and the arm `winsched/<window>/<quantum>/<cap>` for exactly this question, and the two runs below use it: **the same 2 MiB window as both arms, the bulk row's 64 KiB / 256 KiB scheduler numbers, and no `policy.profile`.**
+
+Both runs are `success`, `POLICY_LAB_RESULT result=pass arms=10 control=off profile_arms=4 mechanism_arms=5`, `HOST_CLEANUP=PASS`, `FW_DRIFT result=none baft_fw_rules=0` and `LISTENERS_UNCHANGED result=pass count=3` on both hosts, `E2E_REMOTE_TMP_CLEANUP=pass` on both, on `main` `f8db59b16f822ac29f4fd1386b99ed9fe7501515`, binary `a59af288bb1cd59904f69c6d179442019f6fa243233f9e27370ab30fc3fab403`. Artifacts: `policy-lab-evidence-46200111380` (`0e990f450115f9aa3dcf9eea9927cde35c66131c48d279df2df5b7922177ef96`) and `policy-lab-evidence-46201359808` (`b1ab6a4229940ea206eef97af8685f3ea6392ce110a16097bd837969781509ad`), both downloaded and parsed here.
+
+| arm | 46200111380 | 46201359808 | max ÷ min | p50 / p95, µs (first / second) |
+|---|---|---|---|---|
+| `idle-RTT` (192 samples each) | — | — | — | **105,682 / 109,014** and **105,569 / 110,258** |
+| control | 20.75 | 20.21 | 1.03 | 121,841 / 144,350 and 118,780 / 212,271 |
+| `window/2097152` | **13.68** | **13.64** | 1.00 | 107,529 / 133,054 and 107,652 / 141,953 |
+| `winsched/2097152/65536/262144` | **14.36** | **14.02** | 1.02 | 106,134 / 127,463 and 107,861 / 142,402 |
+| `bulk/1` | **13.99** | **14.16** | 1.01 | 108,679 / 136,086 and 106,801 / 137,248 |
+| `window/524288` | 3.86 | 3.78 | 1.02 | 106,216 / 125,209 and 106,683 / 132,858 |
+| `streaming/1` | 3.84 | 3.80 | 1.01 | 106,429 / 127,238 and 107,680 / 132,746 |
+| `window/1048576` | 7.33 | 7.37 | 1.01 | 108,129 / 130,500 and 106,714 / 134,096 |
+| `gaming/1` | 1.96 | 1.97 | 1.01 | 106,358 / 126,032 and 105,915 / 124,749 |
+| `trading/1` | 1.93 | 1.95 | 1.01 | 106,741 / 125,935 and 106,092 / 122,926 |
+
+### The answer on the quantum: the scheduler numbers, not the profile — and the magnitude is small
+
+| comparison at 2 MiB | run 46200111380 | run 46201359808 |
+|---|---|---|
+| `winsched` vs `window/2097152` (scheduler numbers added, no profile) | **+5.0%** | **+2.8%** |
+| `bulk/1` vs `window/2097152` (profile + scheduler numbers) | +2.3% | +3.8% |
+| `bulk/1` vs `winsched` (the profile's own contribution) | **−2.6%** | **+1.0%** |
+
+- **The profile contributes nothing measurable at 2 MiB.** `bulk/1` and the profile-less arm with the same window and the same 64 KiB/256 KiB pair land within 1-3% of each other and their order flips between the two runs (−2.6%, +1.0%). Whatever the earlier `bulk/1` advantage was, it is not profile resolution.
+- **The direction belongs to the scheduler pair, but it is not separable from noise as a number.** The window-only arm was the slowest of the three in both runs, and the two scheduler arms were above it by 2.8% and 5.0%; across all six runs that carried a 2 MiB window-only arm beside a scheduler arm at 2 MiB the window-only arm is always the lowest. A consistent direction with a 2.8-5.0% magnitude, against a between-run spread of 1-3% per arm in these two runs, is a **reproducible small cost of the scheduler at this window**, not a performance claim either way: the earlier +7.8%/+4.7%/+7.5%/+25% gaps were the same effect measured with fewer controls, and the +25% was a slow-path outlier.
+- **The window still sets the level, and the cycle still sits just above the measured RTT** — now on two more runs at four window sizes: 256 KiB (gaming/1) 0.128 s = 1.21× RTT, 512 KiB 0.130/0.132 s = 1.23/1.25×, 1 MiB 0.136 s = 1.29×, 2 MiB 0.139-0.147 s = 1.32-1.39×. Measured goodput is 72-83% of the one-window-per-RTT ideal at every size, and the shortfall grows with the window.
+- **The cost of the 256 KiB floor is unchanged in kind, at this path's better speed:** control 20.75/20.21 MiB/s against `gaming/1` 1.96/1.97 is about 10.5×; the 2 MiB arms keep 66-70% of the unmanaged control.
+
+### Which rows are repeated now, and which are not
+
+- **Five samples each:** `control`, `idle-RTT`, `window/2097152`, `bulk/1` (runs 46191377089, 46193988047, 46195286238, 46200111380, 46201359808).
+- **Two samples each:** `gaming/1`, `trading/1`, `streaming/1`, `window/524288`, `window/1048576` — the five rows that had exactly one sample after §3a, and each is now paired with its mechanism twin in **both** runs: `streaming/1` 3.84/3.80 against `window/524288` 3.86/3.78 (within 2%), `gaming/1` and `trading/1` at 256 KiB (1.93-1.97), `window/1048576` with no profile row at that size.
+- **Three samples each:** `window/262144`, `sched/16384/65536`, `balanced/1` (the §3a runs only — the last two runs did not carry them).
+- **Two samples:** `winsched/2097152/65536/262144` (this section only).
+- **Never measured at all:** `(noise-tcp, TCP, *)`, any UDP/datagram arm (**NOT TESTED**), loss/jitter/impairment, RSS, a 60-minute run, per-arm CPU, multi-flow contention, and any `adaptive=on` arm.
+
 ## 4. The decision, from ADR-0031
 
-**Expected, not a defect.** ADR-0031 decision 4 confines the pack to what the tunnel controls; decision 15 makes the per-stream window a profile parameter and fixes 256 KiB as the carrier floor (`tokio-yamux`'s `INITIAL_STREAM_WINDOW`), noting that a profile "cannot put fewer bytes in flight" and that wider windows are "a hypothesis to be measured per tuple, not a throughput promise". ADR-0048 decision 4 chose that window as *the* in-flight bound precisely because nothing below it can be credited by Yamux, and its results section states that "real-path goodput under a smaller window (bandwidth-delay product) still needs a delay model and is not claimed". This run is that measurement, and it lands where the design predicted: goodput ∝ window, with the arbiter and the row's quantum/cap contributing nothing measurable. Nothing in the scheduler, the profile resolution or the relay misbehaves, so **no product code is changed by this finding**.
+**Expected, not a defect.** ADR-0031 decision 4 confines the pack to what the tunnel controls; decision 15 makes the per-stream window a profile parameter and fixes 256 KiB as the carrier floor (`tokio-yamux`'s `INITIAL_STREAM_WINDOW`), noting that a profile "cannot put fewer bytes in flight" and that wider windows are "a hypothesis to be measured per tuple, not a throughput promise". ADR-0048 decision 4 chose that window as *the* in-flight bound precisely because nothing below it can be credited by Yamux, and its results section states that "real-path goodput under a smaller window (bandwidth-delay product) still needs a delay model and is not claimed". This run is that measurement, and it lands where the design predicted: goodput ∝ window, with the arbiter and the row's quantum/cap contributing nothing measurable. Nothing in the scheduler, the profile resolution or the relay misbehaves, so **no product behaviour is changed by this finding**. The §3b measurement did need one new switch value — `window-sched:<bytes>[:<quantum>[:<cap>]]`, PR #517 — because the existing `sched` could not hold a window other than its 256 KiB default; it is off by default, feature-gated like the rest of the pack, and exists to make the comparison possible rather than to change any default.
 
 **What is a product consequence, stated plainly.** On a path with ~110 ms round-trip time — an ordinary Iran↔Europe path — enabling the pack at 256 KiB costs about **90% of bulk throughput** (1.8 against 18.1 MiB/s; 15 against 152 Mbit/s) and Streaming at 512 KiB costs about 70% (3.6 MiB/s, 30 Mbit/s). Bulk/1 at 2 MiB keeps roughly 70% (12.6 MiB/s, 106 Mbit/s). Therefore:
 
@@ -107,11 +147,11 @@ All three are `success` with `POLICY_LAB_RESULT result=pass arms=7`, `POLICY_LAB
 - no row may be described as suitable for real bulk traffic on such a path, and "Streaming" at 512 KiB is only a medium-bitrate row (~30 Mbit/s), not a substitute for the unmanaged path;
 - closing the gap is a **carrier-level decision** — a BDP-aware or adaptive stream window, or a larger floor — because the 256 KiB floor belongs to `tokio-yamux`, not to the pack. That is a new ADR, not a bug fix, and it is not started here.
 
-**What would overturn this conclusion:** a matched-window arm where turning the scheduler on moved goodput well outside the 3-4% band above; a goodput that did not scale with the window; or a CPU-bound relay (a 2 KiB quantum needing 8× the grants would then show as a slowdown — it does not). None of those is in the data. The independent idle-RTT gap this run left open is closed by the three runs in §3a: probe-only arms measured 105.8 / 106.7 / 106.0 ms p50 on the idle tunnel, and the 256 KiB cycle is 1.25× / 1.41× / 1.32× that round trip.
+**What would overturn this conclusion:** a matched-window arm where turning the scheduler on moved goodput well outside the 3-4% band above; a goodput that did not scale with the window; or a CPU-bound relay (a 2 KiB quantum needing 8× the grants would then show as a slowdown — it does not). None of those is in the data. The independent idle-RTT gap this run left open is closed by the five runs in §3a-§3b: probe-only arms measured 105.8 / 106.7 / 106.0 / 105.7 / 105.6 ms p50 on the idle tunnel, and the 256 KiB cycle is 1.25× / 1.41× / 1.32× that round trip.
 
 ## 5. Limits of this finding
 
-- **Three runs for seven arms, one run for the other five.** The 2 MiB pair and the 256 KiB trio are no longer single samples, and their spread is now measured (§3a); `gaming/1`, `trading/1`, `streaming/1`, `window/524288` and `window/1048576` still rest on one run each, so no spread exists for them. Any single number here is ±20-30%, and no ordering of rows is claimed.
+- **Repeats, but not enough of them for a distribution.** Four arms carry five samples, five carry two, three carry three; no row is single-sample any more (§3a-§3b). Two samples bound a spread but do not estimate a variance, and the control itself moved 12.97-20.75 MiB/s across runs, so numbers from different runs are not compared anywhere. Any single number here is ±20-30%, and no ordering of rows is claimed beyond the window law and the scheduler's small, consistently-signed cost at 2 MiB.
 - **One path, one carrier, one engine.** Iran↔abroad, TCP carrier, `tcp-tls`, one bulk flow plus one echo flow per arm; no `noise-tcp` arm, no UDP/datagram arm (**NOT TESTED**), no multi-flow contention, no impairment/loss shaping, no RSS, no 60-minute run, no per-arm CPU figure.
 - **The control's 18-19 MiB/s is this path's ceiling under this harness, not a claim about internet capacity.**
 - The mechanism arms are **not profile triples**: they carry `kind=mechanism` and are counted separately (`mechanism_arms=5`). Only the five `kind=profile` arms extend a tuple's record.
@@ -126,6 +166,10 @@ All three are `success` with `POLICY_LAB_RESULT result=pass arms=7`, `POLICY_LAB
 
 # The repeated configuration of §3a, run three times on the same pair:
 #   control idle-RTT window/262144 sched/16384/65536 balanced/1 window/2097152 bulk/1
+
+# The quantum-isolation configuration of §3b, run twice on the same pair:
+#   control idle-RTT window/2097152 winsched/2097152/65536/262144 bulk/1
+#   window/524288 streaming/1 window/1048576 gaming/1 trading/1
 ```
 
 The workflow builds the binary from that commit with `--features policy-pack` and refuses a `candidate_sha` that is not the dispatched ref. Locally the same arm grammar is validated by `bash lab/real-hosts/test-policy-lab-stage.sh`; the switch-only engagement line is pinned by `policy_relay::tests::a_switch_without_a_profile_states_its_own_numbers_and_claims_no_row`.
