@@ -39,7 +39,7 @@ IRAN_USER="${LAB_IRAN_SSH_USER:-root}"
 ABROAD_USER="${LAB_ABROAD_SSH_USER:-root}"
 IRAN_SSH_PORT="${LAB_IRAN_SSH_PORT:-22}"
 ABROAD_SSH_PORT="${LAB_ABROAD_SSH_PORT:-22}"
-ARMS="${POLICY_LAB_ARMS:-control balanced/1 gaming/1 trading/1 streaming/1 bulk/1}"
+ARMS="${POLICY_LAB_ARMS:-control balanced/1 gaming/1 trading/1 streaming/1 bulk/1 idle-RTT}"
 SIZE_MIB="${POLICY_LAB_SIZE_MIB:-32}"
 PROBES="${POLICY_LAB_PROBES:-20}"
 INTERVAL_MS="${POLICY_LAB_INTERVAL_MS:-50}"
@@ -80,8 +80,15 @@ for arm in "${ARM_LIST[@]}"; do
   # Every arm's evidence lives in files named after it. A repeated arm would read the previous
   # run's sender JSON and raise the stop file immediately, so a repeat is refused outright.
   [[ "$ARM_SEEN" != *" $arm "* ]] || die "arm '$arm' is listed twice"
+  # Probe-only idle-RTT arm measures round-trip time without any bulk traffic;
+  # it is counted as a mechanism arm so the window/RTT claim rests on measured data.
+  [[ "$ARM_SEEN" != *" idle-RTT "* ]] || die "arm 'idle-RTT' is listed twice"
   ARM_SEEN="$ARM_SEEN$arm "
   if [[ "$arm" == control ]]; then
+    continue
+  fi
+  if [[ "$arm" == "idle-RTT" ]]; then
+    MECH_ARMS=$(( MECH_ARMS + 1 ))
     continue
   fi
   if [[ "$arm" =~ ^(balanced|gaming|trading|streaming|bulk)/1$ ]]; then
@@ -118,6 +125,7 @@ arm_switch() { # arm -> the BAFT_TUNNEL_POLICY_PACK value, empty for the control
     control) echo "" ;;
     window/*) echo "window-cap:${1#window/}" ;;
     sched/*) echo "${1//\//:}" ;;
+    idle-RTT) echo "" ;;
     *) echo "sched" ;;
   esac
 }
@@ -380,6 +388,67 @@ for arm in "${ARM_LIST[@]}"; do
       server-$label.log serve-$label.log forward-$label.log probe.ready probe.go probe.done" ||
       die "could not clear the previous $arm artifacts on $side"
   done
+
+  # idle-RTT: probe-only measurement without bulk traffic
+  if [[ "$arm" == "idle-RTT" ]]; then
+    # Start the tunnel for idle-RTT measurement (no policy pack, no profile)
+    ssh_host abroad "set -eu; cd '$REMOTE_DIR'
+      setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config serve.json --confirm > serve-$label.log 2>&1 < /dev/null &
+      sleep 2; ss -ltnH | awk '{print \$4}' | grep -qE ':$TP\$'" >/dev/null ||
+      die "listener did not open $TP on abroad for $arm"
+    ssh_host iran "set -eu; cd '$REMOTE_DIR'
+      env -u BAFT_TUNNEL_POLICY_PACK setsid nohup '$REMOTE_DIR/baft-tunnel' apply --config forward.json --confirm > forward-$label.log 2>&1 < /dev/null &
+      sleep 2; ss -ltnH | awk '{print \$4}' | grep -qE ':$ENTRY_PORT\$'" >/dev/null ||
+      die "joiner did not open $ENTRY_PORT on iran for $arm"
+
+    # Probe-only idle-RTT: measures round-trip time without any bulk traffic.
+    # It sends 64-byte echo packets and measures p50/p95 RTT on a completely idle path,
+    # so the window/RTT claim can rest on a measured round-trip figure rather than derived.
+    # This arm does NOT send any bulk flow; it only does interactive probing.
+    ssh_host abroad "set -eu; cd '$REMOTE_DIR'
+      nohup python3 '$REMOTE_DIR/policy-lab-measure.py' probe --target 127.0.0.1:$ENTRY_PORT \
+        --interval-ms 50 --max-seconds 30 --ready-file probe.go --stop-file probe.done \
+        --bulk-json send-idle-RTT.json --json probe-idle-RTT.json > probe-idle-RTT.log 2>&1 < /dev/null &
+      for n in \$(seq 1 60); do grep -q listening probe-idle-RTT.log 2>/dev/null && exit 0; sleep 0.25; done
+      exit 1" >/dev/null || die "probe did not start on abroad for $arm"
+    ssh_host iran "set -eu; cd '$REMOTE_DIR'
+      nohup python3 '$REMOTE_DIR/policy-lab-measure.py' probe --target 127.0.0.1:$ENTRY_PORT \
+        --interval-ms 50 --max-seconds 30 --ready-file probe.go --stop-file probe.done \
+        --bulk-json send-idle-RTT.json --json probe-idle-RTT.json > probe-idle-RTT.log 2>&1 < /dev/null &
+      for n in \$(seq 1 60); do grep -q listening probe-idle-RTT.log 2>/dev/null && exit 0; sleep 0.25; done
+      exit 1" >/dev/null || die "probe did not start on iran for $arm"
+
+    # Wait for both probes to complete
+    for side in abroad iran; do
+      ssh_host "$side" "cd '$REMOTE_DIR'
+        for n in \$(seq 1 120); do test -s probe-idle-RTT.json && break; sleep 0.5; done"
+    done
+
+    # Read the idle-RTT results from both hosts
+    fetch_from_host abroad "$REMOTE_DIR/probe-idle-RTT.json" "$WORK/probe-idle-RTT.json" 2>/dev/null || true
+    fetch_from_host iran "$REMOTE_DIR/probe-idle-RTT.json" "$WORK/probe-idle-RTT.json" 2>/dev/null || true
+
+    # Check that we got results
+    if [[ ! -s "$WORK/probe-idle-RTT.json" ]]; then
+      note "$arm idle-RTT probe produced no results"
+      FAILED=1
+    fi
+
+    # Generate output line for idle-RTT arm
+    probe_ok="$(json_value "$WORK/probe-idle-RTT.json" ok)"
+    probe_p50="$(json_value "$WORK/probe-idle-RTT.json" p50_us)"
+    probe_p95="$(json_value "$WORK/probe-idle-RTT.json" p95_us)"
+    probe_total="$(json_value "$WORK/probe-idle-RTT.json" samples_total)"
+    probe_window="$(json_value "$WORK/probe-idle-RTT.json" window_s)"
+    line="POLICY_LAB_ARM arm=idle-RTT kind=mechanism switch=off profile=none pack=off pack_engaged=0 engine=tcp-tls carrier=tcp bytes=0 delivered_bytes=0 sink_secs=none sink_MiB_per_s=none sender_MiB_per_s=none interactive_p50_us=${probe_p50:-none} interactive_p95_us=${probe_p95:-none} probe_samples=${probe_ok:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=N/A probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=0 sha_match=N/A evidence=LAB"
+    echo "$line"
+    [[ "$arm" == control ]] && CONTROL_LINE="$line"
+    stop_arm abroad
+    stop_arm iran
+    sleep 1
+    # Skip the rest of the arm's measurement (bulk flow etc) for this idle-RTT arm
+    continue
+  fi
 
   # sink first (it is the tunnel's target), then the listener, then the joiner
   ssh_host abroad "set -eu; cd '$REMOTE_DIR'
