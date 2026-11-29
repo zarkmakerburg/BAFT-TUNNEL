@@ -10,6 +10,11 @@ tuple, profile or release claim changes. The independent audit (b) and the two-h
 in "Acceptance" are **not** waived by this acceptance; the fail-closed/DoS write-up (f) is delivered
 as [TP-U_FAIL_CLOSED_AND_DOS.md](TP-U_FAIL_CLOSED_AND_DOS.md) and explicitly does not substitute for
 (b).
+**Update 2026-11-29:** the owner has decided that UDP/datagram carriage is a **required product
+capability**, not an optional extra, carried on its own datagram path rather than by converting UDP
+into the TCP stream (decision 11 below). That decision changes the product target, not the gate
+order: (b) is now the critical path, and no release may claim UDP support before (e) passes. The
+gate-(b) review package is [UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md](UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md).
 **Date:** 2026-11-17 (accepted 2026-11-27)
 **Related:** [ADR-0031](ADR-0031-adaptive-traffic-policy-pack.md) decision 11, [ADR-0044](ADR-0044-engine-agnostic-policy-interface.md), [ADR-0018](ADR-0018-engine-framework.md), [ADR-0030](ADR-0030-read-only-firewall-visibility.md), [ADR-0039](ADR-0039-carrier-link-policy.md), issue [#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244)
 
@@ -89,6 +94,39 @@ made without an audit, a benchmark or a LAB host, and leaves the rest explicitly
     be nil); the mapping of the five profile rows onto datagram classes (ADR-0044); any UDP
     performance, filtering or censorship-resistance claim (the roadmap's Iran-path research applies);
     default-on; Stable; and release placement.
+
+### Decision 11 (owner, 2026-11-29): UDP is a required product capability, on its own datagram path
+
+The owner's direction, recorded here because it changes the release target and not the gates:
+
+1. **UDP is not optional.** A TCP-only tunnel is not the finished product; DNS, QUIC/HTTP3, voice and
+   video, and several VPN protocols are datagram workloads. `v0.4.0` therefore targets a real
+   datagram carrier, and "TCP-only is a complete product" is rejected as a product position.
+2. **The carrier stays independent of the TCP stream.** Datagram boundaries and per-datagram length
+   are preserved, there is **no mandatory conversion of UDP into a TCP stream**, authentication and
+   encryption follow the tunnel's existing identity model, and MTU, congestion control and resource
+   bounds are part of the carrier rather than an afterthought. This rules out the cheap alternative
+   (framing datagrams inside a Yamux stream over `TcpForward`) as the product answer: it can be a
+   prototype experiment, never the shipped UDP capability, because it inherits head-of-line blocking
+   and would make the datagram claim false.
+3. **Acceptance is real, on two hosts.** The carrier is accepted only by a LAB run that proves
+   user-side send and destination-side receive, the reply path, concurrent TCP and UDP, several
+   datagram sizes, loss and jitter, **no UDP escaping the tunnel**, and predictable behaviour across
+   disconnect/reconnect. Those are the criteria of gate (e), narrowed into a checklist in the
+   review package's section 7.
+4. **No release may claim UDP before that run passes.** Until then the product's answer to "does it
+   carry UDP?" is the measured one below: it does not.
+5. **Measured state on 2026-11-29, by running the product, not reading it.** On `main`
+   `e6b9a29` the release binary was started as a real `serve` + `forward` pair over loopback with a
+   real echo target: a TCP control payload was echoed byte-exact, `ss -lun` showed **no UDP socket on
+   either tunnel port**, five datagrams sent to the entry port were never delivered or answered, and
+   neither side logged a single `udp` line. So the gap is product capability, not harness coverage:
+   the tunnel has no datagram path at all, in either engine.
+
+Consequences for the plan: the prototype already implements the datagram path this decision requires
+(decision 1, gates (a)/(c)/(d)/(f) delivered), so the work is not "write a carrier" but "get (b),
+then expose the carrier as a product surface, then pass (e)". Decision 8 still forbids a config key,
+CLI verb or API route before those gates pass, and nothing in decision 11 shortens that.
 
 ## Risks to measure, not assume
 
