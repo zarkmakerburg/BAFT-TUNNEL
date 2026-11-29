@@ -36,6 +36,22 @@ before this, its counters existed only in a per-session log line (ADR-0046 decis
   snow 0.9.6/0.10.0 both require `^4.1.3`), so `.cargo/audit.toml` records the single ignore with this
   reasoning and its exit condition: delete it when snow depends on curve25519-dalek >= 5.1.0.
 
+### Evidence
+
+- **LAB, two registered hosts:** run [46295076602](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46295076602) on
+  `main` `9b61b53` printed `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9 carrier=quic-datagrams
+  tcp_carrier=same-tunnel default_config=no-datagram-plane status_file=udp.json` and
+  `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1`, artifact `udp-lab-evidence-46295076602` (sha256 `1b7cf083…a7a1`).
+  Rows 0-7 are the `v0.4.0` acceptance unchanged (default config binds no datagram socket; 64/512/1181 B byte-exact
+  with byte-exact replies; 8 MiB TCP 8388608/8388608 in 1.986 s beside 1181 B datagrams 50/50; a 1300 B datagram
+  refused; 80/80 byte-exact under endpoint-injected 20 % loss; no non-loopback reach to the destination port; cut and
+  reconnect in 200 ms with no TCP fallback). **Row 8 is this release's row:** with both sides launched under
+  `RUNTIME_DIRECTORY`, `serve` read `state=serving sessions_total=1 received=212 forwarded=212` and `forward` read
+  `state=serving received=215 replied=192`, each with `pid_is_live_process=true` and no address strings. Hosts left
+  clean: `3/3` TCP, `2/2` UDP against their own baseline, `fw_rules=0`, `run_procs=0`.
+- **CI:** the same `main` SHA's hosted checks are green, including `cargo +1.88.0 audit -D warnings` with the single
+  documented ignore above.
+
 ### Unchanged and still not claimed
 
 - `transport.udp` stays Unknown, no engine tuple becomes `measured`, and no throughput or real-path loss
