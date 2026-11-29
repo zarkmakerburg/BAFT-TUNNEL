@@ -62,7 +62,7 @@ Evidence for this tag:
 | Item | Record |
 |---|---|
 | Acceptance (pre-tag, from source) | run [46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main` `74e3b76`, `UDP_LAB_RESULT result=pass rows=1 2 3 4 5 6 7` |
-| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer, runs row 0 (default config: no datagram socket) and rows 1-7 (opt-in). Run id recorded in [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) |
+| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer, runs row 0 (default config: no datagram socket) and rows 1-8 (opt-in, with row 8 reading the plane's published `udp.json` under traffic). Run id recorded in [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) |
 | Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert) |
 | Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit (enforced by `release.yml` for a stable tag) |
 
