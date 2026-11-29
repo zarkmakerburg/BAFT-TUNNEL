@@ -49,6 +49,18 @@ before this, its counters existed only in a per-session log line (ADR-0046 decis
   `RUNTIME_DIRECTORY`, `serve` read `state=serving sessions_total=1 received=212 forwarded=212` and `forward` read
   `state=serving received=215 replied=192`, each with `pid_is_live_process=true` and no address strings. Hosts left
   clean: `3/3` TCP, `2/2` UDP against their own baseline, `fw_rules=0`, `run_procs=0`.
+- **LAB, the published tarball installed on both hosts (post-release audit):** run
+  [46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216) on `main` `5f97087` with
+  `release_tag=v0.5.0` downloads this release, checks `SHA256SUMS`, then ships the package to both hosts and
+  installs it there with the package's own `scripts/install.sh --destdir <run>/install-root/<side>`. Each host
+  printed `UDP_LAB_HOST_INSTALL side=iran|abroad result=pass installed_version=baft-tunnel_0.5.0
+  sha256=786a4898bc951782edd95a6a0925f8a1151af3a33834dd0ff81d9121e5981872`, the installed path had to be
+  byte-identical (`cmp`) to the binary the rows then ran, and the same nine rows passed
+  (`UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1`). Both hosts clean afterwards (`3/3` TCP, `2/2` UDP, `fw_rules=0`,
+  `run_procs=0`) and `UDP_LAB_TMP_CLEANUP` `pass` on both; artifact `udp-lab-evidence-46305412216` (sha256
+  `db66a2c7575ff394aa475e57ca6659815bddb05e3dad2e72e43025b29d1c9bb6`).
+- **LAB, artifact-level acceptance:** run [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974)
+  in `release_tag` mode passed the same nine rows against the downloaded release (source-build step skipped).
 - **CI:** the same `main` SHA's hosted checks are green, including `cargo +1.88.0 audit -D warnings` with the single
   documented ignore above.
 
