@@ -185,6 +185,14 @@ wait_port() { # side protocol port label
 }
 
 phase() { echo "UDP_LAB_PHASE name=$1 at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+# `set -e` alone exits silently; this names the exact command that failed and its status, so a
+# failed launch is a diagnosis rather than another blind run.
+on_err() {
+  local status=$?
+  echo "udp-lab: command failed (status $status) at line $LINENO: $BASH_COMMAND" >&2
+  return "$status"
+}
+trap on_err ERR
 echo "UDP_LAB_EVIDENCE_LEVEL=LAB path=iran-abroad carrier=quic-datagrams window=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 phase preflight
 preflight
@@ -237,16 +245,19 @@ expect_free() { # side proto port
 for port in $TP $UDP_ENDPOINT $TCP_SINK $UDP_TARGET; do expect_free abroad tcp "$port"; expect_free abroad udp "$port"; done
 for port in $ENTRY $UDP_ENTRY; do expect_free iran tcp "$port"; expect_free iran udp "$port"; done
 phase start-abroad
-abroad "cd '$DIR' && setsid nohup python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid"
+abroad "cd '$DIR' && setsid nohup python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid" \
+  || die "starting the UDP/TCP echo destinations on abroad failed"
 wait_port abroad udp "$UDP_TARGET" "udp echo"
 wait_port abroad tcp "$TCP_SINK" "tcp echo"
-abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
+abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid" \
+  || die "starting the serving node on abroad failed"
 wait_port abroad tcp "$TP" "serve (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve (udp carrier)"
 
 # --- entry side: the tunnel's forward process ---
 phase start-entry
-iran "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
+iran "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid" \
+  || die "starting the entry node on iran failed"
 wait_port iran tcp "$ENTRY" "forward (tcp carrier)"
 wait_port iran udp "$UDP_ENTRY" "forward (udp carrier)"
 
