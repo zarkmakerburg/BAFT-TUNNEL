@@ -74,6 +74,26 @@ pub struct PolicySettings {
     pub adaptive: bool,
 }
 
+/// ADR-0046 (Preview, non-default `udp-carrier` feature): the tunnel's datagram plane.
+///
+/// Absent means the data path is exactly what it was; present means this node runs a second,
+/// authenticated QUIC plane beside the TCP carrier, with per-datagram boundaries preserved. The
+/// plane never replaces or converts the TCP path, and a UDP failure never falls back to it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UdpSettings {
+    /// Serve: the QUIC endpoint this node serves datagrams on. Forward: the user-facing UDP socket
+    /// that datagrams are read from.
+    #[serde(default)]
+    pub listen: String,
+    /// Serve only: the UDP destination each flow's datagrams are written to as single datagrams.
+    #[serde(default)]
+    pub target: String,
+    /// Forward only: the serving peer's QUIC endpoint (`host:port`).
+    #[serde(default)]
+    pub remote: String,
+}
+
 /// Warn a week ahead: CRLs are renewed weekly (`baft-pki.sh renew-crl`, 30-day validity).
 pub(crate) const CRL_WARNING_SECONDS: i64 = 7 * 24 * 3600;
 
@@ -127,6 +147,9 @@ pub enum RuntimeConfig {
         baft: Option<BaftSettings>,
         #[serde(default)]
         policy: PolicySettings,
+        /// ADR-0046: the optional datagram plane for this tunnel (Preview, feature `udp-carrier`).
+        #[serde(default)]
+        udp: Option<UdpSettings>,
     },
     Forward {
         /// Direct: local ingress listener. Empty for Reverse (the peer owns the ingress).
@@ -178,6 +201,9 @@ pub enum RuntimeConfig {
         /// (make before break). 0 (default) keeps one long-lived session; otherwise 5..=3600.
         #[serde(default)]
         session_rotate_secs: u64,
+        /// ADR-0046: the optional datagram plane for this tunnel (Preview, feature `udp-carrier`).
+        #[serde(default)]
+        udp: Option<UdpSettings>,
     },
 }
 
@@ -227,7 +253,9 @@ impl RuntimeConfig {
                 max_streams,
                 baft,
                 policy,
+                udp,
             } => {
+                validate_udp_serve(udp, *direction, *engine)?;
                 validate_common(local_id, peer_id, tunnel_id, *max_streams)?;
                 validate_policy(policy, *engine)?;
                 validate_protocol_version(*protocol_version, *engine)?;
@@ -318,7 +346,9 @@ impl RuntimeConfig {
                 backup_remotes,
                 session_rotate_secs,
                 policy,
+                udp,
             } => {
+                validate_udp_forward(udp, *direction, *engine, *allow_non_loopback_listen)?;
                 validate_common(local_id, peer_id, tunnel_id, *max_streams)?;
                 validate_policy(policy, *engine)?;
                 validate_session_rotate(*session_rotate_secs, *direction, *engine)?;
@@ -730,10 +760,25 @@ impl RuntimeConfig {
                 max_streams,
                 baft: _,
                 policy,
+                udp,
             } => {
                 let key = private_key_path(key.as_deref(), key_credential.as_deref())?;
                 let noise = noise_settings(engine, &key, noise_peer_public);
-                tunnel::serve_versioned(
+                let udp_plane = spawn_udp_serve_plane(
+                    udp.as_ref(),
+                    noise.as_ref(),
+                    &tunnel_id,
+                    &local_id,
+                    &peer_id,
+                    direction,
+                    protocol_version,
+                    &peer_fingerprint,
+                    &cert,
+                    &key,
+                    &ca,
+                    &crl,
+                );
+                let result = tunnel::serve_versioned(
                     ServerOptions {
                         ingress: (!ingress.is_empty()).then_some(ingress),
                         listen,
@@ -754,7 +799,9 @@ impl RuntimeConfig {
                     },
                     protocol_version,
                 )
-                .await
+                .await;
+                stop_udp_plane(udp_plane);
+                result
             }
             Self::Forward {
                 listen,
@@ -780,10 +827,27 @@ impl RuntimeConfig {
                 backup_remotes,
                 session_rotate_secs,
                 policy,
+                udp,
             } => {
                 let key = private_key_path(key.as_deref(), key_credential.as_deref())?;
                 let noise = noise_settings(engine, &key, noise_peer_public);
-                tunnel::forward_versioned(
+                let udp_plane = spawn_udp_forward_plane(
+                    udp.as_ref(),
+                    noise.as_ref(),
+                    &tunnel_id,
+                    &local_id,
+                    &peer_id,
+                    &server_name,
+                    &remote,
+                    direction,
+                    protocol_version,
+                    &peer_fingerprint,
+                    &cert,
+                    &key,
+                    &ca,
+                    &crl,
+                );
+                let result = tunnel::forward_versioned(
                     ForwardOptions {
                         target: (!target.is_empty()).then_some(target),
                         listen,
@@ -808,10 +872,246 @@ impl RuntimeConfig {
                     },
                     protocol_version,
                 )
-                .await
+                .await;
+                stop_udp_plane(udp_plane);
+                result
             }
         }
     }
+}
+
+/// A running datagram plane: the shutdown signal the TCP tunnel owns, and its task.
+type UdpPlaneTask = Option<(
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+)>;
+
+/// Stop the datagram plane when the TCP carrier ends, so a tunnel is up or down as one unit.
+fn stop_udp_plane(plane: UdpPlaneTask) {
+    if let Some((shutdown, handle)) = plane {
+        let _ = shutdown.send(true);
+        handle.abort();
+    }
+}
+
+#[cfg(feature = "udp-carrier")]
+#[allow(clippy::too_many_arguments)]
+fn spawn_udp_serve_plane(
+    udp: Option<&UdpSettings>,
+    noise: Option<&crate::engine::NoiseSettings>,
+    tunnel_id: &str,
+    local_id: &str,
+    peer_id: &str,
+    direction: ConnectionDirection,
+    protocol_version: u16,
+    peer_fingerprint: &str,
+    cert: &std::path::Path,
+    key: &std::path::Path,
+    ca: &std::path::Path,
+    crl: &std::path::Path,
+) -> UdpPlaneTask {
+    let udp = udp?;
+    if noise.is_some() {
+        return None;
+    }
+    let listen = parse_socket(&udp.listen, "udp.listen").ok()?;
+    let target = parse_socket(&udp.target, "udp.target").ok()?;
+    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+    let params = crate::udp_relay::ServeParams {
+        listen,
+        target,
+        tunnel_id: tunnel_id.to_string(),
+        local_id: local_id.to_string(),
+        peer_id: peer_id.to_string(),
+        reverse: direction == ConnectionDirection::Reverse,
+        protocol_version,
+        peer_fingerprint: peer_fingerprint.to_string(),
+        cert: cert.to_path_buf(),
+        key: key.to_path_buf(),
+        ca: ca.to_path_buf(),
+        crl: Some(crl.to_path_buf()),
+        shutdown: shutdown_rx,
+    };
+    Some((
+        shutdown,
+        tokio::spawn(async move {
+            if let Err(error) = crate::udp_relay::serve(params).await {
+                eprintln!("udp carrier: serve plane stopped: {error:#}");
+            }
+        }),
+    ))
+}
+
+#[cfg(not(feature = "udp-carrier"))]
+#[allow(clippy::too_many_arguments)]
+fn spawn_udp_serve_plane(
+    _udp: Option<&UdpSettings>,
+    _noise: Option<&crate::engine::NoiseSettings>,
+    _tunnel_id: &str,
+    _local_id: &str,
+    _peer_id: &str,
+    _direction: ConnectionDirection,
+    _protocol_version: u16,
+    _peer_fingerprint: &str,
+    _cert: &std::path::Path,
+    _key: &std::path::Path,
+    _ca: &std::path::Path,
+    _crl: &std::path::Path,
+) -> UdpPlaneTask {
+    None
+}
+
+#[cfg(feature = "udp-carrier")]
+#[allow(clippy::too_many_arguments)]
+fn spawn_udp_forward_plane(
+    udp: Option<&UdpSettings>,
+    noise: Option<&crate::engine::NoiseSettings>,
+    tunnel_id: &str,
+    local_id: &str,
+    peer_id: &str,
+    server_name: &str,
+    _remote: &str,
+    direction: ConnectionDirection,
+    protocol_version: u16,
+    peer_fingerprint: &str,
+    cert: &std::path::Path,
+    key: &std::path::Path,
+    ca: &std::path::Path,
+    crl: &std::path::Path,
+) -> UdpPlaneTask {
+    let udp = udp?;
+    if noise.is_some() {
+        return None;
+    }
+    let listen = parse_socket(&udp.listen, "udp.listen").ok()?;
+    let remote = parse_socket(&udp.remote, "udp.remote").ok()?;
+    // The datagram plane authenticates the peer with the same certificate the TCP carrier dials
+    // with, so its server name comes from the same field (required for Direct tunnels).
+    let server_name = server_name.to_string();
+    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+    let params = crate::udp_relay::ForwardParams {
+        listen,
+        remote,
+        server_name,
+        tunnel_id: tunnel_id.to_string(),
+        peer_id: peer_id.to_string(),
+        local_id: local_id.to_string(),
+        reverse: direction == ConnectionDirection::Reverse,
+        protocol_version,
+        peer_fingerprint: peer_fingerprint.to_string(),
+        cert: cert.to_path_buf(),
+        key: key.to_path_buf(),
+        ca: ca.to_path_buf(),
+        crl: Some(crl.to_path_buf()),
+        shutdown: shutdown_rx,
+    };
+    Some((
+        shutdown,
+        tokio::spawn(async move {
+            if let Err(error) = crate::udp_relay::forward(params).await {
+                eprintln!("udp carrier: forward plane stopped: {error:#}");
+            }
+        }),
+    ))
+}
+
+#[cfg(not(feature = "udp-carrier"))]
+#[allow(clippy::too_many_arguments)]
+fn spawn_udp_forward_plane(
+    _udp: Option<&UdpSettings>,
+    _noise: Option<&crate::engine::NoiseSettings>,
+    _tunnel_id: &str,
+    _local_id: &str,
+    _peer_id: &str,
+    _server_name: &str,
+    _remote: &str,
+    _direction: ConnectionDirection,
+    _protocol_version: u16,
+    _peer_fingerprint: &str,
+    _cert: &std::path::Path,
+    _key: &std::path::Path,
+    _ca: &std::path::Path,
+    _crl: &std::path::Path,
+) -> UdpPlaneTask {
+    None
+}
+
+fn udp_compiled() -> bool {
+    cfg!(feature = "udp-carrier")
+}
+
+/// ADR-0046 decisions 8 and 11: the datagram plane is Preview and opt-in, and its rules are checked
+/// before anything binds. Absent `udp` changes nothing at all.
+fn validate_udp_plane(
+    udp: &Option<UdpSettings>,
+    direction: ConnectionDirection,
+    engine: EngineKind,
+) -> Result<()> {
+    let Some(_udp) = udp else { return Ok(()) };
+    if !udp_compiled() {
+        bail!(
+            "udp is configured but this build was compiled without the `udp-carrier` feature; rebuild with --features udp-carrier (ADR-0046 decision 8)"
+        );
+    }
+    if engine != EngineKind::TcpTls {
+        bail!(
+            "udp applies to the tcp-tls engine only: the datagram plane authenticates with the tunnel's certificate identity (CA, CRL and pinned fingerprint)"
+        );
+    }
+    if direction == ConnectionDirection::Reverse {
+        bail!(
+            "udp supports Direct tunnels only in this pass; Reverse needs its own acceptance (ADR-0046 decision 3)"
+        );
+    }
+    Ok(())
+}
+
+fn validate_udp_serve(
+    udp: &Option<UdpSettings>,
+    direction: ConnectionDirection,
+    engine: EngineKind,
+) -> Result<()> {
+    validate_udp_plane(udp, direction, engine)?;
+    let Some(udp) = udp else { return Ok(()) };
+    if udp.listen.is_empty() || udp.target.is_empty() {
+        bail!("udp.listen and udp.target are both required in serve mode");
+    }
+    if !udp.remote.is_empty() {
+        bail!(
+            "udp.remote belongs to forward mode; a serving node names its destination with udp.target"
+        );
+    }
+    let listen = parse_socket(&udp.listen, "udp.listen")?;
+    let target = parse_socket(&udp.target, "udp.target")?;
+    if listen == target {
+        bail!("udp.listen and udp.target must differ");
+    }
+    validate_target(target)?;
+    Ok(())
+}
+
+fn validate_udp_forward(
+    udp: &Option<UdpSettings>,
+    direction: ConnectionDirection,
+    engine: EngineKind,
+    allow_non_loopback_listen: bool,
+) -> Result<()> {
+    validate_udp_plane(udp, direction, engine)?;
+    let Some(udp) = udp else { return Ok(()) };
+    if udp.listen.is_empty() || udp.remote.is_empty() {
+        bail!("udp.listen and udp.remote are both required in forward mode");
+    }
+    if !udp.target.is_empty() {
+        bail!("udp.target belongs to serve mode; a forwarding node names its peer with udp.remote");
+    }
+    let listen = parse_socket(&udp.listen, "udp.listen")?;
+    let remote = parse_socket(&udp.remote, "udp.remote")?;
+    if listen == remote {
+        bail!("udp.listen and udp.remote must differ");
+    }
+    validate_forward_listen(listen, allow_non_loopback_listen)?;
+    validate_target(remote)?;
+    Ok(())
 }
 
 /// ADR-0031 decision 17: profiles are realised on the Rust engines' Yamux sessions. The baft

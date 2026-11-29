@@ -123,6 +123,9 @@ mod setup_helper;
 mod target_guard;
 #[path = "../src/tls.rs"]
 mod tls;
+#[cfg(feature = "udp-carrier")]
+#[path = "../src/udp_relay.rs"]
+mod udp_relay;
 #[path = "../src/transport_health.rs"]
 mod transport_health;
 #[path = "../src/tunnel.rs"]

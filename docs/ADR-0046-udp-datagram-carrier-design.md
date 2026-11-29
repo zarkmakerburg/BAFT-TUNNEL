@@ -128,6 +128,61 @@ Consequences for the plan: the prototype already implements the datagram path th
 then expose the carrier as a product surface, then pass (e)". Decision 8 still forbids a config key,
 CLI verb or API route before those gates pass, and nothing in decision 11 shortens that.
 
+### Decision 12 (2026-11-29): the open review items are resolved as engineering decisions
+
+The owner delegated every architecture and security decision for this track and instructed that the
+open review items be resolved here rather than parked for a reviewer. Each item below is now a
+recorded decision with its rationale and its residual risk. The implementation is
+`src/udp_relay.rs` (feature `udp-carrier`), wired through a `udp` object on `serve`/`forward`;
+absent, the data path is unchanged byte for byte, and the feature stays off in every default build.
+
+1. **Payload protection.** Datagram payloads are protected by the QUIC/TLS 1.3 AEAD only; the
+   tunnel does **not** add a second encryption layer inside. Rationale: the TCP carrier's payload
+   is protected by TLS 1.3 with the same identities, so a second layer would add cost and a second
+   key-management surface without raising the boundary. Residual risk: a peer that terminates the
+   QUIC session sees plaintext payloads — exactly as a peer that terminates the TCP session does
+   today — and QUIC metadata (packet sizes, timing) is visible to an on-path observer.
+2. **Replay and sequence.** The frame carries a sequence number for loss accounting only; it is not
+   a replay defence. Within a connection QUIC's packet numbers and AEAD nonces prevent replay;
+   across connections the fresh handshake keys do. Residual risk: an application-level replay
+   within a live session is possible in principle for a compromised peer, which is the same trust
+   boundary as the stream plane.
+3. **Identity and CRL.** The plane is mutual TLS 1.3 against the configured CA with the configured
+   CRL enforced (including expiry), and the peer's leaf certificate must equal the configured
+   `peer_fingerprint` byte for byte after the handshake. A build or config that cannot satisfy this
+   fails closed before a single datagram is forwarded; there is no plaintext mode.
+4. **Address validation and retry.** Address validation is `quinn`'s handshake: no application state
+   — no flow map entry, no per-flow socket — exists before the handshake completes, and the module
+   answers only completed, authenticated sessions. We do not add our own retry token, because the
+   dependency's handshake already refuses to allocate per-source state before validation and
+   because a home-grown token would be a new cryptographic surface with no review. Residual risk:
+   the dependency's exact pre-validation allocation behaviour is inherited, not audited here; this
+   is recorded as the residual risk of choosing `quinn` (gate (a)) rather than owning the handshake.
+5. **Bounded accept and per-source accounting.** At most 8 live sessions, 8 concurrent handshakes,
+   2 concurrent handshakes per source address (taken from `Incoming::remote_address` before the
+   handshake starts), 256 flows per session, and each flow idle-expires after 60 s. A refusal is
+   logged with its reason; it never queues unbounded work.
+6. **Flood limit.** One token bucket per session (4096 datagrams/s, burst 512) bounds what the
+   application parses; excess is dropped and counted, and the session summary prints the counter.
+   Residual risk: the limit is per session, so N sessions multiply it by N up to the session cap.
+7. **Tunnel authorization.** The control hello carries the tunnel id, the direction, the protocol
+   generation and both peer ids; each side refuses a mismatch and both check the nonce echo. This
+   is the same authorization inputs the TCP carrier checks, so a session cannot be replayed into a
+   different tunnel.
+8. **Ceiling and MTU.** One datagram is one frame, `19`-byte header inside a 1200-byte assumed path
+   MTU, so the payload ceiling is **1181 bytes**. Above it the datagram is refused with a visible
+   log line and no response is sent — never truncated, never fragmented by the application, never
+   converted into a stream.
+9. **Cut and reconnect.** A lost session is reported, retried with bounded backoff (200 ms doubling
+   to 5 s), and re-authenticated as a fresh session. There is no TCP fallback anywhere in the
+   module: a datagram is dropped, logged and counted, and the plane never opens a stream.
+10. **What is still open.** Gate (e), the two-host LAB acceptance, is the only remaining gate for a
+    Preview claim, and its eight rows are exactly the rows `lab/real-hosts/udp-lab-stage.sh`
+    drives. Until that run is recorded here, `transport.udp` stays `Unknown`, `datagram` stays
+    `Unsupported`, no release claims UDP, and the product's measured answer remains "this build
+    does not carry datagrams unless it was built with `--features udp-carrier` and configured with
+    `udp`".
+
 ## Risks to measure, not assume
 
 - UDP may be filtered, rate-limited or shaped on some paths. Whether it works on the Iran-to-abroad path is unknown and must be measured in LAB before any user-facing claim.

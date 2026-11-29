@@ -1,0 +1,157 @@
+name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
+
+# Runs the eight-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair, against
+# the binary built from the dispatched main commit WITH `--features udp-carrier` (the release build
+# does not carry it). Everything is created under one temp dir on both hosts: no install, no
+# systemd, no firewall/route/sysctl/SSH change, and the teardown only kills processes that name the
+# run's own directory.
+#
+# Rows (ADR-0046 decision 11.3, checklist in docs/UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md section 7):
+#   1 user-to-destination UDP delivery, byte-exact for several sizes
+#   2 the reply path back to the originating client socket
+#   3 simultaneous byte-exact TCP through the same tunnel
+#   4 a datagram above the 1181-byte ceiling refused visibly (no reply, product log line)
+#   5 loss and jitter on a real datagram flow (endpoint-injected, labelled as such)
+#   6 no UDP outside the tunnel (destination-side socket evidence)
+#   7 predictable recovery after the serving node is cut and restarted
+#
+# Evidence level: LAB, this path and window only. Hosts are shared: one run at a time (concurrency
+# group). A failing row fails the job and stays in the artifact; no row is softened.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RUN_LAB_UDP to authorize the isolated two-host datagram acceptance
+        required: true
+        type: string
+        default: ''
+      candidate_sha:
+        description: Full 40-char SHA of the main commit to build and measure (must be the dispatched ref)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baft-tunnel-trusted-lab-hosts
+  cancel-in-progress: false
+
+jobs:
+  accept:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    environment: baft-tunnel-lab
+    timeout-minutes: 45
+    env:
+      LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+      LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+      LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+      LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+      LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+      LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+      LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+      LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Authorize and pin the commit under test
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == RUN_LAB_UDP ]] || { echo "confirmation missing" >&2; exit 2; }
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "candidate_sha must be a full 40-char sha" >&2; exit 2; }
+          [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]] || {
+            echo "candidate_sha $CANDIDATE_SHA is not the dispatched ref $GITHUB_SHA; dispatch on main at the commit you mean" >&2
+            exit 3; }
+          echo "UDP_LAB_COMMIT sha=$GITHUB_SHA ref=$GITHUB_REF"
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.88.0 --profile minimal
+
+      - name: Build the datagram-carrier binary and record its digest
+        run: |
+          set -euo pipefail
+          cargo +1.88.0 build --locked --release --features udp-carrier
+          sha256sum target/release/baft-tunnel | tee "$RUNNER_TEMP/binary.sha256"
+          target/release/baft-tunnel --version
+
+      - name: Run the datagram acceptance on both LAB hosts
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/udp-lab"; mkdir -p "$W"
+          GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$GITHUB_WORKSPACE/target/release/baft-tunnel" \
+            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18080 "" ""
+          key="$W/lab-id"; kh="$W/lab-kh"
+          printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$key"
+          printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$kh"
+          chmod 0600 "$key" "$kh"; unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
+          export SSH_KEY_FILE="$key" SSH_KNOWN_HOSTS_FILE="$kh"
+          export UDP_LAB_BINARY="$GITHUB_WORKSPACE/target/release/baft-tunnel"
+          export UDP_LAB_PKI="$W/pki"
+          set +e
+          bash "$GITHUB_WORKSPACE/lab/real-hosts/udp-lab-stage.sh" 2>&1 | tee "$W/evidence.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          cp "$W/evidence.txt" "$RUNNER_TEMP/evidence.txt"
+          exit "$status"
+
+      - name: Publish the acceptance
+        if: always()
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/evidence.txt"
+          [[ -s "$f" ]] || { echo "no evidence file was produced" >&2; exit 0; }
+          {
+            echo "## LAB UDP datagram carrier"
+            echo ""
+            echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\` (the release build does not carry it)."
+            echo ""
+            echo '```'
+            grep -E 'UDP_LAB_|UDP_CARRIER_SESSION' "$f" || true
+            echo '```'
+            echo ""
+            echo "LAB evidence for this path and window only. Row 5's loss and jitter are injected at the echo endpoint (labelled in the row), not on the path; no host setting was changed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        if: always()
+        with:
+          name: udp-lab-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Both hosts must be clean afterwards
+        if: always()
+        run: |
+          set -euo pipefail
+          d="/tmp/baft-udp-lab-$GITHUB_RUN_ID"
+          opts=(-i "$RUNNER_TEMP/udp-lab/lab-id" -o UserKnownHostsFile="$RUNNER_TEMP/udp-lab/lab-kh"
+                -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+          rc=0
+          for side in iran abroad; do
+            if [[ "$side" == iran ]]; then host="$LAB_IRAN_HOST"; user="${LAB_IRAN_SSH_USER:-root}"; port="${LAB_IRAN_SSH_PORT:-22}"
+            else host="$LAB_ABROAD_HOST"; user="${LAB_ABROAD_SSH_USER:-root}"; port="${LAB_ABROAD_SSH_PORT:-22}"; fi
+            # Bracket every pattern so the check cannot match the shell that runs it.
+            out="$(timeout 120 ssh "${opts[@]}" -p "$port" "$user@$host" "set +e
+              pkill -TERM -f '$d/[b]aft-tunnel' 2>/dev/null
+              pkill -TERM -f '$d/[u]dp-lab-probe.py' 2>/dev/null
+              sleep 1
+              pkill -KILL -f '$d/[b]aft-tunnel' 2>/dev/null
+              pkill -KILL -f '$d/[u]dp-lab-probe.py' 2>/dev/null
+              rm -rf '$d'
+              if [ -e '$d' ] || [ \"\$(pgrep -f '$d/[bu]' | wc -l)\" != 0 ]; then echo leftover; else echo clean; fi" 2>/dev/null)" || out=""
+            if [[ "$out" == clean ]]; then
+              echo "UDP_LAB_TMP_CLEANUP_AFTER side=$side result=pass"
+            else
+              echo "UDP_LAB_TMP_CLEANUP_AFTER side=$side result=fail" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
