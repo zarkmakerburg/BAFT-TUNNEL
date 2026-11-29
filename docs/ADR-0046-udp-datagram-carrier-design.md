@@ -183,6 +183,52 @@ absent, the data path is unchanged byte for byte, and the feature stays off in e
     does not carry datagrams unless it was built with `--features udp-carrier` and configured with
     `udp`".
 
+### Decision 13 (2026-11-29): gate (e) is delivered — the datagram plane carried traffic on the LAB pair
+
+The two-host acceptance ran on the registered Iran <-> abroad LAB pair and passed. Evidence: workflow run
+[46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main`
+`74e3b76ca1d9a1c26cb94b18bb1dcccb6c30d50a`, binary built from that SHA with `--features udp-carrier`,
+artifact `udp-lab-evidence-46237098861` (sha256 `1dae7a4a1fce59701ed4a96f272a96d5ec6852a71cdb2530c5603daa5c5c9041`),
+evidence file sha256 `91797a22963c9c58d25385720932cd8cda99c450221855831d127daa8a0cdbbf`. The stage is
+`lab/real-hosts/udp-lab-stage.sh`, serialized on the shared pair by the workflow's concurrency group; nothing is
+installed, no systemd unit, no firewall/route/sysctl/SSH change, and everything lives in one run-owned
+`/tmp/baft-udp-lab-<run_id>` directory.
+
+What the run recorded, in its own lines:
+
+| Row (decision 11.3) | Measured |
+|---|---|
+| 1 user-to-destination delivery | 64 B, 512 B and 1181 B: **20/20 byte-exact each**, 0 retries, warm-up completed |
+| 2 reply path | `replies_byte_exact=true` back to the originating entry-side socket |
+| 3 simultaneous TCP | 8 MiB TCP through the same tunnel **8388608/8388608 byte-exact in 1.698 s**, beside 1181 B datagrams **50/50 byte-exact** |
+| 4 over-ceiling datagram | 1300 B `refused=true replied=false`, plus the product's own line `udp carrier: refusing a datagram of 1300 bytes ... above the 1181-byte payload ceiling of a 1200-byte MTU` |
+| 5 loss and jitter | 100 sent, 80 received, **80/80 byte-exact**, `loss_pct=20.0`, `rtt_stdev_ms=12.32` (`endpoint-injected-drop-every-5-with-0-30ms-jitter`) |
+| 6 no leak outside the tunnel | `leak_to_target_from_non_loopback=0`; the only established sockets to the destination are `127.0.0.1:*` <-> `127.0.0.1:18095` on the exit host, and the entry host has none |
+| 7 cut and recovery | `kill -TERM` of the serving node logged `udp carrier: session to 95.182.94.102:18301 lost; reconnecting in 200 ms (no TCP fallback)`, `reconnecting_log=1`, and a fresh session delivered 512 B **20/20 byte-exact** after restart |
+| 8 host hygiene | both hosts `result=pass` with listeners `3/3` TCP and `2/2` UDP against their own preflight baseline, `fw_rules=0`, `run_procs=0`, and `UDP_LAB_TMP_CLEANUP ... result=pass` on both |
+
+Final stage line: `UDP_LAB_RESULT result=pass rows=1 2 3 4 5 6 7 rows_expected=7 carrier=quic-datagrams tcp_carrier=same-tunnel`.
+
+What this does and does not change:
+
+- Gate (e) is **closed for this path, this window and `direction=direct`**. The plane preserves datagram boundaries and
+  per-datagram length, authenticates with the tunnel's own identity material (mTLS + CA + CRL + exact leaf pin, decision
+  12.3), refuses the over-ceiling datagram visibly instead of truncating it (12.8), and recovers from a cut by
+  re-authenticating rather than substituting TCP (12.9).
+- The losses and the delay variation in row 5 are **injected at the echo endpoint** and labelled that way. They prove the
+  plane reports loss without retransmitting; they are **not** a measurement of the Iran-to-abroad path's own loss or jitter.
+- Gate (b) is not made independent by this ADR. The owner delegated the review items to this document (decision 12), so
+  (b) is a documented, owner-delegated engineering decision, not a review by someone other than the implementer. Anyone
+  relying on it should read decision 12 as the record of what was decided and what risk was accepted.
+- The release build still does **not** compile the plane: `udp-carrier` stays non-default (decision 8/11), so no release
+  note may claim UDP, `transport.udp` stays `Unknown` and `datagram` stays `Unsupported` for released binaries. What
+  changed is that the capability is proven and gated, not that it ships by default.
+
+Still open on this track: `direction=reverse` for the datagram plane (refused by config in this pass, decision 3 scope);
+loss/jitter on the real path rather than injected; persisted session statistics (the counters are logged, not stored);
+the per-tuple benchmark of the wired plane (`src/udp_relay.rs`) against the TCP carrier, since gate (d) measured the
+prototype; and NAT rebinding / PMTU behaviour on a real path.
+
 ## Risks to measure, not assume
 
 - UDP may be filtered, rate-limited or shaped on some paths. Whether it works on the Iran-to-abroad path is unknown and must be measured in LAB before any user-facing claim.

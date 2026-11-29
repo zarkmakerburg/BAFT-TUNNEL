@@ -12,7 +12,7 @@ state up front which questions the repository cannot answer about itself.
 
 Gate order (ADR-0046 decision 9): (a) dependency/licence — **delivered**;
 (b) independent security review — **open, this document**; (c) fuzz + CI loopback — **delivered**;
-(d) per-tuple benchmark — **delivered**; (e) two-host LAB — **open**; (f) fail-closed/DoS write-up —
+(d) per-tuple benchmark — **delivered**; (e) two-host LAB — **delivered 2026-11-29**, see §7.1; (f) fail-closed/DoS write-up —
 **delivered**. Product surface (config key, CLI verb, API route, panel control) stays forbidden until
 (b) and (e) pass (decision 8). Owner decision 11 (2026-11-29) makes UDP a required product capability
 and keeps this order unchanged.
@@ -165,3 +165,25 @@ cargo tree --locked -e normal --prefix none | grep -c '^quinn v'   # 0 in the de
 # the measured product answer (2026-11-29): no datagram path at all
 ss -lun | grep -E ':(PORT_A|PORT_B) '                      # empty: the tunnel binds TCP only
 ```
+
+## 7.1 Gate (e) result (2026-11-29)
+
+Run [46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main`
+`74e3b76ca1d9a1c26cb94b18bb1dcccb6c30d50a`, with the binary built from that SHA with `--features udp-carrier`;
+artifact `udp-lab-evidence-46237098861`, sha256 `1dae7a4a1fce59701ed4a96f272a96d5ec6852a71cdb2530c5603daa5c5c9041`.
+Every row of the checklist above passed on the registered pair in one serialized run:
+
+| # | Row | Result |
+|---|---|---|
+| 1 | Send and receive | 64 B, 512 B, 1181 B — 20/20 byte-exact each, 0 retries |
+| 2 | Reply path | `replies_byte_exact=true` |
+| 3 | Concurrent TCP and UDP | TCP 8388608/8388608 byte-exact in 1.698 s; 1181 B datagrams 50/50 byte-exact at the same time |
+| 4 | Datagram sizes | 1300 B refused, no reply, product log line `refusing a datagram of 1300 bytes ... above the 1181-byte payload ceiling` |
+| 5 | Loss and jitter | 100 sent / 80 received / 80 byte-exact, `loss_pct=20.0`, `rtt_stdev_ms=12.32` — **injected at the endpoint**, not the path |
+| 6 | No leak outside the tunnel | `leak_to_target_from_non_loopback=0`; only loopback sockets to the destination port |
+| 7 | Disconnect/reconnect | `session to 95.182.94.102:18301 lost; reconnecting in 200 ms (no TCP fallback)`; 20/20 byte-exact on a fresh session |
+| 8 | Host hygiene | both hosts `pass`: listeners 3/3 TCP, 2/2 UDP vs their own baseline, `fw_rules=0`, `run_procs=0`, temp cleanup `pass` |
+
+Limits of this result, stated the same way the rest of this document states its unknowns: one path, one window,
+`direction=direct`, loss/jitter injected at the endpoint, no NAT rebinding or PMTU probe, session counters logged
+but not persisted, and gate (b) is the owner-delegated decision 12 rather than an independent review.
