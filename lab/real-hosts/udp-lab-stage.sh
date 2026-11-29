@@ -170,6 +170,17 @@ preflight() {
   done
 }
 
+launch() { # side logfile remote_command  (fire and forget: the port poll is the real check)
+  local side_name=$1 log=$2 cmd=$3 port target
+  if [[ $side_name == iran ]]; then port="$IRAN_PORT"; target="$IRAN_USER@$LAB_IRAN_HOST"
+  else port="$ABROAD_PORT"; target="$ABROAD_USER@$LAB_ABROAD_HOST"; fi
+  # ssh can keep the channel open while the detached child lives; we do not care about its exit
+  # status, only that the listener appears, which wait_port then proves.
+  timeout 25 ssh "${SSH[@]}" -p "$port" "$target" \
+    "cd '$DIR' && setsid nohup $cmd >>'$log' 2>&1 </dev/null & echo started" >/dev/null 2>&1 || true
+  echo "UDP_LAB_LAUNCH side=$side_name log=$log"
+}
+
 wait_port() { # side protocol port label
   local side_name=$1 proto=$2 port=$3 label=$4 tries=0
   while (( tries < 60 )); do
@@ -245,26 +256,23 @@ expect_free() { # side proto port
 for port in $TP $UDP_ENDPOINT $TCP_SINK $UDP_TARGET; do expect_free abroad tcp "$port"; expect_free abroad udp "$port"; done
 for port in $ENTRY $UDP_ENTRY; do expect_free iran tcp "$port"; expect_free iran udp "$port"; done
 phase start-abroad
-abroad "cd '$DIR' && setsid nohup python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid" \
-  || die "starting the UDP/TCP echo destinations on abroad failed"
+launch abroad echo.log "python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK"
 wait_port abroad udp "$UDP_TARGET" "udp echo"
 wait_port abroad tcp "$TCP_SINK" "tcp echo"
-abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid" \
-  || die "starting the serving node on abroad failed"
+launch abroad serve.log "'$DIR/baft-tunnel' apply --config serve.json --confirm"
 wait_port abroad tcp "$TP" "serve (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve (udp carrier)"
 
 # --- entry side: the tunnel's forward process ---
 phase start-entry
-iran "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid" \
-  || die "starting the entry node on iran failed"
+launch iran forward.log "'$DIR/baft-tunnel' apply --config forward.json --confirm"
 wait_port iran tcp "$ENTRY" "forward (tcp carrier)"
 wait_port iran udp "$UDP_ENTRY" "forward (udp carrier)"
 
 # --- rows 1-5 from a real UDP client socket on the entry host ---
 phase rows-1-5
 sleep 1
-iran_long "cd '$DIR' && python3 udp-lab-probe.py run --udp-entry 127.0.0.1:$UDP_ENTRY --tcp-entry 127.0.0.1:$ENTRY --sizes 64,512,1181 --count 20 --oversize 1300 --bulk-mib 8" >"$WORK/rows.txt"
+iran_long "cd '$DIR' && python3 '$DIR/udp-lab-probe.py' run --udp-entry 127.0.0.1:$UDP_ENTRY --tcp-entry 127.0.0.1:$ENTRY --sizes 64,512,1181 --count 20 --oversize 1300 --bulk-mib 8" >"$WORK/rows.txt"
 cat "$WORK/rows.txt"
 grep -q '^UDP_LAB_ROW1 ' "$WORK/rows.txt" && row 1
 grep -q '^UDP_LAB_ROW2 ' "$WORK/rows.txt" && row 2
@@ -291,7 +299,9 @@ row 6
 
 # --- row 7: cut the serving node, restart it, and require recovery on a fresh session ---
 phase row-7
-SERVE_PID=$(cat "$WORK/serve.pid")
+SERVE_PID=$(abroad "pgrep -f '$DIR/baft-tunnel apply --config serve.json' | head -n 1")
+[[ -n "$SERVE_PID" ]] || die "the serving process on abroad is not running before the cut"
+echo "UDP_LAB_ROW7_CUT serve_pid=$SERVE_PID"
 abroad "kill -TERM $SERVE_PID 2>/dev/null || true"
 sleep 2
 if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
@@ -299,7 +309,7 @@ if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
 else
   echo "UDP_LAB_ROW7_CUT reconnecting_log=0"
 fi
-abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
+launch abroad serve.log "'$DIR/baft-tunnel' apply --config serve.json --confirm"
 wait_port abroad tcp "$TP" "serve restart (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve restart (udp carrier)"
 sleep 2
