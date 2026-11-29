@@ -352,14 +352,21 @@ set -e
 
 # --- postflight: the hosts must be exactly as they were, apart from this run's temp processes ---
 phase postflight
+# The comparison is against a host with none of this run left on it, so the run is stopped first:
+# counting listeners while its own tunnel is up would compare against the tunnel, not the baseline.
+for side_name in iran abroad; do kill_run_procs "$side_name" TERM "$DIR"; done
+sleep 2
+for side_name in iran abroad; do kill_run_procs "$side_name" KILL "$DIR"; done
+sleep 1
 for side_name in iran abroad; do
   read -r base_tcp base_udp base_fw <"$WORK/base-$side_name"
   read -r tcp udp fw <<<"$(baseline "$side_name")"
   drift=$(( fw - base_fw ))
-  if (( tcp == base_tcp && udp == base_udp && drift == 0 )); then
-    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=pass listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw"
+  procs="$(run_procs "$side_name")"
+  if (( tcp == base_tcp && udp == base_udp && drift == 0 )) && [[ "${procs:-1}" == 0 ]]; then
+    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=pass listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw run_procs=$procs"
   else
-    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=fail listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw/$base_fw" >&2
+    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=fail listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw/$base_fw run_procs=${procs:-?}" >&2
     VERDICT_RC=1
   fi
 done
