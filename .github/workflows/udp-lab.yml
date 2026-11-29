@@ -1,6 +1,6 @@
 name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
 
-# Runs the eight-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair. Two
+# Runs the nine-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair. Two
 # sources, both pinned and recorded in the evidence:
 #   * commit mode (default): the binary is built from the dispatched main commit with
 #     `--features udp-carrier`.
@@ -22,6 +22,9 @@ name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
 #   5 loss and jitter on a real datagram flow (endpoint-injected, labelled as such)
 #   6 no UDP outside the tunnel (destination-side socket evidence)
 #   7 predictable recovery after the serving node is cut and restarted
+#   8 the plane's own published status (`udp.json`) under live traffic: version, mode, serving state,
+#     sessions, a pid that is the live process, positive counters on both sides, no address strings
+#     (launched with RUNTIME_DIRECTORY, as the unit is in production)
 #
 # Evidence level: LAB, this path and window only. Hosts are shared: one run at a time (concurrency
 # group). A failing row fails the job and stays in the artifact; no row is softened.

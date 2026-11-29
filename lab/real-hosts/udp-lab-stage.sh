@@ -437,6 +437,8 @@ print("UDP_LAB_ROW8 " + json.dumps(result, sort_keys=True))
 PY
 )"
 echo "$ROW8"
+# The verdict reads its rows from these files, so row 8 has to be in one of them, not only in the log.
+printf '%s\n' "$ROW8" >>"$WORK/rows.txt"
 python3 -c 'import json, sys; payload = sys.stdin.read().split(" ", 1)[1]; sys.exit(0 if json.loads(payload)["pass"] else 1)' <<<"$ROW8" && row 8
 
 # --- row 6: nothing but the tunnel endpoint carries these datagrams ---
