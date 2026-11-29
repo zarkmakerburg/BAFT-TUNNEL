@@ -24,6 +24,18 @@ before this, its counters existed only in a per-session log line (ADR-0046 decis
 - **Per-session log lines keep their fields and now print that session's own delta** while `udp.json`
   carries the process total, so existing LAB evidence keeps its meaning.
 
+### Dependencies
+
+- **`cargo audit -D warnings` was red on `main` for a new advisory and is fixed here.** RustSec published
+  RUSTSEC-2026-0620 (curve25519-dalek, AVX-512 scalar multiplication) on 2026-11-29; it arrived in the
+  lockfile through `snow 0.9.6`, whose Noise DH is X25519. The advisory's affected path is AVX-512
+  Edwards/Ristretto multiplication, which needs a nightly build and an AVX-512IFMA CPU, and it states that
+  the x-only multiplication used by X25519 is unaffected; the product and the release workflow are pinned
+  to stable 1.88, where that backend is not compiled at all, and the nightly fuzz jobs' only use of the
+  crate is the same X25519 DH. No 4.x fix exists (patched is 5.1.0, and
+  snow 0.9.6/0.10.0 both require `^4.1.3`), so `.cargo/audit.toml` records the single ignore with this
+  reasoning and its exit condition: delete it when snow depends on curve25519-dalek >= 5.1.0.
+
 ### Unchanged and still not claimed
 
 - `transport.udp` stays Unknown, no engine tuple becomes `measured`, and no throughput or real-path loss
