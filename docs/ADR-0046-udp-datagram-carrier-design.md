@@ -355,6 +355,14 @@ path; a `serving` state says an authenticated session exists, not that any parti
 The per-session `UDP_CARRIER_SESSION` log line keeps its existing fields and now prints that session's own
 delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total.
 
+**Evidence:** unit tests cover the contract, the version and pid filters, and the three honest outcomes of
+`/v1/status.udp`; the panel's decision table covers the card. The two-host LAB gains **row 8**, which
+launches both planes with `RUNTIME_DIRECTORY` set exactly as the unit does in production and, with the
+plane carrying the traffic of rows 1-5, asserts on both hosts that the published file has `udp_version: 1`,
+the expected `mode`, `state: serving`, `sessions_total >= 1`, a `pid` that is the live process, no
+IPv4-looking string anywhere in it, and positive `received`/`forwarded` on the exit side and
+`received`/`replied` on the entry side.
+
 #### Release gate summary after decisions 14-19
 
 | Item | Blocks `v0.4.0`? | Blocks what instead |
