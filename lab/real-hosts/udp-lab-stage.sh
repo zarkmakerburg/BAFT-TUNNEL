@@ -127,15 +127,20 @@ preflight
 ENTRY_PIN="$(pin "$UDP_LAB_PKI/entry.crt")"
 EXIT_PIN="$(pin "$UDP_LAB_PKI/exit.crt")"
 cat >"$WORK/serve.json" <<EOF
-{"mode":"serve","listen":"0.0.0.0:$TP","target":"127.0.0.1:$TCP_SINK","local_id":"exit","peer_id":"entry","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$ENTRY_PIN","ca":"$DIR/pki/ca.crt","crl":"$DIR/pki/ca.crl","cert":"$DIR/pki/exit.crt","key":"$DIR/pki/exit.key","engine":"tcp-tls","max_streams":8,
+{"mode":"serve","listen":"0.0.0.0:$TP","target":"127.0.0.1:$TCP_SINK","local_id":"exit","peer_id":"entry","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$ENTRY_PIN","ca":"@PKI@/ca.crt","crl":"@PKI@/ca.crl","cert":"@PKI@/exit.crt","key":"@PKI@/exit.key","engine":"tcp-tls","max_streams":8,
  "udp":{"listen":"0.0.0.0:$UDP_ENDPOINT","target":"127.0.0.1:$UDP_TARGET"}}
 EOF
 cat >"$WORK/forward.json" <<EOF
-{"mode":"forward","listen":"127.0.0.1:$ENTRY","remote":"$LAB_ABROAD_HOST:$TP","server_name":"$SERVER_NAME","local_id":"entry","peer_id":"exit","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$EXIT_PIN","ca":"$DIR/pki/ca.crt","crl":"$DIR/pki/ca.crl","cert":"$DIR/pki/entry.crt","key":"$DIR/pki/entry.key","engine":"tcp-tls","max_streams":8,
+{"mode":"forward","listen":"127.0.0.1:$ENTRY","remote":"$LAB_ABROAD_HOST:$TP","server_name":"$SERVER_NAME","local_id":"entry","peer_id":"exit","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$EXIT_PIN","ca":"@PKI@/ca.crt","crl":"@PKI@/ca.crl","cert":"@PKI@/entry.crt","key":"@PKI@/entry.key","engine":"tcp-tls","max_streams":8,
  "udp":{"listen":"127.0.0.1:$UDP_ENTRY","remote":"$LAB_ABROAD_HOST:$UDP_ENDPOINT"}}
 EOF
-"$UDP_LAB_BINARY" config validate --config "$WORK/serve.json" >/dev/null
-"$UDP_LAB_BINARY" config validate --config "$WORK/forward.json" >/dev/null
+# Validation opens the certificate files, so it runs against the local PKI; the copies that go to
+# the hosts point at the run directory there. Same JSON, one path token.
+for name in serve forward; do
+  sed "s#@PKI@#$UDP_LAB_PKI#g" "$WORK/$name.json" >"$WORK/$name.local.json"
+  sed "s#@PKI@#$DIR/pki#g" "$WORK/$name.json" >"$WORK/$name.remote.json"
+  "$UDP_LAB_BINARY" config validate --config "$WORK/$name.local.json" >/dev/null || die "the $name config under test does not validate"
+done
 
 for side_name in iran abroad; do
   side "$side_name" "mkdir -p '$DIR/pki' && [ ! -e '$DIR/started' ]"
@@ -143,8 +148,8 @@ done
 copy "$UDP_LAB_BINARY" "$DIR/baft-tunnel"
 copy "$(dirname "$0")/udp-lab-probe.py" "$DIR/udp-lab-probe.py"
 for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do copy "$UDP_LAB_PKI/$f" "$DIR/pki/$f"; done
-copy "$WORK/serve.json" "$DIR/serve.json"
-copy "$WORK/forward.json" "$DIR/forward.json"
+copy "$WORK/serve.remote.json" "$DIR/serve.json"
+copy "$WORK/forward.remote.json" "$DIR/forward.json"
 side iran "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
 side abroad "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
 
@@ -184,7 +189,7 @@ abroad "ss -uan state established 2>/dev/null | grep -E ':$UDP_TARGET|:$UDP_ENDP
 echo "UDP_LAB_ROW6_SOCKETS side=iran"
 iran "ss -uan state established 2>/dev/null | grep -E ':$UDP_ENTRY' || true"
 LEAK=$(abroad "ss -uan state established 2>/dev/null | grep ':$UDP_TARGET ' | grep -vc '127.0.0.1:$UDP_TARGET' || true")
-echo "UDP_LAB_ROW6 leak_to_target_from_non_loopback=$LEAK target_port=$UDP_TARGET endpoint_port=$UDP_ENDPOINT"
+echo "UDP_LAB_ROW6 leak_to_target_from_non_loopback=${LEAK:-0} target_port=$UDP_TARGET endpoint_port=$UDP_ENDPOINT"
 row 6
 
 # --- row 7: cut the serving node, restart it, and require recovery on a fresh session ---
@@ -206,8 +211,8 @@ grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
 
 # Row 1/2/3/4/5/6/7 are recorded above; the summary states what the numbers were, and a failing row
 # is reported as such instead of being softened.
-python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
-import json, sys
+LEAK_COUNT="${LEAK:-0}" python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
+import json, os, sys
 rows = {}
 for path in sys.argv[1:]:
     for line in open(path, encoding="utf-8"):
@@ -227,6 +232,8 @@ if "ROW5" in rows:
     ok.append(rows["ROW5"]["received"] > 0 and rows["ROW5"]["byte_exact"] == rows["ROW5"]["received"])
 if "ROW7" in rows:
     ok.append(any(v["byte_exact"] > 0 for v in rows["ROW7"]["after_restart"].values()))
+# Row 6 is socket evidence: the destination port must only ever be reached over loopback.
+ok.append(os.environ.get("LEAK_COUNT", "0") == "0")
 print("UDP_LAB_ROWS_VERDICT " + " ".join(str(int(value)) for value in ok))
 sys.exit(0 if all(ok) and len(ok) == 6 else 1)
 PY
