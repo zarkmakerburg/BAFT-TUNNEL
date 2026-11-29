@@ -28,6 +28,19 @@ ships it compiled into the published artifacts, **off and inert** unless a confi
   destination port from anything but loopback** (`leak_to_target_from_non_loopback=0`); a cut that logged
   `session ... lost; reconnecting in 200 ms (no TCP fallback)` then **20/20 byte-exact** after restart; both hosts
   left clean (listeners `3/3` TCP and `2/2` UDP against their own baseline, `fw_rules=0`, `run_procs=0`).
+- Artifact-level acceptance of the published release: run
+  [46241465251](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46241465251) on `main` `e0cac6c`,
+  `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1`, `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 6 7`. Row 0 (default config):
+  `endpoint_listeners=0`, `entry_listeners=0`, `datagrams_replied=0`, `tcp_echo=1`. Rows 1-3: 64/512/1181 B
+  datagrams 20/20 byte-exact; TCP 8388608/8388608 in 1.548 s with 50/50 datagrams. Row 4: 1300 B refused, no reply,
+  product log line present. Row 5: 100 sent / 80 received / 80 byte-exact, `loss_pct=20.0`, `rtt_stdev_ms=10.32`
+  (endpoint-injected). Row 6: `leak_to_target_from_non_loopback=0`. Row 7: reconnect 200 ms, no TCP fallback, then
+  20/20 byte-exact. Hosts `iran nex6189702212-6899112`, `abroad nex6189702212-9362774`: 3/3 TCP and 2/2 UDP
+  listeners and `fw_rules=0` before/after, `run_procs=0`, temp dirs cleaned.
+- Published `SHA256SUMS` cosign signature verified locally: `cosign verify-blob SHA256SUMS --bundle
+  SHA256SUMS.cosign.bundle --certificate-identity
+  "https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/v0.4.0"
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com` → `Verified OK`, exit status `0`.
 
 ### Changed
 

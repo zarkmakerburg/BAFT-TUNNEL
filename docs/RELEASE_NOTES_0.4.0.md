@@ -39,12 +39,24 @@ LAB acceptance run
 | 7 | serving node cut: log `session ... lost; reconnecting in 200 ms (no TCP fallback)`, then 512 B **20/20 byte-exact** on a fresh session |
 | — | both hosts left clean: listeners `3/3` TCP and `2/2` UDP against their own pre-start baseline, `fw_rules=0`, `run_procs=0` |
 
-The published artifacts themselves are re-verified after tagging: the release binary is downloaded from this
-release, checked against `SHA256SUMS`, installed with the package's own installer, and run through the same rows —
-row 0 with the default configuration to prove no datagram socket exists, rows 1-7 with the opt-in configuration.
-That run id and its numbers are recorded in
-[Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2); if it has not been recorded there, treat the
-artifact-level claim as pending.
+The published artifacts themselves were re-verified after tagging: the release binary and package were
+downloaded from this release, checked against `SHA256SUMS` (and its cosign bundle, `cosign verify-blob` exit 0),
+installed with the package's own installer, and run through the same rows — row 0 with the default configuration to
+prove no datagram socket exists, rows 1-7 with the opt-in configuration. Artifact-level acceptance run
+[46241465251](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46241465251) on `main` `e0cac6c`, verdict
+`UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1` and `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 6 7`.
+
+| Row | Measured on the two LAB hosts (artifact-level run 46241465251) |
+|---|---|
+| 0 | default config: `endpoint_listeners=0`, `entry_listeners=0`, `datagrams_replied=0`, `tcp_echo=1` |
+| 1-3 | 64 B, 512 B, 1181 B datagrams **20/20 byte-exact each**; **8 MiB TCP 8388608/8388608 byte-exact in 1.548 s** through the same tunnel, beside 1181 B datagrams **50/50** |
+| 4 | a **1300 B datagram refused**, no reply, product log line present |
+| 5 | 100 sent / 80 received / 80 byte-exact, `loss_pct=20.0`, `rtt_stdev_ms=10.32` (endpoint-injected) |
+| 6 | `leak_to_target_from_non_loopback=0` |
+| 7 | reconnect **200 ms**, no TCP fallback, then 512 B **20/20 byte-exact** |
+| — | hosts `iran nex6189702212-6899112`, `abroad nex6189702212-9362774`: listeners `3/3` TCP and `2/2` UDP, `fw_rules=0` before and after, `run_procs=0`, temp dirs cleaned |
+
+Cosign verification (exact command, exit status): `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle --certificate-identity "https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/v0.4.0" --certificate-oidc-issuer https://token.actions.githubusercontent.com` → `Verified OK`, exit status `0`.
 
 ## What this release does **not** claim
 
