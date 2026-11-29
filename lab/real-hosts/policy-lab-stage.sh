@@ -20,9 +20,17 @@
 # neither the switch nor a profile, so it measures the same path with the product's default
 # data path — that is the control every profile number is compared against.
 #
+# Engines: POLICY_LAB_ENGINES is the list of engines the same arms are driven through, space
+# separated and starting with the noise-free `tcp-tls`. Each engine builds its own throwaway key
+# material on the runner (a 2-day PKI for tcp-tls, two static keypairs from the binary's own
+# `noise-keygen` for noise-tcp) and every arm then runs once per engine, so a `(noise-tcp, TCP,
+# profile)` row is always measured beside its `(tcp-tls, TCP, same profile)` counterpart on the
+# same path, in the same run. `noise-tcp` alone is refused: without the tcp-tls arm in the same
+# run there is nothing to attribute the noise engine's cost to.
+#
 # Env: LAB_IRAN_HOST LAB_ABROAD_HOST SSH_KEY_FILE SSH_KNOWN_HOSTS_FILE
 #      LAB_IRAN_SSH_USER LAB_ABROAD_SSH_USER LAB_IRAN_SSH_PORT LAB_ABROAD_SSH_PORT
-#      POLICY_LAB_BINARY POLICY_LAB_PKI POLICY_LAB_ARMS POLICY_LAB_SIZE_MIB
+#      POLICY_LAB_BINARY POLICY_LAB_PKI POLICY_LAB_ARMS POLICY_LAB_ENGINES POLICY_LAB_SIZE_MIB
 #      POLICY_LAB_PROBES POLICY_LAB_INTERVAL_MS POLICY_LAB_TUNNEL_PORT
 #      POLICY_LAB_SINK_PORT POLICY_LAB_ENTRY_PORT GITHUB_RUN_ID
 set -Eeuo pipefail
@@ -40,6 +48,7 @@ ABROAD_USER="${LAB_ABROAD_SSH_USER:-root}"
 IRAN_SSH_PORT="${LAB_IRAN_SSH_PORT:-22}"
 ABROAD_SSH_PORT="${LAB_ABROAD_SSH_PORT:-22}"
 ARMS="${POLICY_LAB_ARMS:-control balanced/1 gaming/1 trading/1 streaming/1 bulk/1 idle-RTT}"
+ENGINES="${POLICY_LAB_ENGINES:-tcp-tls}"
 SIZE_MIB="${POLICY_LAB_SIZE_MIB:-32}"
 PROBES="${POLICY_LAB_PROBES:-20}"
 INTERVAL_MS="${POLICY_LAB_INTERVAL_MS:-50}"
@@ -129,6 +138,38 @@ for arm in "${ARM_LIST[@]}"; do
 done
 (( PROFILE_ARMS + MECH_ARMS >= 1 )) || die "need at least one profile or mechanism arm beside the control"
 
+# The engine list is validated before any key material or host state exists: a list that could not
+# produce a comparable pair must be refused, not half-run.
+validate_engines() { # engine... -> the accepted list on stdout, a refusal on stderr
+  local engine seen=" " engine_count=0
+  (( $# >= 1 )) || { echo "need at least one engine" >&2; return 1; }
+  for engine in "$@"; do
+    case "$engine" in
+      tcp-tls|noise-tcp) ;;
+      *) echo "unknown engine '$engine' (tcp-tls or noise-tcp)" >&2; return 1 ;;
+    esac
+    [[ "$seen" != *" $engine "* ]] || { echo "engine '$engine' is listed twice" >&2; return 1; }
+    seen="$seen$engine "
+    engine_count=$(( engine_count + 1 ))
+  done
+  [[ "${1}" == tcp-tls ]] || {
+    echo "the first engine must be tcp-tls, the noise-free counterpart every other engine is compared against" >&2
+    return 1; }
+  if [[ "$seen" == *" noise-tcp "* && "$seen" != *" tcp-tls "* ]]; then
+    echo "engine noise-tcp needs its noise-free tcp-tls counterpart in the same run" >&2
+    return 1
+  fi
+  echo "$seen"
+}
+read -r -a ENGINE_LIST <<<"$ENGINES"
+(( ${#ENGINE_LIST[@]} >= 1 )) || die "POLICY_LAB_ENGINES is empty"
+if ! ENGINE_LIST_TEXT="$(validate_engines "${ENGINE_LIST[@]}")"; then
+  die "POLICY_LAB_ENGINES='$ENGINES' was refused (see above)"
+fi
+ENGINE_COUNT=${#ENGINE_LIST[@]}
+ENGINE_LIST_LABEL="${ENGINE_LIST_TEXT# }"
+ENGINE_LIST_LABEL="${ENGINE_LIST_LABEL% }"
+
 # The switch and the config field are different things, and an arm is one or the other: a profile
 # row is selected by `policy.profile`, while a mechanism arm can only be asked for through the
 # switch, which is also why only a mechanism arm can run a window with no scheduler.
@@ -154,6 +195,22 @@ BINARY_SHA="$(sha256sum "$POLICY_LAB_BINARY" | awk '{print $1}')"
 pin() { openssl x509 -in "$1" -outform DER | sha256sum | awk '{print $1}'; }
 ENTRY_PIN="$(pin "$POLICY_LAB_PKI/entry.crt")"
 EXIT_PIN="$(pin "$POLICY_LAB_PKI/exit.crt")"
+
+# noise-tcp has no CA: each side gets one throwaway static keypair, made by the binary under test
+# with its own `noise-keygen`, so the arm exercises the shipped key format and not a hand-rolled
+# one. The two public keys are each other's pin, exactly as a real deployment pairs them.
+NOISE_ABROAD_PUB=""
+NOISE_IRAN_PUB=""
+if [[ " $ENGINE_LIST_LABEL " == *" noise-tcp "* ]]; then
+  NOISE_ABROAD_PUB="$("$POLICY_LAB_BINARY" noise-keygen --out "$WORK/exit.noise")" ||
+    die "the binary under test could not create the abroad noise key"
+  NOISE_IRAN_PUB="$("$POLICY_LAB_BINARY" noise-keygen --out "$WORK/entry.noise")" ||
+    die "the binary under test could not create the iran noise key"
+  for pub in "$NOISE_ABROAD_PUB" "$NOISE_IRAN_PUB"; do
+    [[ "$pub" =~ ^[0-9a-f]{64}$ ]] || die "noise-keygen did not print a 32-byte hex public key"
+  done
+  [[ "$NOISE_ABROAD_PUB" != "$NOISE_IRAN_PUB" ]] || die "the two noise keypairs are identical"
+fi
 
 SSH_OPTS=(-i "$SSH_KEY_FILE" -o UserKnownHostsFile="$SSH_KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes
           -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
@@ -301,14 +358,46 @@ for side in abroad iran; do
     chmod 700 baft-tunnel
     test \"\$(sha256sum baft-tunnel | awk '{print \$1}')\" = '$BINARY_SHA'" || die "binary digest differs on $side"
 done
+# Only when a noise arm is in this run, and only to the side that owns that private key.
+if [[ -n "$NOISE_ABROAD_PUB" ]]; then
+  copy_to_host abroad "$WORK/exit.noise" "$REMOTE_DIR/exit.noise" || die "noise key copy to abroad failed"
+  copy_to_host iran "$WORK/entry.noise" "$REMOTE_DIR/entry.noise" || die "noise key copy to iran failed"
+  ssh_host abroad "set -eu; cd '$REMOTE_DIR'; chmod 600 exit.noise; test -s exit.noise" ||
+    die "the noise private key did not land on abroad"
+  ssh_host iran "set -eu; cd '$REMOTE_DIR'; chmod 600 entry.noise; test -s entry.noise" ||
+    die "the noise private key did not land on iran"
+fi
 
 # --- per-arm configs ---------------------------------------------------------------------
 # Written here and streamed to the host so the JSON is reviewable in this script's structure.
-write_config() { # arm mode outfile
-  local arm="$1" mode="$2" out="$3" policy=""
+# The engine half of a config is the only part that differs between the two engines: tcp-tls pins
+# the peer's certificate and names it (`server_name`) on the dialer, while noise-tcp carries no CA,
+# no certificate, no fingerprint and no server name at all (the product refuses a noise config that
+# still has TLS material), and pins the peer's static public key instead.
+engine_config() { # mode engine -> the engine's own JSON members, each line ending in a comma
+  local mode="$1" engine="$2"
+  if [[ "$engine" == noise-tcp ]]; then
+    if [[ "$mode" == serve ]]; then
+      printf '  "engine": "noise-tcp",\n  "key": "%s/exit.noise",\n  "noise_peer_public": "%s",\n' \
+        "$REMOTE_DIR" "$NOISE_IRAN_PUB"
+    else
+      printf '  "engine": "noise-tcp",\n  "key": "%s/entry.noise",\n  "noise_peer_public": "%s",\n' \
+        "$REMOTE_DIR" "$NOISE_ABROAD_PUB"
+    fi
+  elif [[ "$mode" == serve ]]; then
+    printf '  "peer_fingerprint": "%s",\n  "ca": "%s/pki/ca.crt",\n  "crl": "%s/pki/ca.crl",\n  "cert": "%s/pki/exit.crt",\n  "key": "%s/pki/exit.key",\n  "engine": "tcp-tls",\n' \
+      "$ENTRY_PIN" "$REMOTE_DIR" "$REMOTE_DIR" "$REMOTE_DIR" "$REMOTE_DIR"
+  else
+    printf '  "server_name": "exit.bench",\n  "peer_fingerprint": "%s",\n  "ca": "%s/pki/ca.crt",\n  "crl": "%s/pki/ca.crl",\n  "cert": "%s/pki/entry.crt",\n  "key": "%s/pki/entry.key",\n  "engine": "tcp-tls",\n' \
+      "$EXIT_PIN" "$REMOTE_DIR" "$REMOTE_DIR" "$REMOTE_DIR" "$REMOTE_DIR"
+  fi
+}
+write_config() { # arm mode outfile engine
+  local arm="$1" mode="$2" out="$3" engine="$4" policy="" secured
   # Only a profile arm carries the config field; a mechanism arm must not, or it would silently
   # become the very profile row it is meant to be compared against.
   [[ "$(arm_kind "$arm")" == profile ]] && policy=",\"policy\":{\"profile\":\"$arm\"}"
+  secured="$(engine_config "$mode" "$engine")"
   if [[ "$mode" == serve ]]; then
     cat >"$out" <<EOF
 {
@@ -320,12 +409,7 @@ write_config() { # arm mode outfile
   "tunnel_id": "policy-lab",
   "direction": "direct",
   "protocol_version": 2,
-  "peer_fingerprint": "$ENTRY_PIN",
-  "ca": "$REMOTE_DIR/pki/ca.crt",
-  "crl": "$REMOTE_DIR/pki/ca.crl",
-  "cert": "$REMOTE_DIR/pki/exit.crt",
-  "key": "$REMOTE_DIR/pki/exit.key",
-  "engine": "tcp-tls",
+$secured
   "max_streams": 8$policy
 }
 EOF
@@ -335,18 +419,12 @@ EOF
   "mode": "forward",
   "listen": "127.0.0.1:$ENTRY_PORT",
   "remote": "$LAB_ABROAD_HOST:$TP",
-  "server_name": "exit.bench",
   "local_id": "entry",
   "peer_id": "exit",
   "tunnel_id": "policy-lab",
   "direction": "direct",
   "protocol_version": 2,
-  "peer_fingerprint": "$EXIT_PIN",
-  "ca": "$REMOTE_DIR/pki/ca.crt",
-  "crl": "$REMOTE_DIR/pki/ca.crl",
-  "cert": "$REMOTE_DIR/pki/entry.crt",
-  "key": "$REMOTE_DIR/pki/entry.key",
-  "engine": "tcp-tls",
+$secured
   "max_streams": 8$policy
 }
 EOF
@@ -378,16 +456,26 @@ print("" if current is None else current)
 PY
 }
 
-note "run=$RUN_ID binary_sha256=$BINARY_SHA size_mib=$SIZE_MIB probes=$PROBES arms=${#ARM_LIST[@]}"
+note "run=$RUN_ID binary_sha256=$BINARY_SHA size_mib=$SIZE_MIB probes=$PROBES arms=${#ARM_LIST[@]} engines=$ENGINE_COUNT ($ENGINE_LIST_LABEL)"
 CONTROL_LINE=""
 FAILED=0
-for arm in "${ARM_LIST[@]}"; do
-  label="${arm//\//-}"   # balanced/1 -> balanced-1 for filenames; $arm stays the profile id
+# One pass per (engine, arm): the same arm list runs under every engine, so every noise-tcp row is
+# measured beside its noise-free tcp-tls counterpart on the same path, in the same run.
+WORK_ITEMS=()
+for engine in "${ENGINE_LIST[@]}"; do
+  for arm in "${ARM_LIST[@]}"; do
+    WORK_ITEMS+=("$engine $arm")
+  done
+done
+for item in "${WORK_ITEMS[@]}"; do
+  read -r engine arm <<<"$item"
+  # balanced/1 under noise-tcp -> balanced-1-noise-tcp for filenames; $arm stays the profile id
+  label="${arm//\//-}-$engine"
   KIND="$(arm_kind "$arm")"
   SWITCH="$(arm_switch "$arm")"
   pack="${SWITCH:-off}"
-  write_config "$arm" serve "$WORK/serve.json"
-  write_config "$arm" forward "$WORK/forward.json"
+  write_config "$arm" serve "$WORK/serve.json" "$engine"
+  write_config "$arm" forward "$WORK/forward.json" "$engine"
   copy_to_host abroad "$WORK/serve.json" "$REMOTE_DIR/serve.json" || die "config copy failed"
   copy_to_host iran "$WORK/forward.json" "$REMOTE_DIR/forward.json" || die "config copy failed"
   ssh_host abroad "set -eu; cd '$REMOTE_DIR'; ./baft-tunnel config validate --config serve.json" >/dev/null ||
@@ -426,31 +514,31 @@ for arm in "${ARM_LIST[@]}"; do
     # JSON: every 64-byte round trip is taken while nothing else uses the tunnel, which is what
     # makes the figure an idle RTT rather than a loaded latency.
     for side in abroad iran; do
-      ssh_host "$side" "set -eu; cd '$REMOTE_DIR'; rm -f probe-idle-RTT.json probe-idle-RTT.log" ||
+      ssh_host "$side" "set -eu; cd '$REMOTE_DIR'; rm -f probe-idle-$engine.json probe-idle-$engine.log" ||
         die "could not clear the previous idle-RTT artifacts on $side"
     done
     ssh_long iran "cd '$REMOTE_DIR'
       nohup python3 '$REMOTE_DIR/policy-lab-measure.py' probe --target 127.0.0.1:$ENTRY_PORT \
-        --interval-ms $INTERVAL_MS --max-seconds 30 --json probe-idle-RTT.json \
-        > probe-idle-RTT.log 2>&1 < /dev/null &
-      for n in \$(seq 1 240); do test -s probe-idle-RTT.json && break; sleep 0.5; done
-      test -s probe-idle-RTT.json" || note "$arm idle-RTT probe did not finish cleanly"
+        --interval-ms $INTERVAL_MS --max-seconds 30 --json probe-idle-$engine.json \
+        > probe-idle-$engine.log 2>&1 < /dev/null &
+      for n in \$(seq 1 240); do test -s probe-idle-$engine.json && break; sleep 0.5; done
+      test -s probe-idle-$engine.json" || note "$arm on $engine: idle-RTT probe did not finish cleanly"
 
-    fetch_from_host iran "$REMOTE_DIR/probe-idle-RTT.json" "$WORK/probe-idle-RTT.json" 2>/dev/null || true
-    if [[ ! -s "$WORK/probe-idle-RTT.json" ]]; then
-      note "$arm idle-RTT probe produced no results"
+    fetch_from_host iran "$REMOTE_DIR/probe-idle-$engine.json" "$WORK/probe-idle-$engine.json" 2>/dev/null || true
+    if [[ ! -s "$WORK/probe-idle-$engine.json" ]]; then
+      note "$arm on $engine: idle-RTT probe produced no results"
       FAILED=1
     fi
-    probe_count="$(json_value "$WORK/probe-idle-RTT.json" count)"
-    probe_p50="$(json_value "$WORK/probe-idle-RTT.json" p50_us)"
-    probe_p95="$(json_value "$WORK/probe-idle-RTT.json" p95_us)"
-    probe_total="$(json_value "$WORK/probe-idle-RTT.json" samples_total)"
-    probe_window="$(json_value "$WORK/probe-idle-RTT.json" window_s)"
+    probe_count="$(json_value "$WORK/probe-idle-$engine.json" count)"
+    probe_p50="$(json_value "$WORK/probe-idle-$engine.json" p50_us)"
+    probe_p95="$(json_value "$WORK/probe-idle-$engine.json" p95_us)"
+    probe_total="$(json_value "$WORK/probe-idle-$engine.json" samples_total)"
+    probe_window="$(json_value "$WORK/probe-idle-$engine.json" window_s)"
     if [[ -z "${probe_count:-}" || "${probe_count:-0}" -lt "$PROBES" ]]; then
       note "$arm idle-RTT collected ${probe_count:-0} samples, below the floor of $PROBES"
       FAILED=1
     fi
-    echo "POLICY_LAB_ARM arm=idle-RTT kind=mechanism switch=off profile=none pack=off pack_engaged=0 engine=tcp-tls carrier=tcp bytes=0 delivered_bytes=0 sink_secs=none sink_MiB_per_s=none sender_MiB_per_s=none idle_rtt_p50_us=${probe_p50:-none} idle_rtt_p95_us=${probe_p95:-none} interactive_p50_us=none interactive_p95_us=none probe_samples=${probe_count:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=no probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=1 sha_match=N/A evidence=LAB"
+    echo "POLICY_LAB_ARM arm=idle-RTT-$engine arm_id=idle-RTT kind=mechanism switch=off profile=none pack=off pack_engaged=0 engine=$engine carrier=tcp bytes=0 delivered_bytes=0 sink_secs=none sink_MiB_per_s=none sender_MiB_per_s=none idle_rtt_p50_us=${probe_p50:-none} idle_rtt_p95_us=${probe_p95:-none} interactive_p50_us=none interactive_p95_us=none probe_samples=${probe_count:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=no probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=1 sha_match=N/A evidence=LAB"
     stop_arm abroad
     stop_arm iran
     sleep 1
@@ -573,14 +661,14 @@ PY
 
   profile_field=none
   [[ "$KIND" == profile ]] && profile_field="$arm"
-  line="POLICY_LAB_ARM arm=$label kind=$KIND switch=$pack profile=$profile_field pack=$pack pack_engaged=$engaged_both engine=tcp-tls carrier=tcp bytes=$BULK_BYTES delivered_bytes=${delivered:-0} sink_secs=${sink_secs:-none} sink_MiB_per_s=${sink_mibs:-none} sender_MiB_per_s=${sender_mibs:-none} interactive_p50_us=${probe_p50:-none} interactive_p95_us=${probe_p95:-none} probe_samples=${probe_ok:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=${probe_bulk_window:-unknown} probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=${sink_echo_streams:-0} sha_match=$sha_ok evidence=LAB"
+  line="POLICY_LAB_ARM arm=$label arm_id=$arm kind=$KIND switch=$pack profile=$profile_field pack=$pack pack_engaged=$engaged_both engine=$engine carrier=tcp bytes=$BULK_BYTES delivered_bytes=${delivered:-0} sink_secs=${sink_secs:-none} sink_MiB_per_s=${sink_mibs:-none} sender_MiB_per_s=${sender_mibs:-none} interactive_p50_us=${probe_p50:-none} interactive_p95_us=${probe_p95:-none} probe_samples=${probe_ok:-0} probe_samples_total=${probe_total:-0} probe_bulk_window=${probe_bulk_window:-unknown} probe_window_s=${probe_window:-none} probe_min=$PROBES sink_echo_streams=${sink_echo_streams:-0} sha_match=$sha_ok evidence=LAB"
   echo "$line"
   [[ "$arm" == control ]] && CONTROL_LINE="$line"
   if (( sha_ok != 1 )); then FAILED=1; fi
   if [[ "$arm" == control ]]; then
     (( engaged_both == 0 )) || { note "control arm engaged the pack; the comparison would be invalid"; FAILED=1; }
   else
-    (( engaged_both == 1 )) || { note "$arm did not prove the pack engaged on both hosts"; FAILED=1; }
+    (( engaged_both == 1 )) || { note "$arm on $engine did not prove the pack engaged on both hosts"; FAILED=1; }
   fi
   # The competition claim needs the sink to have seen the interactive stream at the same time as
   # the bulk: one destination, two flows, one tunnel session.
@@ -608,7 +696,7 @@ done
 [[ -n "$CONTROL_LINE" ]] || { echo "policy-lab: the control arm produced no line" >&2; FAILED=1; }
 
 if (( FAILED != 0 )); then
-  echo "POLICY_LAB_RESULT result=fail arms=${#ARM_LIST[@]} binary_sha256=$BINARY_SHA (a measured arm did not deliver its bytes or its interactive sample; see the lines above)" >&2
+  echo "POLICY_LAB_RESULT result=fail arms=$(( ${#ARM_LIST[@]} * ENGINE_COUNT )) arms_per_engine=${#ARM_LIST[@]} engines=$ENGINE_LIST_LABEL binary_sha256=$BINARY_SHA (a measured arm did not deliver its bytes or its interactive sample; see the lines above)" >&2
   exit 1
 fi
-echo "POLICY_LAB_RESULT result=pass arms=${#ARM_LIST[@]} control=off profile_arms=$PROFILE_ARMS mechanism_arms=$MECH_ARMS binary_sha256=$BINARY_SHA runner_dir=$REMOTE_DIR (engine=tcp-tls carrier=TCP/Yamux profile rows and mechanism arms above; LAB evidence for this path and window only)"
+echo "POLICY_LAB_RESULT result=pass arms=$(( ${#ARM_LIST[@]} * ENGINE_COUNT )) arms_per_engine=${#ARM_LIST[@]} engines=$ENGINE_LIST_LABEL control=off profile_arms=$(( PROFILE_ARMS * ENGINE_COUNT )) mechanism_arms=$(( MECH_ARMS * ENGINE_COUNT )) binary_sha256=$BINARY_SHA runner_dir=$REMOTE_DIR (engines=$ENGINE_LIST_LABEL carrier=TCP/Yamux profile rows and mechanism arms above; LAB evidence for this path and window only)"
