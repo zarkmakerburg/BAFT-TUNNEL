@@ -229,6 +229,21 @@ for name in serve forward; do
   sed "s#@PKI@#$DIR/pki#g" "$WORK/$name.json" >"$WORK/$name.remote.json"
   "$UDP_LAB_BINARY" config validate --config "$WORK/$name.local.json" >/dev/null || die "the $name config under test does not validate"
 done
+# The same tunnel with no `udp` block: this is the default configuration an operator gets from the
+# artifact, and row 0 requires it to bind no datagram socket at all.
+python3 - "$WORK/serve.json" "$WORK/forward.json" <<'PY'
+import json, sys
+for src, dst in ((sys.argv[1], sys.argv[1].replace(".json", ".default.json")),
+                 (sys.argv[2], sys.argv[2].replace(".json", ".default.json"))):
+    config = json.load(open(src, encoding="utf-8"))
+    config.pop("udp", None)
+    json.dump(config, open(dst, "w", encoding="utf-8"), indent=1)
+PY
+for name in serve forward; do
+  sed "s#@PKI@#$UDP_LAB_PKI#g" "$WORK/$name.default.json" >"$WORK/$name.default.local.json"
+  sed "s#@PKI@#$DIR/pki#g" "$WORK/$name.default.json" >"$WORK/$name.default.remote.json"
+  "$UDP_LAB_BINARY" config validate --config "$WORK/$name.default.local.json" >/dev/null || die "the default (no-udp) $name config does not validate"
+done
 
 phase upload
 for side_name in iran abroad; do
@@ -239,6 +254,8 @@ copy "$(dirname "$0")/udp-lab-probe.py" "$DIR/udp-lab-probe.py"
 for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do copy "$UDP_LAB_PKI/$f" "$DIR/pki/$f"; done
 copy "$WORK/serve.remote.json" "$DIR/serve.json"
 copy "$WORK/forward.remote.json" "$DIR/forward.json"
+copy "$WORK/serve.default.remote.json" "$DIR/serve-default.json"
+copy "$WORK/forward.default.remote.json" "$DIR/forward-default.json"
 side iran "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
 side abroad "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
 
@@ -255,6 +272,62 @@ expect_free() { # side proto port
 }
 for port in $TP $UDP_ENDPOINT $TCP_SINK $UDP_TARGET; do expect_free abroad tcp "$port"; expect_free abroad udp "$port"; done
 for port in $ENTRY $UDP_ENTRY; do expect_free iran tcp "$port"; expect_free iran udp "$port"; done
+
+# --- row 0: the same artifact, the default configuration (no `udp` block) ---
+# Nothing may listen on either datagram port, a datagram sent at the entry port must get no answer,
+# and the TCP carrier must still work: the plane is compiled in and inert, not merely absent.
+phase default-config
+launch abroad echo.log "python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK"
+wait_port abroad udp "$UDP_TARGET" "udp echo (default-config row)"
+wait_port abroad tcp "$TCP_SINK" "tcp echo (default-config row)"
+launch abroad serve.log "'$DIR/baft-tunnel' apply --config serve-default.json --confirm"
+wait_port abroad tcp "$TP" "serve default config (tcp carrier)"
+launch iran forward.log "'$DIR/baft-tunnel' apply --config forward-default.json --confirm"
+wait_port iran tcp "$ENTRY" "forward default config (tcp carrier)"
+sleep 1
+DEFAULT_ENDPOINT_LISTENERS="$(abroad "ss -lun | grep -c ':$UDP_ENDPOINT ' || true")"
+DEFAULT_ENTRY_LISTENERS="$(iran "ss -lun | grep -c ':$UDP_ENTRY ' || true")"
+DEFAULT_REPLIES="$(iran "python3 - $UDP_ENTRY <<'PY'
+import socket, sys
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.settimeout(1.0)
+sock.sendto(b'baft-default-config-probe', ('127.0.0.1', int(sys.argv[1])))
+try:
+    data, _ = sock.recvfrom(2048)
+    print(len(data))
+except OSError:
+    print(0)
+PY")"
+DEFAULT_TCP="$(iran "python3 - $ENTRY <<'PY'
+import socket, sys
+sock = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5)
+sock.sendall(b'baft')
+sock.settimeout(5)
+print(1 if sock.recv(4) == b'baft' else 0)
+PY")"
+echo "UDP_LAB_ROW0_DEFAULT endpoint_listeners=${DEFAULT_ENDPOINT_LISTENERS:-0} entry_listeners=${DEFAULT_ENTRY_LISTENERS:-0} datagrams_replied=${DEFAULT_REPLIES:-0} tcp_echo=${DEFAULT_TCP:-0}"
+if [[ "${DEFAULT_ENDPOINT_LISTENERS:-1}" == 0 && "${DEFAULT_ENTRY_LISTENERS:-1}" == 0 \
+      && "${DEFAULT_REPLIES:-1}" == 0 && "${DEFAULT_TCP:-0}" == 1 ]]; then
+  echo "UDP_LAB_ROW0 {"default_config_udp_sockets":0,"default_config_replies":0,"default_config_tcp":1}"
+  DEFAULT_OK=1
+  row 0
+else
+  echo "UDP_LAB_ROW0_DEFAULT result=fail: the default configuration was not inert" >&2
+  DEFAULT_OK=0
+fi
+for side_name in iran abroad; do kill_run_procs "$side_name" TERM "$DIR"; done
+sleep 2
+for side_name in iran abroad; do kill_run_procs "$side_name" KILL "$DIR"; done
+sleep 1
+for port in $TP $ENTRY; do
+  for _ in $(seq 1 40); do
+    side iran "ss -ltn | grep -q ':$ENTRY '" || side abroad "ss -ltn | grep -q ':$TP '" || break
+    sleep 0.5
+  done
+done
+for port in $TP $UDP_ENDPOINT $TCP_SINK $UDP_TARGET; do expect_free abroad tcp "$port"; expect_free abroad udp "$port"; done
+for port in $ENTRY $UDP_ENTRY; do expect_free iran tcp "$port"; expect_free iran udp "$port"; done
+
 phase start-abroad
 launch abroad echo.log "python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK"
 wait_port abroad udp "$UDP_TARGET" "udp echo"
@@ -321,7 +394,7 @@ grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
 # Row 1/2/3/4/5/6/7 are recorded above; the summary states what the numbers were, and a failing row
 # is reported as such instead of being softened.
 set +e
-LEAK_COUNT="${LEAK:-0}" python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
+LEAK_COUNT="${LEAK:-0}" DEFAULT_OK="${DEFAULT_OK:-0}" python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
 import json, os, sys
 rows = {}
 for path in sys.argv[1:]:
@@ -344,8 +417,10 @@ if "ROW7" in rows:
     ok.append(any(v["byte_exact"] > 0 for v in rows["ROW7"]["after_restart"].values()))
 # Row 6 is socket evidence: the destination port must only ever be reached over loopback.
 ok.append(os.environ.get("LEAK_COUNT", "0") == "0")
+# Row 0 is the default configuration: no datagram socket, no answer, TCP still carrying traffic.
+ok.insert(0, os.environ.get("DEFAULT_OK", "0") == "1")
 print("UDP_LAB_ROWS_VERDICT " + " ".join(str(int(value)) for value in ok))
-sys.exit(0 if all(ok) and len(ok) == 7 else 1)
+sys.exit(0 if all(ok) and len(ok) == 8 else 1)
 PY
 VERDICT_RC=$?
 set -e
@@ -372,8 +447,8 @@ for side_name in iran abroad; do
 done
 
 if (( VERDICT_RC == 0 )); then
-  echo "UDP_LAB_RESULT result=pass rows=${ROWS% } rows_expected=7 carrier=quic-datagrams tcp_carrier=same-tunnel"
+  echo "UDP_LAB_RESULT result=pass rows=${ROWS% } rows_expected=8 carrier=quic-datagrams tcp_carrier=same-tunnel default_config=no-datagram-plane"
   exit 0
 fi
-echo "UDP_LAB_RESULT result=fail rows=${ROWS% } rows_expected=7" >&2
+echo "UDP_LAB_RESULT result=fail rows=${ROWS% } rows_expected=8" >&2
 exit 1

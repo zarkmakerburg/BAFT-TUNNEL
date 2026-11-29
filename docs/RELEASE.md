@@ -17,7 +17,9 @@ two-host LAB evidence, and only with the owner's explicit approval of the tag pu
 releases (v0.2.0 onward) ship with their known issues listed below; evidence levels (CI, VM,
 LAB, Production) are never merged into one claim.
 
-The workflow builds the Linux binary (Rust 1.88.0, `--locked`), writes
+The workflow builds the Linux binary (Rust 1.88.0, `--locked --release --features udp-carrier`, ADR-0046
+decision 18) and refuses to stage it unless the datagram plane's ALPN is present in both the bare binary and the
+package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
 (GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
 
@@ -47,37 +49,42 @@ requires the selected tag to point to a commit already contained in `main` (SA-0
 Legacy releases signed from `refs/heads/main` are intentionally rejected by the hardened
 installer and verifier; publish a new tag after this change is merged.
 
-## Next release: v0.4.0 (Adaptive Traffic Policy Pack) — not yet gated
+## v0.4.0 — released 2026-11-29 (Preview surface, dataset: datagram plane)
 
-`v0.3.1` is the latest Stable. Between its tag and `main` only documentation, the
-`policy-pack` work (#448-#452 and the scheduler-wiring PR), the UDP-carrier gate work that stays
-behind the non-default `udp-carrier` feature, and LAB/harness work merged, so no `v0.3.2` is
-planned: a Stable tag has to carry a product change on the default path. Three preview-surface
-defects were fixed on 2026-11-28 (#492 — the UDP carrier now binds its hello reply to the
-client's nonce; #493 — a zero-length sample interval no longer counts as a measured estimate;
-#494 — `GET /v1/fleet/nodes` now returns the `rtt_ms`/`jitter_ms` it collects). They are real
-fixes but all three sit behind the non-default `udp-carrier`/`policy-pack` features or in the
-Preview Fleet API, so they ship with the next Stable instead of a patch tag that would carry no
-change an ordinary user could upgrade to. The next Stable is `v0.4.0` (roadmap §9.5). It is **not
-taggable yet**:
+`v0.4.0` is the next release after `v0.3.1`. It ships two things a user of the published artifacts can use:
+the **UDP datagram plane, compiled in and off by default** (`udp` config block, Direct only, `--features
+udp-carrier` at build time), and the release-hygiene changes that make that true of the artifacts rather
+than of a source build. Everything else on `main` between `v0.3.1` and this tag is documentation, the
+`policy-pack` work that stays behind its own non-default feature, and LAB/harness work.
 
-- the policy pack lives behind the `policy-pack` cargo feature, is off by default, and only its
-  in-flight window bound (`BAFT_TUNNEL_POLICY_PACK=window-cap[:<bytes>]`, 256 KiB) and its
-  scheduler (`BAFT_TUNNEL_POLICY_PACK=sched[:<quantum>[:<cap>]]`) reach the relay; unset means
-  today's 4 MiB window, today's pump and today's data path. The scheduler was measured as neither
-  a win nor a regression in the two-flow harness scenario, per-MB CPU is unmeasured, and no
-  profile has measured evidence, so there is nothing to ship;
-- no profile has measured evidence against Balanced and Baseline. The two-host LAB is **open again** under the owner's delegation (2026-11-28): runs 46150559605, 46162584930 and 46191377089 measured the five rows, the mechanism arms and the path's idle round trip (`105.8 ms p50`) on the Iran↔abroad pair, so those rows now carry a LAB label **for that path and window only**. Everything measured before that window keeps the `simulated` label and is never promoted retroactively. What the LAB has *not* measured is the rest of the gate below;
-- the gate is the acceptance table in
-  [ADAPTIVE_TRAFFIC_POLICY_PACK.md](ADAPTIVE_TRAFFIC_POLICY_PACK.md). A profile that cannot
-  beat Balanced is dropped or documented as limited, not shipped as a claim.
+Evidence for this tag:
 
-When those gates are met the release follows the same train as `v0.3.1`: a signed release
-candidate on a reviewed `main`, independent verification of the published assets, then Stable.
-A hosted-CI-only evidence level is acceptable only as a recorded residual risk, exactly as for
-`v0.3.1`, and never as a substitute for LAB evidence.
+| Item | Record |
+|---|---|
+| Acceptance (pre-tag, from source) | run [46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main` `74e3b76`, `UDP_LAB_RESULT result=pass rows=1 2 3 4 5 6 7` |
+| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer, runs row 0 (default config: no datagram socket) and rows 1-7 (opt-in). Run id recorded in [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) |
+| Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert) |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit (enforced by `release.yml` for a stable tag) |
+
+Release notes: [RELEASE_NOTES_0.4.0.md](RELEASE_NOTES_0.4.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
+
+**The policy pack is not part of this release's surface.** It stays behind the non-default `policy-pack`
+feature; its profiles have two-host measurements (run [46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605)
+and the four repeats that followed) but the pack remains off by default and is not advertised here.
 
 ## Known issues (Stable)
+
+### v0.4.0 (released 29 November 2026)
+
+- **Preview surface, no production-readiness claim.** The datagram plane ships opt-in and off; `ready` stays
+  Unknown; the release notes carry the same wording as ADR-0046 decisions 14-18.
+- **No independent security review** of the datagram plane (decision 14, accepted residual risk).
+- **Direct only.** A Reverse tunnel with a `udp` block is refused at validation (decision 15).
+- **Loss/jitter evidence is endpoint-injected** (row 5: 100 sent / 80 received / 80 byte-exact,
+  `loss_pct=20.0`, `rtt_stdev_ms=12.32`), not measured on the Iran↔abroad path (decision 16).
+- **No performance claim** for the plane; the only carrier benchmark measured the prototype on loopback and showed
+  no benefit (decision 17).
+- S5 and the whole-`main` audit still have no independent human sign-off, as for `v0.3.1`.
 
 ### v0.3.1 (Stable, released 26 November 2026)
 

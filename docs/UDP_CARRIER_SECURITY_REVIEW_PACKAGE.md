@@ -11,7 +11,7 @@ not satisfy (b); its purpose is to make an independent reviewer's job bounded an
 state up front which questions the repository cannot answer about itself.
 
 Gate order (ADR-0046 decision 9): (a) dependency/licence — **delivered**;
-(b) independent security review — **open, this document**; (c) fuzz + CI loopback — **delivered**;
+(b) independent security review — **not performed; closed as an owner-delegated risk decision** ([ADR-0046](ADR-0046-udp-datagram-carrier-design.md) decision 14), this document stays its input; (c) fuzz + CI loopback — **delivered**;
 (d) per-tuple benchmark — **delivered**; (e) two-host LAB — **delivered 2026-11-29**, see §7.1; (f) fail-closed/DoS write-up —
 **delivered**. Product surface (config key, CLI verb, API route, panel control) stays forbidden until
 (b) and (e) pass (decision 8). Owner decision 11 (2026-11-29) makes UDP a required product capability
@@ -187,3 +187,12 @@ Every row of the checklist above passed on the registered pair in one serialized
 Limits of this result, stated the same way the rest of this document states its unknowns: one path, one window,
 `direction=direct`, loss/jitter injected at the endpoint, no NAT rebinding or PMTU probe, session counters logged
 but not persisted, and gate (b) is the owner-delegated decision 12 rather than an independent review.
+
+## 7.2 Decisions that carry this package into `v0.4.0` (2026-11-29)
+
+ADR-0046 decisions 14-18 settle, as owner-delegated decisions, what this document left open: the
+missing independent review (14), the Direct-only gap (15), endpoint-injected rather than path loss (16),
+the wired plane's unmeasured benchmark (17) and the artifact/feature split (18). Their combined effect on
+this package: every "open" row above is either delivered or a **recorded risk accepted for a Preview,
+opt-in plane**, and no row becomes a claim a reviewer would have made. The release notes carry the same
+wording, so the release page cannot be more optimistic than this file.

@@ -229,6 +229,103 @@ loss/jitter on the real path rather than injected; persisted session statistics 
 the per-tuple benchmark of the wired plane (`src/udp_relay.rs`) against the TCP carrier, since gate (d) measured the
 prototype; and NAT rebinding / PMTU behaviour on a real path.
 
+### Decision 14 (owner-delegated, 2026-11-29): gate (b) is closed as a documented risk decision, not as an independent review
+
+**Decision:** the absence of an independent security review does **not** block a release that ships the
+datagram plane **off by default and opt-in**, labelled **Preview**, with no production-readiness claim.
+It **does** block every claim that depends on a reviewer having looked: no "reviewed", "audited",
+"hardened", "production-ready" or equivalent wording for this plane anywhere in a release note, the
+README, the roadmap or the panel, and no promotion of the plane to a default-on path or to `Stable`
+semantics before a review by someone other than the implementer exists.
+
+**Rationale:** gate (e) passed on the real pair (decision 13) and the fail-closed/DoS behaviour is
+written down with its unverified parts named (gate (f)); what is missing is an outside opinion, and the
+owner delegated that judgement to this document rather than to a reviewer who does not exist. Shipping
+the capability off by default is strictly smaller than the alternative the gates originally blocked
+(the plane being unreachable from a released binary), and it is reversible by removing the `udp` block.
+
+**Residual risk accepted, named:** no third-party review of the `quinn`/`rustls` integration or of the
+hello authorization; the DoS bounds (accept 8 / 8 pending / 2 per IP / 256 flows / 60 s, token bucket
+4096 per second burst 512) are the implementer's own numbers, measured only for correctness of the
+refusal, never under attack; the payload-protection decision (QUIC/TLS 1.3 AEAD only, no second layer)
+rests on the tunnel's existing identity model being sound, which is the S5 item that is still open
+without a human sign-off.
+
+### Decision 15 (owner-delegated, 2026-11-29): the reverse-ingress gap (#244) is refusal, not silence — and does not block this release
+
+**Decision:** `udp` stays **Direct-only** in this release. A config that asks for `udp` on a Reverse
+tunnel is **refused at validation** with a named reason, never accepted and silently narrowed. This is
+consistent with `Reverse` itself being Preview, and it does not block releasing the Direct plane.
+
+**Rationale:** making the plane work in reverse means splitting `src/udp_relay.rs` into a
+client-facing-socket half and a target half and adding a user-facing UDP socket field, because in
+Reverse the public node owns the socket the service node owns the destination. That is a refactor with
+its own acceptance window, not a release errand. The acceptance in decision 13 measured
+`direction=direct` only, so the release notes say exactly that.
+
+**Residual risk accepted, named:** an operator with a working Reverse tunnel cannot carry UDP through
+it, and the docs must say so in the same place they say the plane exists. The refusal message names
+ADR-0046 decision 3, so the gap is discoverable from the error rather than only from release notes.
+
+### Decision 16 (owner-delegated, 2026-11-29): endpoint-injected loss and jitter are labelled evidence, not path evidence
+
+**Decision:** row 5's numbers (100 sent, 80 received, 80 byte-exact, `loss_pct=20.0`,
+`rtt_stdev_ms=12.32`) are cited **only** as evidence that the plane reports loss without retransmitting
+when the *destination* drops and delays datagrams. They are never cited as the Iran↔abroad path's own
+loss or jitter. The missing real-path measurement does not block this release; it blocks any reliability,
+stability or QoS claim, and it stays open on #244.
+
+**Rationale:** injecting at the echo endpoint is the only way to hold the offered load and the drop
+pattern exact while measuring what the plane does with it; the distinction is already printed in the row
+itself (`mode=endpoint-injected-drop-every-5-with-0-30ms-jitter`) and in review-package §7.1.
+
+**Residual risk accepted, named:** the plane's behaviour under genuine path reordering, real
+congestion loss, PMTU black holes and NAT rebinding is unmeasured. It is documented in the release notes
+as "not measured", not as "works".
+
+### Decision 17 (owner-delegated, 2026-11-29): the wired plane's own per-tuple benchmark is open, and no performance claim may be made
+
+**Decision:** gate (d) measured the **prototype** (`src/udp_carrier.rs`), not the plane that ships
+(`src/udp_relay.rs`); the loopback numbers were 1.5-1.9× slower at the median and 0.62-0.75× the echo
+throughput of the TLS 1.3 + Yamux TCP carrier. That measurement stands for the prototype and no other.
+Re-running the tuple benchmark against the wired plane does not block this release **because no
+performance claim is made for it at all** — the release notes carry the prototype's "no benefit shown"
+line and nothing else. It stays open on #244 and blocks any throughput, latency or "faster than TCP"
+claim.
+
+**Rationale:** a Preview, opt-in capability can ship with an honest "unmeasured" performance posture;
+what it cannot do is borrow the TCP carrier's numbers or the prototype's.
+
+### Decision 18 (owner-delegated, 2026-11-29): release artifacts contain the plane; the runtime keeps it off and inert
+
+**Decision:** `v0.4.0`'s published artifacts are built with `--features udp-carrier`, so an operator can
+opt in from a downloaded artifact without rebuilding. The *runtime and config default* stays off: a
+config with no `udp` block binds no datagram socket, opens no QUIC endpoint and changes nothing, which
+row 0 of the acceptance now proves on the released bytes. This supersedes the "no user-facing surface"
+half of decision 8, which was conditioned on (b) and (e); (e) is delivered and (b) is decision 14.
+
+**Enforcement, not intention:** `release.yml` builds with the feature **and** fails the release if the
+staged binary or the package-installed binary does not contain the plane's ALPN (`baft-udp-datagram/1`);
+`.github/workflows/udp-lab.yml` has a `release_tag` mode that downloads the published release, verifies
+it against `SHA256SUMS`, installs it with the package's own `scripts/install.sh --destdir`, and runs the
+whole eight-row acceptance with that binary — row 0 with the default config, rows 1-7 with the opt-in
+one. The default build (no feature) still contains no plane, and the `udp-carrier` CI job keeps asserting
+that.
+
+**Residual risk accepted, named:** the released binary is larger and carries a QUIC stack that a user
+who never writes a `udp` block does not use. That is the price of "opt in without a rebuild", and it is
+recorded here rather than discovered by a user reading `ldd`.
+
+#### Release gate summary after decisions 14-18
+
+| Item | Blocks `v0.4.0`? | Blocks what instead |
+|---|---|---|
+| Independent review (b) | No — decision 14 | Any "reviewed/audited/production-ready" claim; default-on |
+| Reverse direction for datagrams (#244) | No — decision 15 | Any "UDP works in Reverse" claim |
+| Real-path loss/jitter | No — decision 16 | Reliability/SLA/QoS claims |
+| Wired-plane per-tuple benchmark | No — decision 17 | Any performance claim |
+| Plane inside the artifact, off by default | Yes — decision 18, enforced in `release.yml` and row 0 | — |
+
 ## Risks to measure, not assume
 
 - UDP may be filtered, rate-limited or shaped on some paths. Whether it works on the Iran-to-abroad path is unknown and must be measured in LAB before any user-facing claim.
