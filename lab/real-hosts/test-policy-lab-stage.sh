@@ -59,7 +59,17 @@ grep -F 'winsched arm '\''$arm'\'' cap must be quantum-1048576' "$stage" >/dev/n
 grep -F 'window-sched:<bytes>[:<quantum>[:<cap>]]' "$root/src/policy_relay.rs" >/dev/null
 grep -F '[[ "$(arm_kind "$arm")" == profile ]] && policy=' "$stage" >/dev/null
 grep -F '[[ "$KIND" == profile ]] && profile_field="$arm"' "$stage" >/dev/null
-grep -F 'profile_arms=$PROFILE_ARMS mechanism_arms=$MECH_ARMS' "$stage" >/dev/null
+grep -F 'profile_arms=$(( PROFILE_ARMS * ENGINE_COUNT )) mechanism_arms=$(( MECH_ARMS * ENGINE_COUNT ))' "$stage" >/dev/null
+# every row is measured per engine, so the run's arm total is the list times the engine count
+grep -F 'arms=$(( ${#ARM_LIST[@]} * ENGINE_COUNT )) arms_per_engine=${#ARM_LIST[@]} engines=$ENGINE_LIST_LABEL' "$stage" >/dev/null
+# each engine runs the same arm list, and every line names the engine it was measured on
+python3 - "$stage" <<'PYE'
+import sys
+text = open(sys.argv[1]).read()
+assert 'WORK_ITEMS+=("$engine $arm")' in text, 'the engine loop must replay the arm list'
+assert text.count('engine=$engine carrier=tcp') == 2, 'both arm lines must carry their engine'
+assert 'engine=tcp-tls carrier=tcp' not in text, 'no arm line may hardcode one engine'
+PYE
 # a mechanism arm's bounds are checked before its numbers can reach the switch
 python3 - "$stage" <<'PY3'
 import sys
@@ -70,8 +80,9 @@ for needle in ('window_bytes >= 262144 && window_bytes <= 4194304',
     assert needle in text, needle
 assert text.index('window arm') < text.index('arm_switch()')
 PY3
-# the profile id keeps its slash in the config, but files use a safe label
-grep -F 'label="${arm//\//-}"' "$stage" >/dev/null
+# the profile id keeps its slash in the config, but files use a safe label that also names the
+# engine, so one run's tcp-tls and noise-tcp artifacts for an arm cannot overwrite each other
+grep -F 'label="${arm//\//-}-$engine"' "$stage" >/dev/null
 # an unvalidated value must never reach bash arithmetic expansion
 python3 - "$stage" <<'PY2'
 import re, sys
@@ -125,6 +136,74 @@ grep -F "could not read an engagement log" "$stage" >/dev/null
 # a measured arm that did not deliver its bytes fails the run
 grep -F 'if (( sha_ok != 1 )); then FAILED=1; fi' "$stage" >/dev/null
 grep -F 'exit 1' "$stage" >/dev/null
+
+# --- the arm grammar maps to the product's switch values, exercised rather than grepped --------
+# --- the engine list is exercised, not only grepped -------------------------------------------
+eval "$(sed -n '/^validate_engines() {/,/^}/p' "$stage")"
+[[ "$(validate_engines tcp-tls)" == " tcp-tls " ]] || { echo "a single tcp-tls engine must be accepted" >&2; exit 1; }
+[[ "$(validate_engines tcp-tls noise-tcp)" == " tcp-tls noise-tcp " ]] || {
+  echo "a tcp-tls + noise-tcp run must be accepted" >&2; exit 1; }
+for refused in "noise-tcp" "noise-tcp tcp-tls" "udp" "tcp-tls udp" "tcp-tls tcp-tls" ""; do
+  # shellcheck disable=SC2086
+  if validate_engines $refused >/dev/null 2>&1; then
+    echo "validate_engines accepted '$refused', which cannot give a comparable pair" >&2; exit 1
+  fi
+done
+unset refused
+
+# --- a noise config carries no TLS material, and a tcp-tls one keeps it ------------------------
+# Both functions build JSON heredocs, whose own closing braces sit at column 0, so they are cut by
+# brace depth rather than by the first line that is only a brace.
+extract_function() { # name -> that function's source on stdout
+  python3 - "$stage" "$1" <<'PYF'
+import sys
+text = open(sys.argv[1]).read()
+start = text.index(f"{sys.argv[2]}() {{")
+depth = 0
+for end in range(start, len(text)):
+    if text[end] == "{":
+        depth += 1
+    elif text[end] == "}":
+        depth -= 1
+        if depth == 0:
+            print(text[start:end + 1])
+            break
+PYF
+}
+eval "$(extract_function arm_kind)"
+eval "$(extract_function engine_config)"
+eval "$(extract_function write_config)"
+REMOTE_DIR=/run/lab TP=18300 SINK_PORT=18094 ENTRY_PORT=18080 LAB_ABROAD_HOST=192.0.2.10
+ENTRY_PIN=entrypin EXIT_PIN=exitpin NOISE_ABROAD_PUB=abroadpub NOISE_IRAN_PUB=iranpub
+write_config bulk/1 serve "$work/serve-tls.json" tcp-tls
+write_config bulk/1 forward "$work/forward-tls.json" tcp-tls
+write_config bulk/1 serve "$work/serve-noise.json" noise-tcp
+write_config bulk/1 forward "$work/forward-noise.json" noise-tcp
+python3 - "$work" <<'PYC'
+import json, sys
+w = sys.argv[1]
+tls_serve = json.load(open(f"{w}/serve-tls.json"))
+tls_forward = json.load(open(f"{w}/forward-tls.json"))
+noise_serve = json.load(open(f"{w}/serve-noise.json"))
+noise_forward = json.load(open(f"{w}/forward-noise.json"))
+for doc, mode in ((tls_serve, "serve"), (tls_forward, "forward")):
+    assert doc["engine"] == "tcp-tls", doc
+    assert doc["peer_fingerprint"] and doc["ca"] and doc["cert"] and doc["key"], doc
+    assert "noise_peer_public" not in doc, doc
+assert tls_forward["server_name"] == "exit.bench", tls_forward
+for doc in (noise_serve, noise_forward):
+    assert doc["engine"] == "noise-tcp", doc
+    for gone in ("ca", "crl", "cert", "peer_fingerprint", "server_name"):
+        assert gone not in doc, (gone, doc)
+    assert doc["key"].endswith(".noise"), doc
+# each side pins the other side's static public key, and the profile still reaches the config
+assert noise_serve["noise_peer_public"] == "iranpub", noise_serve
+assert noise_forward["noise_peer_public"] == "abroadpub", noise_forward
+assert noise_serve["policy"] == {"profile": "bulk/1"}, noise_serve
+assert noise_forward["policy"] == {"profile": "bulk/1"}, noise_forward
+print("policy-lab engines: tcp-tls keeps its TLS material, noise-tcp carries none")
+PYC
+unset REMOTE_DIR TP SINK_PORT ENTRY_PORT LAB_ABROAD_HOST ENTRY_PIN EXIT_PIN NOISE_ABROAD_PUB NOISE_IRAN_PUB
 
 # --- the arm grammar maps to the product's switch values, exercised rather than grepped --------
 eval "$(sed -n '/^arm_switch() {/,/^}/p' "$stage")"

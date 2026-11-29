@@ -10,7 +10,10 @@ name: LAB policy triples (two-host measurement of engine x carrier x profile, wi
 # on the Iran host does 64-byte round trips over the same tunnel, so the two flows compete for it.
 # The first arm is the control: same path, same window, no pack switch and no profile. Every line
 # that carries numbers is measured from sockets on the wire; a profile is only reported for the
-# exact (engine=tcp-tls, carrier=tcp/Yamux, profile) triple it exercised here.
+# exact (engine, carrier=tcp/Yamux, profile) triple it exercised here, and every arm runs once per
+# engine named in `engines`. `noise-tcp` needs a throwaway static keypair per side (the binary's own
+# `noise-keygen` does that on the runner) and always runs beside `tcp-tls` in the same run, so the
+# engine's cost is read against a noise-free arm on the same path and window.
 #
 # Evidence level: LAB only, for this path and this window. UDP has no arm in this workflow: the
 # datagram carrier is behind a separate feature and this harness cannot drive it, so it stays
@@ -48,6 +51,11 @@ on:
         required: false
         type: string
         default: 'control balanced/1 gaming/1 trading/1 streaming/1 bulk/1 idle-RTT'
+      engines:
+        description: Space-separated engines every arm is measured on; must start with tcp-tls (noise-tcp requires it in the same run)
+        required: false
+        type: string
+        default: 'tcp-tls'
 
 permissions:
   contents: read
@@ -106,6 +114,7 @@ jobs:
           SIZE_MIB: ${{ inputs.size_mib }}
           PROBES: ${{ inputs.probes }}
           ARMS: ${{ inputs.arms }}
+          ENGINES: ${{ inputs.engines }}
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/policy-lab"; mkdir -p "$W"
@@ -119,6 +128,7 @@ jobs:
           export POLICY_LAB_BINARY="$GITHUB_WORKSPACE/target/release/baft-tunnel"
           export POLICY_LAB_PKI="$W/pki"
           export POLICY_LAB_ARMS="$ARMS" POLICY_LAB_SIZE_MIB="$SIZE_MIB" POLICY_LAB_PROBES="$PROBES"
+          export POLICY_LAB_ENGINES="$ENGINES"
           echo "POLICY_LAB_EVIDENCE_LEVEL=LAB path=iran-abroad window=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           # The evidence must survive a failing stage: with `set -e` a bare pipeline would end
           # the step before PIPESTATUS was read and the summary/artifact would find nothing.
@@ -144,7 +154,7 @@ jobs:
             grep -E 'POLICY_LAB_|E2E_REMOTE_TMP_CLEANUP' "$f" || true
             echo '```'
             echo ""
-            echo "LAB evidence for this path and window only; mechanism arms are not profile triples; UDP has no arm here and stays NOT TESTED."
+            echo "LAB evidence for this path and window only; mechanism arms are not profile triples; every row appears once per engine, and a noise-tcp row is compared against its tcp-tls twin in the same run; UDP has no arm here and stays NOT TESTED."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
