@@ -18,6 +18,11 @@
 # Env: LAB_IRAN_HOST LAB_ABROAD_HOST SSH_KEY_FILE SSH_KNOWN_HOSTS_FILE
 #      LAB_IRAN_SSH_USER LAB_ABROAD_SSH_USER LAB_IRAN_SSH_PORT LAB_ABROAD_SSH_PORT
 #      UDP_LAB_BINARY UDP_LAB_PKI GITHUB_RUN_ID
+#      optional: UDP_LAB_RELEASE_PKG (install package tarball) + UDP_LAB_EXPECT_VERSION (e.g. 0.5.0).
+#      With both set, the package is shipped to both hosts, extracted inside this run's directory and
+#      installed by the package's own scripts/install.sh into a scratch --destdir there; the installed
+#      path must report exactly `baft-tunnel $UDP_LAB_EXPECT_VERSION` and must be byte-identical to the
+#      binary the acceptance then runs. Nothing is written outside the run directory.
 set -Eeuo pipefail
 umask 077
 
@@ -262,6 +267,54 @@ copy "$WORK/serve.default.remote.json" "$DIR/serve-default.json"
 copy "$WORK/forward.default.remote.json" "$DIR/forward-default.json"
 side iran "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started' && mkdir -p '$DIR/run-iran'"
 side abroad "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started' && mkdir -p '$DIR/run-abroad'"
+
+# --- release mode: the published package installed on BOTH hosts by its own installer ---
+# The acceptance below runs a two-host tunnel pass. In release mode the bytes it runs must be the bytes
+# the installer produced on the host, not a copy that merely came from the same runner: so the package is
+# installed here, the installed path is required to report the released version, and it is required to be
+# byte-identical (cmp) to the binary the rows exercise. --destdir keeps every write inside "$DIR", which
+# the teardown removes; no unit, user, sudoers or firewall entry is created and no service is touched.
+cat >"$WORK/host-install.sh" <<'HOST_INSTALL'
+#!/usr/bin/env bash
+# Runs on one LAB host, inside the run directory. Installs the shipped package with its own installer
+# into a scratch --destdir, then proves the installed path is the released version and the same bytes
+# the acceptance runs. Any failure is one UDP_LAB_HOST_INSTALL line and a non-zero exit.
+set -eu
+: "${SIDE:?}" "${EXPECT_VERSION:?}" "${RUN_DIR:?}"
+cd "$RUN_DIR/release"
+tar -xzf pkg.tar.gz
+rm -f pkg.tar.gz
+pkgdir="$(ls -d baft-tunnel-*-linux-x86_64)"
+bash "$pkgdir/scripts/install.sh" --binary "$pkgdir/baft-tunnel" \
+  --destdir "$RUN_DIR/install-root/$SIDE" --systemd-version 249 >install.log 2>&1 || {
+    echo "UDP_LAB_HOST_INSTALL side=$SIDE result=fail stage=installer"
+    tail -n 20 install.log
+    exit 1; }
+inst="$RUN_DIR/install-root/$SIDE/usr/local/bin/baft-tunnel"
+[ -x "$inst" ] || { echo "UDP_LAB_HOST_INSTALL side=$SIDE result=fail stage=missing-installed-binary"; exit 1; }
+cmp "$inst" "$RUN_DIR/baft-tunnel" || {
+  echo "UDP_LAB_HOST_INSTALL side=$SIDE result=fail stage=installed-bytes-differ-from-acceptance-binary"
+  exit 1; }
+ver="$("$inst" --version)"
+[ "$ver" = "baft-tunnel $EXPECT_VERSION" ] || {
+  echo "UDP_LAB_HOST_INSTALL side=$SIDE result=fail stage=version expected=baft-tunnel_$EXPECT_VERSION got=${ver// /_}"
+  exit 1; }
+printf 'UDP_LAB_HOST_INSTALL side=%s result=pass installed_version=%s sha256=%s installer=package-installer-destdir scratch=run-dir\n' \
+  "$SIDE" "${ver// /_}" "$(sha256sum "$inst" | cut -d" " -f1)"
+rm -rf "$pkgdir"
+HOST_INSTALL
+if [[ -n "${UDP_LAB_RELEASE_PKG:-}" ]]; then
+  phase release-install
+  [[ -f "$UDP_LAB_RELEASE_PKG" ]] || die "the release package is missing: $UDP_LAB_RELEASE_PKG"
+  [[ "${UDP_LAB_EXPECT_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "UDP_LAB_EXPECT_VERSION must be X.Y.Z"
+  for side_name in iran abroad; do side "$side_name" "mkdir -p '$DIR/release'"; done
+  copy "$UDP_LAB_RELEASE_PKG" "$DIR/release/pkg.tar.gz"
+  copy "$WORK/host-install.sh" "$DIR/host-install.sh"
+  for side_name in iran abroad; do
+    side "$side_name" "SIDE='$side_name' EXPECT_VERSION='$UDP_LAB_EXPECT_VERSION' RUN_DIR='$DIR' bash '$DIR/host-install.sh'" \
+      || die "the published package did not install and verify on $side_name"
+  done
+fi
 
 # --- exit side: destinations, then the tunnel with its datagram plane ---
 # Every port this run opens must be free: a stale listener would otherwise be mistaken for ours.
