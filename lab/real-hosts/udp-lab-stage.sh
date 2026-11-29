@@ -42,7 +42,15 @@ WORK="$(mktemp -d)"
 SERVER_NAME="exit.bench"
 ROWS=""
 
-die() { echo "udp-lab: $*" >&2; exit 2; }
+die() {
+  echo "udp-lab: $*" >&2
+  # A start that never listened is diagnosed from the product's own log, never guessed at.
+  for side_name in abroad iran; do
+    echo "--- $side_name: $DIR logs" >&2
+    side "$side_name" "for f in serve.log forward.log echo.log; do [ -f '$DIR/\$f' ] && { echo \"== \$f\"; tail -n 25 '$DIR/\$f'; }; done" >&2 || true
+  done
+  exit 2
+}
 note() { echo "udp-lab: $*" >&2; }
 row() { ROWS="${ROWS}$1 "; }
 
@@ -79,19 +87,62 @@ copy_binary() { # local_path remote_path: transfer the release binary compressed
 }
 pin() { openssl x509 -in "$1" -outform DER | sha256sum | awk '{print $1}'; }
 
+kill_run_procs() { # side_name signal dir
+  local side_name=$1 sig=$2 dir=$3
+  side "$side_name" "set +e
+    for pid in \$(pgrep -f 'baft-tunnel apply') \$(pgrep -f 'udp-lab-probe.py'); do
+      cwd=\$(readlink \"/proc/\$pid/cwd\" 2>/dev/null) || continue
+      case \"\$cwd\" in $dir) kill -$sig \"\$pid\" 2>/dev/null ;; esac
+    done" >/dev/null 2>&1 || true
+}
+
+run_procs() { # side_name -> count of live run processes
+  side "$1" "set +e
+    n=0
+    for pid in \$(pgrep -f 'baft-tunnel apply') \$(pgrep -f 'udp-lab-probe.py'); do
+      cwd=\$(readlink \"/proc/\$pid/cwd\" 2>/dev/null) || continue
+      case \"\$cwd\" in /tmp/baft-udp-lab-*) n=\$((n+1)) ;; esac
+    done
+    echo \$n" 2>/dev/null
+}
+
+sweep_stale() { # remove any previous run's dir and processes before touching a port
+  for side_name in iran abroad; do
+    side "$side_name" "set +e
+      for pid in \$(pgrep -f 'baft-tunnel apply') \$(pgrep -f 'udp-lab-probe.py'); do
+        cwd=\$(readlink \"/proc/\$pid/cwd\" 2>/dev/null) || continue
+        case \"\$cwd\" in /tmp/baft-udp-lab-*)
+          [ \"\$cwd\" = '$DIR' ] && continue
+          kill -TERM \"\$pid\" 2>/dev/null ;;
+        esac
+      done
+      sleep 1
+      for pid in \$(pgrep -f 'baft-tunnel apply') \$(pgrep -f 'udp-lab-probe.py'); do
+        cwd=\$(readlink \"/proc/\$pid/cwd\" 2>/dev/null) || continue
+        case \"\$cwd\" in /tmp/baft-udp-lab-*)
+          [ \"\$cwd\" = '$DIR' ] && continue
+          kill -KILL \"\$pid\" 2>/dev/null ;;
+        esac
+      done
+      for d in /tmp/baft-udp-lab-*; do
+        [ -d \"\$d\" ] || continue
+        [ \"\$d\" = '$DIR' ] && continue
+        rm -rf \"\$d\"
+      done" >/dev/null 2>&1 || true
+    echo "UDP_LAB_SWEEP side=$side_name stale_removed=1"
+  done
+}
+
 cleanup() {
   local rc=$?
   set +e
   for side_name in iran abroad; do
-    side "$side_name" "set +e
-      pkill -TERM -f '$DIR/[b]aft-tunnel' 2>/dev/null
-      pkill -TERM -f '$DIR/[u]dp-lab-probe.py' 2>/dev/null
-      sleep 1
-      pkill -KILL -f '$DIR/[b]aft-tunnel' 2>/dev/null
-      pkill -KILL -f '$DIR/[u]dp-lab-probe.py' 2>/dev/null
-      rm -rf '$DIR'
-      if [ -e '$DIR' ] || [ \"\$(pgrep -f '$DIR/[bu]' | wc -l)\" != 0 ]; then echo leftover; else echo clean; fi" >"$WORK/clean-$side_name" 2>/dev/null
-    if [[ "$(cat "$WORK/clean-$side_name" 2>/dev/null)" == clean ]]; then
+    kill_run_procs "$side_name" TERM "$DIR"
+    sleep 1
+    kill_run_procs "$side_name" KILL "$DIR"
+    side "$side_name" "rm -rf '$DIR'" >/dev/null 2>&1 || true
+    side "$side_name" "[ ! -e '$DIR' ] && echo clean || echo leftover" >"$WORK/clean-$side_name" 2>/dev/null
+    if [[ "$(cat "$WORK/clean-$side_name" 2>/dev/null)" == clean && "$(run_procs "$side_name")" == 0 ]]; then
       echo "UDP_LAB_TMP_CLEANUP side=$side_name result=pass"
     else
       echo "UDP_LAB_TMP_CLEANUP side=$side_name result=fail" >&2
@@ -137,6 +188,8 @@ phase() { echo "UDP_LAB_PHASE name=$1 at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
 echo "UDP_LAB_EVIDENCE_LEVEL=LAB path=iran-abroad carrier=quic-datagrams window=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 phase preflight
 preflight
+phase sweep
+sweep_stale
 
 # --- configs (the same PKI and the same identity fields the TCP carrier uses) ---
 phase configs
@@ -167,21 +220,33 @@ copy "$(dirname "$0")/udp-lab-probe.py" "$DIR/udp-lab-probe.py"
 for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do copy "$UDP_LAB_PKI/$f" "$DIR/pki/$f"; done
 copy "$WORK/serve.remote.json" "$DIR/serve.json"
 copy "$WORK/forward.remote.json" "$DIR/forward.json"
-side iran "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
-side abroad "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
+side iran "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
+side abroad "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
 
 # --- exit side: destinations, then the tunnel with its datagram plane ---
+# Every port this run opens must be free: a stale listener would otherwise be mistaken for ours.
+expect_free() { # side proto port
+  local side_name=$1 proto=$2 port=$3 found
+  if [[ $proto == tcp ]]; then
+    found="$(side "$side_name" "ss -ltn | grep -c ':$port ' || true")"
+  else
+    found="$(side "$side_name" "ss -lun | grep -c ':$port ' || true")"
+  fi
+  [[ "${found:-0}" == 0 ]] || die "$side_name already listens on $proto/$port before this run started"
+}
+for port in $TP $UDP_ENDPOINT $TCP_SINK $UDP_TARGET; do expect_free abroad tcp "$port"; expect_free abroad udp "$port"; done
+for port in $ENTRY $UDP_ENTRY; do expect_free iran tcp "$port"; expect_free iran udp "$port"; done
 phase start-abroad
-abroad "cd '$DIR' && setsid nohup python3 udp-lab-probe.py echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid"
+abroad "cd '$DIR' && setsid nohup python3 '$DIR/udp-lab-probe.py' echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid"
 wait_port abroad udp "$UDP_TARGET" "udp echo"
 wait_port abroad tcp "$TCP_SINK" "tcp echo"
-abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
+abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
 wait_port abroad tcp "$TP" "serve (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve (udp carrier)"
 
 # --- entry side: the tunnel's forward process ---
 phase start-entry
-iran "cd '$DIR' && setsid nohup ./baft-tunnel apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
+iran "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
 wait_port iran tcp "$ENTRY" "forward (tcp carrier)"
 wait_port iran udp "$UDP_ENTRY" "forward (udp carrier)"
 
@@ -223,7 +288,7 @@ if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
 else
   echo "UDP_LAB_ROW7_CUT reconnecting_log=0"
 fi
-abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
+abroad "cd '$DIR' && setsid nohup '$DIR/baft-tunnel' apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
 wait_port abroad tcp "$TP" "serve restart (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve restart (udp carrier)"
 sleep 2
