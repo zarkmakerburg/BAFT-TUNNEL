@@ -7,7 +7,10 @@ name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
 #   * release mode (`release_tag` set): the binary is the one inside the published release artifact,
 #     downloaded from the GitHub release, checked against its signed `SHA256SUMS`, and installed
 #     through the package's own `scripts/install.sh --destdir` on the runner before it is shipped to
-#     the hosts. That is what proves the released bytes, not a source build.
+#     the hosts. That is what proves the released bytes, not a source build. The package is then also
+#     installed on **both LAB hosts** with that same installer into a scratch `--destdir` inside the
+#     run directory: the installed path must report `baft-tunnel <release>` and be byte-identical
+#     (`cmp`) to the binary the rows exercise, so the two-host pass runs the installed bytes.
 # Row 0 runs the same binary with the default configuration (no `udp` block) and requires no
 # datagram socket, no answer and a working TCP carrier; rows 1-7 then opt in.
 # Everything is created under one temp dir on both hosts: no install, no systemd, no
@@ -154,6 +157,14 @@ jobs:
           export SSH_KEY_FILE="$key" SSH_KNOWN_HOSTS_FILE="$kh"
           export UDP_LAB_BINARY="$RUNNER_TEMP/under-test/baft-tunnel"
           export UDP_LAB_PKI="$W/pki"
+          # Release mode only: the stage installs this package on both hosts with its own installer and
+          # refuses to continue unless the installed binary reports this version and matches the bytes
+          # under test. Commit mode leaves both unset and skips the phase.
+          if [[ -n "${{ inputs.release_tag }}" ]]; then
+            export UDP_LAB_RELEASE_PKG="$RUNNER_TEMP/release/baft-tunnel-${{ inputs.release_tag }}-linux-x86_64.tar.gz"
+            export UDP_LAB_EXPECT_VERSION="${{ inputs.release_tag }}"
+            export UDP_LAB_EXPECT_VERSION="${UDP_LAB_EXPECT_VERSION#v}"
+          fi
           # Stream straight into the artifact's file: if the job is cancelled or times out, the
           # evidence collected up to that point still exists and still gets published.
           set +e
@@ -172,7 +183,8 @@ jobs:
             echo "## LAB UDP datagram carrier"
             echo ""
             if [[ -n "${{ inputs.release_tag }}" ]]; then
-              echo "Binary: downloaded from the published release \`${{ inputs.release_tag }}\`, checked against its \`SHA256SUMS\` and installed with the package's own installer before the run."
+              rel="${{ inputs.release_tag }}"
+              echo "Binary: downloaded from the published release \`$rel\`, checked against its \`SHA256SUMS\`, installed with the package's own installer on the runner and again on both LAB hosts into a scratch \`--destdir\` (each host's installed binary had to report \`baft-tunnel ${rel#v}\` and match the bytes under test; see \`UDP_LAB_HOST_INSTALL\`)."
               echo "Digest under test: \`$(cut -d' ' -f1 "$RUNNER_TEMP/binary.sha256")\`."
             else
               echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\`."
