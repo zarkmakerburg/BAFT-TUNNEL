@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApp } from '../app';
 import { useData } from '../feed-context';
-import { ago, conf, fmtBytes, fmtNum, fmtTime, listenState, stats, tunnelState, warnings } from '../derive';
+import { ago, conf, fmtBytes, fmtNum, fmtTime, listenState, stats, tunnelState, udpState, warnings } from '../derive';
 import { Banner, Card, Empty, Ltr, Pill, Segmented, Table } from '../components/ui';
 import { Icon } from '../components/icons';
 import { NetMark } from '../components/mark';
@@ -46,6 +46,8 @@ export function Overview() {
   const warning = ws.filter((w) => w.sev === 'warn').length;
   const tr = d.traffic?.available ? d.traffic : null;
   const ts = s.tunnel ? tunnelState(s.tunnel, t) : listenState(s, t);
+  const udp = udpState(s.udp, t);
+  const udpCounters = s.udp?.counters ?? null;
   const fresh = !c.tunnel_id;
   const trafficHistory: any[] = tr?.history ?? [];
   const rate = tr?.rate;
@@ -183,6 +185,23 @@ export function Overview() {
         </div>
 
         <div className="dash-panel dash-span-6 dash-stack">
+          <Card title={t('dash.udp.title')} action={<Pill kind={udp.k}>{udp.l}</Pill>}>
+            {s.udp?.available ? (
+              <>
+                <div className="dash-session-metrics">
+                  <div className="dash-session-primary">
+                    <span className="dash-kpi-label">{t('dash.udp.received')}</span>
+                    <strong>{udpCounters?.received == null ? t('unknown') : fmtNum(lang, udpCounters.received, 0)}</strong>
+                  </div>
+                  <div className="dash-session-secondary">
+                    <span className="dash-kpi-label">{t('dash.udp.replied')}</span>
+                    <strong>{udpCounters?.replied == null ? t('unknown') : fmtNum(lang, udpCounters.replied, 0)}</strong>
+                  </div>
+                </div>
+                <p className="dash-note">{t('dash.udp.note', { n: fmtNum(lang, s.udp.sessions_active ?? 0, 0) })}</p>
+              </>
+            ) : <Empty kind="unavailable">{s.udp?.state === 'not-configured' ? t('dash.udp.off') : t('dash.udp.unknown')}</Empty>}
+          </Card>
           <Card title={t('dash.alerts.title')}><WarnList ws={ws} /></Card>
           <Card title={t('dash.activity.title')}><RecentOps d={d} n={5} /></Card>
         </div>

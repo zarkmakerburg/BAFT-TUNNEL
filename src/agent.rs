@@ -3926,8 +3926,57 @@ pub(crate) async fn status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         "config": config.support_report(),
         "listener_accepting": listening,
         "tunnel": tunnel_status(ctx, config, listening, &unit, pid).await,
+        "udp": udp_status(ctx, config),
         "policy": policy,
         "warnings": status_warnings(config),
+    })
+}
+
+/// The datagram plane (ADR-0046), from the unit's own `udp.json`. A node whose configuration has
+/// no `udp` block reports `not-configured`; a configured plane whose unit publishes nothing stays
+/// `unknown` — never "off" and never "working", because the agent did not observe either.
+fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
+    if !config.udp_configured() {
+        // A `udp.json` left by an earlier configuration is not evidence for this one.
+        return json!({
+            "configured": false,
+            "available": false,
+            "state": "not-configured",
+            "reason": "this node's configuration has no udp block",
+        });
+    }
+    let Some(udp) = ctx.evidence(None).udp else {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit publishes no datagram-plane status (not running, an older version, or a build without the udp-carrier feature)",
+        });
+    };
+    let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
+    json!({
+        "configured": true,
+        "available": true,
+        "source": "unit status: datagram counters of the running plane; each datagram keeps its boundary and length",
+        "mode": udp["mode"],
+        "state": udp["state"],
+        "sessions_active": udp["sessions_active"],
+        "sessions_total": udp["sessions_total"],
+        "counters": {
+            "received": udp["received"],
+            "forwarded": udp["forwarded"],
+            "replied": udp["replied"],
+            "dropped_rate": udp["dropped_rate"],
+            "dropped_malformed": udp["dropped_malformed"],
+            "dropped_oversize": udp["dropped_oversize"],
+            "dropped_no_session": udp["dropped_no_session"],
+            "refused_flows": udp["refused_flows"],
+        },
+        "last_activity_unix": udp["last_activity_unix"],
+        "max_datagram_bytes": udp["max_datagram_bytes"],
+        "max_payload_bytes": udp["max_payload_bytes"],
+        "sampled_unix": sampled,
+        "age_s": unix_now().saturating_sub(sampled),
     })
 }
 
@@ -5008,6 +5057,60 @@ mod tests {
             payload["policy"]["metrics"]["guard_violations"]["available"],
             false
         );
+        // ADR-0046: a node without a `udp` block says so; it never reports a datagram plane.
+        assert_eq!(payload["udp"]["configured"], false);
+        assert_eq!(payload["udp"]["state"], "not-configured");
+        assert_eq!(payload["udp"]["available"], false);
+    }
+
+    /// ADR-0046: the datagram plane's status is the unit's, not the config's. A configured node
+    /// whose plane publishes nothing is `unknown`; a published file is reported with its counters.
+    #[tokio::test]
+    async fn datagram_plane_status_comes_from_the_unit_and_never_from_optimism() {
+        let dir = state_dir("udp-plane");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-test".into()), Some(dir.clone()));
+        let config = ctx.config.as_ref().expect("loaded configuration");
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["configured"], true);
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(payload["udp"]["state"], "unknown");
+
+        let now = unix_now();
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 3,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 1, "dropped_oversize": 0, "dropped_no_session": 2,
+                "refused_flows": 0, "last_activity_unix": now,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = ctx.config.as_ref().expect("loaded configuration");
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["available"], true);
+        assert_eq!(payload["udp"]["mode"], "forward");
+        assert_eq!(payload["udp"]["state"], "serving");
+        assert_eq!(payload["udp"]["sessions_total"], 3);
+        assert_eq!(payload["udp"]["counters"]["received"], 9);
+        assert_eq!(payload["udp"]["counters"]["replied"], 7);
+        assert!(payload["udp"]["age_s"].as_u64().unwrap() < 5);
+        assert!(
+            !payload.to_string().contains("192.0.2.1"),
+            "addresses stay out"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn raw(req: &str) -> String {

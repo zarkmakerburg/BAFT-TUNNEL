@@ -6,7 +6,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::session_status::{COUNTERS_FILE, FAILURE_FILE, FILE as SESSION_FILE, HEALTH_FILE};
+use crate::session_status::{
+    COUNTERS_FILE, FAILURE_FILE, FILE as SESSION_FILE, HEALTH_FILE, UDP_FILE,
+};
 
 const MAX_FILE: u64 = 4096;
 
@@ -17,6 +19,8 @@ pub struct Evidence {
     pub counters: Option<Value>,
     pub failure: Option<Value>,
     pub health: Option<Value>,
+    /// The datagram plane's status (ADR-0046 amendment 2); absent unless the plane runs.
+    pub udp: Option<Value>,
 }
 
 fn alive(pid: u64) -> bool {
@@ -60,6 +64,7 @@ pub fn read(dir: &Path, expected_pid: Option<u32>) -> Evidence {
         failure: read_json(dir, FAILURE_FILE).filter(|v| v["stage"].is_string()),
         health: read_json(dir, HEALTH_FILE)
             .filter(|v| v["health_version"] == 1 && owned(v, expected_pid)),
+        udp: read_json(dir, UDP_FILE).filter(|v| v["udp_version"] == 1 && owned(v, expected_pid)),
     }
 }
 
@@ -187,6 +192,23 @@ mod tests {
         assert!(read(&d, Some(me + 1)).session.is_none(), "PID mismatch");
         std::fs::write(d.join(SESSION_FILE), "x".repeat(5000)).unwrap();
         assert!(read(&d, None).session.is_none());
+        // The datagram plane's file is gated the same way: version, then owner.
+        std::fs::write(
+            d.join(UDP_FILE),
+            json!({"udp_version": 1, "pid": me, "state": "serving"}).to_string(),
+        )
+        .unwrap();
+        assert!(read(&d, None).udp.is_some());
+        assert!(
+            read(&d, Some(me + 1)).udp.is_none(),
+            "another process's plane"
+        );
+        std::fs::write(
+            d.join(UDP_FILE),
+            json!({"udp_version": 2, "pid": me, "state": "serving"}).to_string(),
+        )
+        .unwrap();
+        assert!(read(&d, None).udp.is_none(), "unknown version");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -4,6 +4,46 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
+## v0.5.0 — 2026-11-29
+
+Preview release on top of `v0.4.0`. The opt-in datagram plane becomes **observable**: an operator who
+enables it can now see, from the product, whether it is listening, serving or dropping datagrams —
+before this, its counters existed only in a per-session log line (ADR-0046 decision 19).
+
+### Added
+
+- **Datagram plane status (`udp.json`, `GET /v1/status` → `udp`, panel card).** A running plane publishes
+  its state (`starting`/`listening`/`serving`/`stopped`), mode, active and total sessions, per-reason drop
+  counters (`dropped_rate`, `dropped_malformed`, `dropped_oversize`, `dropped_no_session`, `refused_flows`),
+  received/forwarded/replied datagram counts, last-activity time and the enforced datagram/payload ceilings,
+  every 5 s and once on shutdown. The file holds no addresses, payload, identities or error text and is
+  dropped when its writing pid is gone. `GET /v1/status` reports it as `configured`/`available`/`state`
+  with `not-configured` and `unknown` kept distinct — a configured plane whose unit says nothing is unknown,
+  never "off" and never "working". The panel's Overview shows the state pill, received/replied datagrams
+  and active sessions, in Persian and English, and shows `not configured`/`unavailable` instead of `0`.
+- **Per-session log lines keep their fields and now print that session's own delta** while `udp.json`
+  carries the process total, so existing LAB evidence keeps its meaning.
+
+### Dependencies
+
+- **`cargo audit -D warnings` was red on `main` for a new advisory and is fixed here.** RustSec published
+  RUSTSEC-2026-0620 (curve25519-dalek, AVX-512 scalar multiplication) on 2026-11-29; it arrived in the
+  lockfile through `snow 0.9.6`, whose Noise DH is X25519. The advisory's affected path is AVX-512
+  Edwards/Ristretto multiplication, which needs a nightly build and an AVX-512IFMA CPU, and it states that
+  the x-only multiplication used by X25519 is unaffected; the product and the release workflow are pinned
+  to stable 1.88, where that backend is not compiled at all, and the nightly fuzz jobs' only use of the
+  crate is the same X25519 DH. No 4.x fix exists (patched is 5.1.0, and
+  snow 0.9.6/0.10.0 both require `^4.1.3`), so `.cargo/audit.toml` records the single ignore with this
+  reasoning and its exit condition: delete it when snow depends on curve25519-dalek >= 5.1.0.
+
+### Unchanged and still not claimed
+
+- `transport.udp` stays Unknown, no engine tuple becomes `measured`, and no throughput or real-path loss
+  claim is made. The plane is still Preview, Direct only, opt-in, and needs its own `udp` block. Reverse
+  datagrams (#244), real-path loss/jitter, NAT rebinding/PMTU and the per-tuple benchmark remain open.
+- The default build still contains no datagram plane, and `release.yml` keeps failing a release whose
+  binaries lack the plane's ALPN.
+
 ## v0.4.0 — 2026-11-29
 
 Preview release. Stable `v0.3.1` remains the previous release; this one adds an **opt-in** datagram plane and

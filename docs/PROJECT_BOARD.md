@@ -2,6 +2,12 @@
 
 > این فایل فقط نقطه ورود و خلاصه مدیریتی است. مرجع واحد فازها، اولویت‌ها و گام بعدی: [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md). ارزیابی فنی تطبیق BAFT / Hashem / BCC با کد فعلی و دستورکار اجرایی Agent: [CROSS_PROJECT_CAPABILITY_ALIGNMENT.md](CROSS_PROJECT_CAPABILITY_ALIGNMENT.md). شواهد تاریخی دقیق و شناسه اجراها: [PHASE1_IMPLEMENTATION_STATUS.md](PHASE1_IMPLEMENTATION_STATUS.md). برد تصمیمات و گزارش عملیات: [HQ Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 
+## به‌روزرسانی 2026-11-29 — صفحهٔ داده‌نگار اکنون از خود محصول قابل مشاهده است (PR/CI/LAB)
+
+- **تصمیم:** ADR-0046 decision 19. تا پیش از این، فعال‌کردن بلوک `udp` راهی نداشت که از محصول بفهمیم صفحه گوش می‌دهد، سرویس می‌دهد یا دادگرام دور می‌ریزد؛ شمارنده‌ها فقط در یک خط لاگ هر نشست بودند.
+- **آنچه ساخته شد:** سرویس `udp.json` را هر ۵ ثانیه و یک‌بار در shutdown در `RUNTIME_DIRECTORY` منتشر می‌کند (state، mode، نشست‌های فعال/کل، شمارنده‌های جدا برای rate/malformed/oversize/no-session/refused_flows، datagramهای دریافتی/ارسال‌شده/پاسخ، آخرین فعالیت، سقف‌های اجراشده)؛ `GET /v1/status` آن را زیر کلید `udp` گزارش می‌کند و کارت Overview پنل همان شیء را نشان می‌دهد. `not-configured` و `unknown` جدا می‌مانند و هرگز `0` یا «آماده» جای‌گزین نمی‌شوند. فایل هیچ آدرس، payload، هویت یا متن خطایی ندارد و با PID مرده نادیده گرفته می‌شود.
+- **ادعای تغییر نکرده:** `transport.udp` همان `Unknown` است، هیچ tuple `measured` نمی‌شود، صفحه همان Preview/Direct-only/opt-in است و فهرست باز همان است: datagram جهت reverse (#244)، loss/jitter مسیر واقعی، benchmark per-tuple، NAT rebinding/PMTU و بازبینی مستقل پیش از هر default-on.
+
 ## به‌روزرسانی 2026-11-28 (LAB واقعی — اندازه‌گیری دو‌هاستی policy انجام شد و سبز است؛ سطح شاهد: LAB)
 
 - **نتیجه:** اجرای [46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605) روی `main` `d6dcf2c` با conclusion `success` تمام شد. `lab/real-hosts/policy-lab-stage.sh` همان جفت LAB فاز ۱ را در شش arm (کنترل + پنج شناسهٔ profile) با باینری ساخته‌شده با `--features policy-pack` از همان commit راند: هر arm یک استریم ۱۲۸ MiB که sink پشت تونل هش کرد (همه byte-exact) و ۶۴ بایت echo که **فقط داخل پنجرهٔ bulk** نمونه‌برداری شد. خط پایانی: `POLICY_LAB_RESULT result=pass arms=6 control=off measured_triples=5` با `POLICY_LAB_HOST_CLEANUP=PASS` و `POLICY_LAB_FW_DRIFT result=none baft_fw_rules=0` روی هر دو میزبان و `E2E_REMOTE_TMP_CLEANUP` pass روی هر دو.

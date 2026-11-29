@@ -34,6 +34,9 @@ static PUBLISHER: std::sync::Once = std::sync::Once::new();
 pub const FILE: &str = "session.json";
 pub const COUNTERS_FILE: &str = "counters.json";
 pub const FAILURE_FILE: &str = "last_failure.json";
+/// The datagram plane's operator-visible status (ADR-0046 amendment 2), written by
+/// `udp_relay` only when the plane is configured and running.
+pub const UDP_FILE: &str = "udp.json";
 /// Transport health (ADR-0041), separate from Integrity (ADR-0028).
 pub const HEALTH_FILE: &str = "health.json";
 /// How often the unit rewrites `counters.json`.

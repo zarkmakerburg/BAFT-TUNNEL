@@ -316,7 +316,46 @@ that.
 who never writes a `udp` block does not use. That is the price of "opt in without a rebuild", and it is
 recorded here rather than discovered by a user reading `ldd`.
 
-#### Release gate summary after decisions 14-18
+### Decision 19 (owner-delegated, 2026-11-29): the plane publishes its own status, and the agent reports it
+
+**Decision:** a running plane publishes `$RUNTIME_DIRECTORY/udp.json` (`udp_version: 1`) every
+`session_status::COUNTER_SECONDS` (5 s) and once on shutdown, and `GET /v1/status` gains a `udp` member
+built only from that file. Before this decision an operator could enable the plane and then had no way to
+tell, from the product, whether it was listening, serving or dropping datagrams: the counters existed
+only in a per-session log line.
+
+**Contract of `udp.json`** (same rule as `session.json`/`counters.json`/`health.json`: counters, ids,
+states and timestamps only — never addresses, payload, identities or error text):
+
+| Key | Meaning |
+|---|---|
+| `udp_version` | `1`; anything else is treated as absent |
+| `pid` | writing process; a dead or mismatched pid makes the file absent |
+| `mode` | `serve` (exit side, owns the QUIC endpoint) or `forward` (user-facing socket) |
+| `state` | `starting`, `listening` (bound, no session), `serving` (≥1 authorized session), `stopped` |
+| `sessions_active` / `sessions_total` | live authorized sessions / sessions since this process started |
+| `received` | datagrams this plane took in: from the peer session (`serve`) or from local clients (`forward`) |
+| `forwarded` | datagrams handed onward: to the target socket (`serve`) or onto the carrier (`forward`) |
+| `replied` | return datagrams: replies sent back on the carrier (`serve`) or delivered to clients (`forward`) |
+| `dropped_rate`, `dropped_malformed`, `dropped_oversize`, `dropped_no_session`, `refused_flows` | why a datagram was dropped, each counted separately; never merged into one number |
+| `last_activity_unix` | last datagram handled, or `null` when none has been |
+| `max_datagram_bytes` / `max_payload_bytes` | the constants this build enforces |
+
+**`GET /v1/status.udp`:** `configured` (does this node's config carry a `udp` block), `available`, `state`,
+`mode`, `sessions_active`, `sessions_total`, `counters`, `last_activity_unix`, `max_*`, `sampled_unix`,
+`age_s`, and a `reason` when the object is not measured. Three honest outcomes, and nothing else:
+`not-configured` (no `udp` block — a `udp.json` left by an earlier configuration is ignored), `unknown`
+(configured, but the unit published nothing: not running, an older version, or a build without the
+feature), and the published state itself. The panel's Overview shows the same object (state pill plus
+received/replied and active sessions) and says `not configured` / `unavailable` instead of `0`.
+
+**Not claimed:** `transport.udp` in the engine catalogue stays `Unknown`/`false` and no tuple becomes
+`measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real
+path; a `serving` state says an authenticated session exists, not that any particular application works.
+The per-session `UDP_CARRIER_SESSION` log line keeps its existing fields and now prints that session's own
+delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total.
+
+#### Release gate summary after decisions 14-19
 
 | Item | Blocks `v0.4.0`? | Blocks what instead |
 |---|---|---|
@@ -325,6 +364,7 @@ recorded here rather than discovered by a user reading `ldd`.
 | Real-path loss/jitter | No — decision 16 | Reliability/SLA/QoS claims |
 | Wired-plane per-tuple benchmark | No — decision 17 | Any performance claim |
 | Plane inside the artifact, off by default | Yes — decision 18, enforced in `release.yml` and row 0 | — |
+| Plane status observable to the operator | No — decision 19, delivered in `v0.5.0` | — |
 
 ## Risks to measure, not assume
 
