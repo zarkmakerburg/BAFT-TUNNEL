@@ -72,7 +72,33 @@ Release notes: [RELEASE_NOTES_0.4.0.md](RELEASE_NOTES_0.4.0.md). Changelog: [../
 feature; its profiles have two-host measurements (run [46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605)
 and the four repeats that followed) but the pack remains off by default and is not advertised here.
 
+## v0.5.0 — released 2026-11-29 (Preview surface, dataset: datagram-plane observability)
+
+`v0.5.0` is the next release after `v0.4.0`. Its one product change is that the opt-in datagram plane becomes
+**observable from the product**: `udp.json` in the instance `RUNTIME_DIRECTORY`, the `udp` member of
+`GET /v1/status` and the panel's Overview card (ADR-0046 decision 19). Everything else on `main` between
+`v0.4.0` and this tag is that feature's tests/docs, the RUSTSEC-2026-0620 audit fix and LAB/harness work.
+
+Evidence for this tag:
+
+| Item | Record |
+|---|---|
+| Acceptance (pre-tag, from source) | run [46295076602](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46295076602) on `main` `9b61b53`, `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9 ... status_file=udp.json`, `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1` |
+| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode on `v0.5.0`: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer (build step skipped), and runs rows 0-8 — run [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974), `result=pass`, same nine-row verdict |
+| Signature | `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle --certificate-identity ".../release.yml@refs/tags/v0.5.0"` → `Verified OK`, exit 0 (cosign v2.5.3); `sha256sum -c` over the downloaded assets → all `OK` |
+| Install | the package's `scripts/install.sh --binary ... --baft-engine ... --destdir ...` → `baft-tunnel 0.5.0`, engine digest `e4f04837…3647` verified as `current`, datagram ALPN `baft-udp-datagram/1` present in the installed binary |
+| Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert), 19 (status surface, row 8) |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit `aa6cb43` (enforced by `release.yml` for a stable tag) |
+
+Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
+
 ## Known issues (Stable)
+
+### v0.5.0 (released 29 November 2026)
+
+- **Preview surface, no production-readiness claim.** The plane still ships opt-in and off, reverse-direction
+  datagrams (#244), real-path loss/NAT/PMTU, persisted counters across restarts and the independent review
+  (decision 14) remain open, and `udp.json` is last-writer-wins status rather than an audit log.
 
 ### v0.4.0 (released 29 November 2026)
 

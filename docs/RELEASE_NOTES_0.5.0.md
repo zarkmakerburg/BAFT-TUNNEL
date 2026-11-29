@@ -72,6 +72,21 @@ file the verdict reads), so it printed eight values and failed; the count guard 
 #535](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/535) fixed it and the run above is the passing one. Row 8's
 data in that earlier run was `serve 212/212`, `forward 215/192`, both `serving`, both `pass`.
 
+The published artifacts themselves were then measured: the `release_tag` mode of the same workflow downloads this
+release, checks it against `SHA256SUMS`, installs it with the package's own installer and runs the same rows. Run
+[46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974) on tag `v0.5.0` (source build
+step skipped, `Download and install the released artifact under test` succeeded) printed
+`UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1` and `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9`,
+with row 8 reading `udp.json` on both sides through the released binary, and both hosts clean afterwards. Artifact
+`udp-lab-evidence-46298707974`, evidence sha256 `adc478ceefa9052e306ac097191da7b7a8af65501fed34c84607c9321a5a3b1e`.
+
+Verification done on the downloaded release: `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle
+--certificate-identity "https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/v0.5.0"
+--certificate-oidc-issuer https://token.actions.githubusercontent.com` → `Verified OK`, exit status `0`;
+`sha256sum -c --ignore-missing SHA256SUMS` → every file `OK`; `scripts/install.sh --binary ... --baft-engine ...
+--destdir ...` installed the package with its engine digest verified as `current`, and the installed binary reports
+`baft-tunnel 0.5.0` with `baft-udp-datagram/1` present.
+
 ## What this release does not claim
 
 - `transport.udp` stays **Unknown**, no engine tuple becomes `measured`, and no throughput or real-path loss claim is
