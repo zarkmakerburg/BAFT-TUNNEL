@@ -1,6 +1,6 @@
 # Why the profile rows lose bulk goodput: the window, not the scheduler
 
-**Status:** settled by measurement on the two-host LAB (2026-11-28, runs 46162584930, 46191377089, 46193988047, 46195286238, 46200111380 and 46201359808, LAB evidence; the last two isolate the scheduler's quantum at the 2 MiB window with a profile-less arm). The cost is the documented consequence of bounding in-flight bytes with the per-stream Yamux window — **not** a defect in the scheduler, the arbitration or profile resolution. It is a product-level limit that keeps every profile row unusable for bulk traffic on a path with ~100 ms round-trip time, and it is recorded as such.
+**Status:** settled by measurement on the two-host LAB (2026-11-29, runs 46162584930, 46191377089, 46193988047, 46195286238, 46200111380, 46201359808, 46206096442 and 46206193512, LAB evidence; §3b isolates the scheduler's quantum at the 2 MiB window, §3c measures the second engine ADR-0031 puts in scope, on the same path beside its noise-free twin). The cost is the documented consequence of bounding in-flight bytes with the per-stream Yamux window — **not** a defect in the scheduler, the arbitration or profile resolution. It is a product-level limit that keeps every profile row unusable for bulk traffic on a path with ~100 ms round-trip time, and it is recorded as such.
 **Item:** TP-2.2 (#232) mechanism follow-up; TP-3.2 (#234) / TP-3.3 (#235) / TP-3.4 (#236) / TP-3.5 (#237) per-tuple records.
 **Authority:** [ADR-0031](ADR-0031-adaptive-traffic-policy-pack.md) decisions 4, 10, 13, 14, 15 and 19; [ADR-0048](ADR-0048-policy-queues-and-scheduler.md) decision 4 and its "what would change it" note.
 
@@ -95,7 +95,7 @@ All three are `success` with `POLICY_LAB_RESULT result=pass arms=7`, `POLICY_LAB
 
 - **Three samples each (this configuration, this path):** `control`, `idle-RTT`, `window/262144`, `sched/16384/65536`, `balanced/1`, `window/2097152`, `bulk/1`.
 - **Still a single sample each:** `gaming/1`, `trading/1`, `streaming/1`, `window/524288`, `window/1048576` — measured once in [46162584930](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46162584930) and never repeated, so no spread exists for them.
-- **Never measured at all:** `(noise-tcp, TCP, *)`, any UDP/datagram arm (**NOT TESTED**), loss/jitter/impairment, RSS, a 60-minute run, a per-arm CPU figure, multi-flow contention, and any `adaptive=on` arm.
+- **Never measured at all:** the `baft` engine, any UDP/datagram arm (**NOT TESTED**), the `reverse` direction on either Rust engine, loss/jitter/impairment, RSS, a 60-minute run, a per-arm CPU figure, multi-flow contention, and any `adaptive=on` arm on a real path. **`(noise-tcp, TCP, *)` was on this list and is no longer:** §3c measures every row on that engine beside its `tcp-tls` twin.
 
 ## 3b. The quantum, isolated at the 2 MiB window (runs 46200111380 and 46201359808)
 
@@ -131,11 +131,39 @@ Both runs are `success`, `POLICY_LAB_RESULT result=pass arms=10 control=off prof
 
 ### Which rows are repeated now, and which are not
 
-- **Five samples each:** `control`, `idle-RTT`, `window/2097152`, `bulk/1` (runs 46191377089, 46193988047, 46195286238, 46200111380, 46201359808).
-- **Two samples each:** `gaming/1`, `trading/1`, `streaming/1`, `window/524288`, `window/1048576` — the five rows that had exactly one sample after §3a, and each is now paired with its mechanism twin in **both** runs: `streaming/1` 3.84/3.80 against `window/524288` 3.86/3.78 (within 2%), `gaming/1` and `trading/1` at 256 KiB (1.93-1.97), `window/1048576` with no profile row at that size.
-- **Three samples each:** `window/262144`, `sched/16384/65536`, `balanced/1` (the §3a runs only — the last two runs did not carry them).
-- **Two samples:** `winsched/2097152/65536/262144` (this section only).
-- **Never measured at all:** `(noise-tcp, TCP, *)`, any UDP/datagram arm (**NOT TESTED**), loss/jitter/impairment, RSS, a 60-minute run, per-arm CPU, multi-flow contention, and any `adaptive=on` arm.
+- **Seven samples on `tcp-tls`:** `control`, `idle-RTT`, `window/2097152`, `bulk/1`; **five** on `balanced/1` (the three §3a runs plus §3c) and on `gaming/1`, `trading/1`, `streaming/1` (the §3a/§3b runs plus §3c).
+- **Two samples on `noise-tcp` for all nine arms** (§3c) — every profile row and every mechanism arm there, each paired with its `tcp-tls` twin in the same run.
+- **Four samples:** `winsched/2097152/65536/262144` (§3b and §3c).
+- **Three samples:** `window/262144`, `sched/16384/65536` (the §3a runs only).
+- **Two samples:** `window/524288`, `window/1048576` (§3a/§3b only — the last two runs did not carry them).
+- **Still never measured at all:** the `baft` engine, any UDP/datagram arm (**NOT TESTED**), the `reverse` direction on either Rust engine, loss/jitter/impairment, a mobile path change, RSS, a 60-minute run, per-arm CPU, multi-flow contention, and any `adaptive=on` arm on a real path.
+
+## 3c. The noise-tcp engine, measured beside tcp-tls (runs 46206096442 and 46206193512)
+
+ADR-0031 puts two engines in scope — `tcp-tls` and `noise-tcp` — and every number in §3a-§3b was `tcp-tls`. `(noise-tcp, TCP, *)` stayed `unknown` for a harness reason rather than a product one: the stage hardcoded `engine: "tcp-tls"` in both configs. PR #519 gave the stage an engine list and a noise keypair per side (made by the binary's own `noise-keygen`), and it now drives **the same arm list through both engines**, so every noise row is measured beside its noise-free twin on the same path, in the same run, with the same sink, probe and bulk flow.
+
+Both runs: `POLICY_LAB_RESULT result=pass arms=18 arms_per_engine=9 engines=tcp-tls noise-tcp`, `HOST_CLEANUP=PASS`, `FW_DRIFT result=none baft_fw_rules=0` and `LISTENERS_UNCHANGED result=pass count=3` on both hosts, `E2E_REMOTE_TMP_CLEANUP=pass` on both, on `main` `f70d2f4dcf5e00726deaeffa83246876a69bb9c1`, binary `a59af288bb1cd59904f69c6d179442019f6fa243233f9e27370ab30fc3fab403`. Artifacts downloaded and parsed here: `policy-lab-evidence-46206096442` (`21b09f2cf9cb35e6ec7f73959ac1d338f335c5b5b02c6f76a9091a37a0de38c5`) and `policy-lab-evidence-46206193512` (`259fbe52cf510f6063a72c66b3f89542b4ddca4bb9cefd3a14298bdf315f06eb`).
+
+| arm | tcp-tls, run 1 / run 2 | noise-tcp, run 1 / run 2 | noise ÷ tcp-tls |
+|---|---|---|---|
+| control | 20.94 / 20.12 | 21.21 / 21.29 | +1.3% / +5.8% |
+| `idle-RTT` p50 µs (192 samples each) | 105,614 / 105,562 | 105,603 / 105,665 | −0.01% / +0.1% |
+| `window/2097152` | 14.07 / 13.25 | 14.18 / 14.05 | +0.8% / +6.0% |
+| `winsched/2097152/65536/262144` | 14.56 / 14.40 | 14.49 / 14.30 | −0.5% / −0.7% |
+| `bulk/1` | 14.48 / 14.20 | 14.19 / 14.37 | −2.0% / +1.2% |
+| `balanced/1` | 1.98 / 1.98 | 1.96 / 1.96 | −1.0% / −1.0% |
+| `gaming/1` | 1.97 / 1.96 | 1.95 / 1.95 | −1.0% / −0.5% |
+| `trading/1` | 1.96 / 1.96 | 1.93 / 1.98 | −1.5% / +1.0% |
+| `streaming/1` | 3.86 / 3.89 | 3.85 / 3.86 | −0.3% / −0.8% |
+
+Interactive p50 under the bulk flow, both engines: `balanced/1` 105,671/105,822 (tcp-tls) against 106,511/106,335 (noise-tcp), `gaming/1` 105,685/105,736 against 106,372/106,062, `trading/1` 105,829/105,766 against 106,511/106,006, `streaming/1` 106,003/105,954 against 106,319/106,407, `bulk/1` 108,572/105,929 against 108,593/111,747 — every paired figure within 1% of its twin except one 5.5% point whose own p95 moved the same way.
+
+### The answer: the engine is not separable on this path, and that is the finding
+
+- **On the five profile rows the two engines are indistinguishable:** −2.0% to +1.2% across both runs, with the sign flipping between runs for `bulk/1` and `trading/1` and a spread of 1-3% per arm between runs. Nothing here credits `noise-tcp` with a benefit, and nothing shows a cost either; the pack's level is set by the window, and the window is the same on both engines.
+- **The only deltas above 2% sit on the two shortest flows** (control ~6 s, `window/2097152` ~9-10 s: +5.8% and +6.0% in run 2, and the same pair at +1.3% and +0.8% in run 1). A ~6 s transfer is where this path's transients show up — its own twin varied 4.1% between runs — so those differences belong to the run, not to the engine. The nine-second, 128 MiB arms do not reproduce them.
+- **Idle round trip is the same to 0.1%:** 105,603/105,665 µs on noise-tcp against 105,614/105,562 µs on tcp-tls, in a run whose path measured 105.6 ms. The Noise IK handshake is per session and this arm opens one session and then 192 round trips through it, so the handshake is not in the p50; what is measured is that steady-state latency is identical.
+- **What this does not say.** It does not say `noise-tcp` is as fast or as cheap as TLS in general: this is one path, one carrier (TCP/Yamux), forward (`direct`) direction only, `adaptive=off`, and the pack's own window dominates the throughput here. Reverse, loss, jitter, mobile path change and a different BDP are not measured, and the `baft` engine still has no arm at all.
 
 ## 4. The decision, from ADR-0031
 
@@ -147,12 +175,12 @@ Both runs are `success`, `POLICY_LAB_RESULT result=pass arms=10 control=off prof
 - no row may be described as suitable for real bulk traffic on such a path, and "Streaming" at 512 KiB is only a medium-bitrate row (~30 Mbit/s), not a substitute for the unmanaged path;
 - closing the gap is a **carrier-level decision** — a BDP-aware or adaptive stream window, or a larger floor — because the 256 KiB floor belongs to `tokio-yamux`, not to the pack. That is a new ADR, not a bug fix, and it is not started here.
 
-**What would overturn this conclusion:** a matched-window arm where turning the scheduler on moved goodput well outside the 3-4% band above; a goodput that did not scale with the window; or a CPU-bound relay (a 2 KiB quantum needing 8× the grants would then show as a slowdown — it does not). None of those is in the data. The independent idle-RTT gap this run left open is closed by the five runs in §3a-§3b: probe-only arms measured 105.8 / 106.7 / 106.0 / 105.7 / 105.6 ms p50 on the idle tunnel, and the 256 KiB cycle is 1.25× / 1.41× / 1.32× that round trip.
+**What would overturn this conclusion:** a matched-window arm where turning the scheduler on moved goodput well outside the 3-4% band above; a goodput that did not scale with the window; or a CPU-bound relay (a 2 KiB quantum needing 8× the grants would then show as a slowdown — it does not). None of those is in the data. The independent idle-RTT gap this run left open is closed by the seven runs in §3a-§3c: probe-only arms measured 105.8 / 106.7 / 106.0 / 105.7 / 105.6 / 105.6 / 105.6 ms p50 on the idle tunnel — the last two on both engines, 105,614/105,562 µs on `tcp-tls` and 105,603/105,665 µs on `noise-tcp` — and the 256 KiB cycle is 1.25× / 1.41× / 1.32× that round trip. The engine does not enter the pack's arithmetic: §3c measures every row on both engines and finds them indistinguishable on this path, so nothing here is engine-specific and **no engine is recommended on the strength of it**.
 
 ## 5. Limits of this finding
 
-- **Repeats, but not enough of them for a distribution.** Four arms carry five samples, five carry two, three carry three; no row is single-sample any more (§3a-§3b). Two samples bound a spread but do not estimate a variance, and the control itself moved 12.97-20.75 MiB/s across runs, so numbers from different runs are not compared anywhere. Any single number here is ±20-30%, and no ordering of rows is claimed beyond the window law and the scheduler's small, consistently-signed cost at 2 MiB.
-- **One path, one carrier, one engine.** Iran↔abroad, TCP carrier, `tcp-tls`, one bulk flow plus one echo flow per arm; no `noise-tcp` arm, no UDP/datagram arm (**NOT TESTED**), no multi-flow contention, no impairment/loss shaping, no RSS, no 60-minute run, no per-arm CPU figure.
+- **Repeats, but not enough of them for a distribution.** Seven arms carry 5-7 samples on `tcp-tls`, every arm carries two on `noise-tcp`, and no row is single-sample any more (§3a-§3c). Two samples bound a spread but do not estimate a variance, and the control itself moved 12.97-20.94 MiB/s across runs while one arm moved 6.2% between two runs of the same binary, so numbers from different runs are not compared unless the run is named. Any single number here is ±20-30%, and no ordering of rows is claimed beyond the window law, the scheduler's small consistently-signed cost at 2 MiB, and the engines' indistinguishability on this path.
+- **One path, one carrier, two engines, one direction.** Iran↔abroad, TCP carrier, `tcp-tls` and `noise-tcp` (§3c), `direct` only, one bulk flow plus one echo flow per arm; no `baft` engine, no UDP/datagram arm (**NOT TESTED**), no `reverse` run, no multi-flow contention, no impairment/loss shaping, no RSS, no 60-minute run, no per-arm CPU figure.
 - **The control's 18-19 MiB/s is this path's ceiling under this harness, not a claim about internet capacity.**
 - The mechanism arms are **not profile triples**: they carry `kind=mechanism` and are counted separately (`mechanism_arms=5`). Only the five `kind=profile` arms extend a tuple's record.
 
@@ -170,6 +198,11 @@ Both runs are `success`, `POLICY_LAB_RESULT result=pass arms=10 control=off prof
 # The quantum-isolation configuration of §3b, run twice on the same pair:
 #   control idle-RTT window/2097152 winsched/2097152/65536/262144 bulk/1
 #   window/524288 streaming/1 window/1048576 gaming/1 trading/1
+
+# The two-engine configuration of §3c, run twice on the same pair (engines: tcp-tls noise-tcp):
+#   control idle-RTT window/2097152 winsched/2097152/65536/262144 bulk/1
+#   balanced/1 gaming/1 trading/1 streaming/1
+# Every arm runs once per engine; noise-tcp key material is made by the binary's own noise-keygen.
 ```
 
 The workflow builds the binary from that commit with `--features policy-pack` and refuses a `candidate_sha` that is not the dispatched ref. Locally the same arm grammar is validated by `bash lab/real-hosts/test-policy-lab-stage.sh`; the switch-only engagement line is pinned by `policy_relay::tests::a_switch_without_a_profile_states_its_own_numbers_and_claims_no_row`.
