@@ -1,6 +1,6 @@
 # BAFT-TUNNEL — Quick start (English)
 
-> **Latest signed pre-release v0.1.0-rc.8; not a stable release.** Start in a test environment. Trusted two-host acceptance passed on 2026-11-11 for the earlier signed rc.7 in [U7 run 43063199428](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/43063199428). This proves the bounded Direct workflow below, not production readiness.
+> **Latest release `v0.5.0`** (annotated tag, 29 November 2026, not a prerelease). "Latest" is not a Stable-maturity claim: `v0.3.1` is the newest release that carries that label, and `v0.5.0`'s datagram plane is Preview and opt-in. The published tarball itself passed the two-host acceptance — [run 46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216): installed on both LAB hosts by the package's own installer, nine rows passed, hosts left clean. Start in a test environment; none of this is production readiness, and S5 (independent security review) is OPEN.
 
 ## Fastest way: automatic tunnel (no certificates, no files to move)
 
@@ -31,7 +31,7 @@ The sections below describe the manual / own-CA path, still available as **Manua
 On each host, download the package and signed checksum files from the same release. You need curl, cosign, sha256sum and tar installed:
 
 ```bash
-TAG=v0.1.0-rc.8
+TAG=v0.5.0   # any published tag works; this is the current release
 BASE="https://github.com/zarkmakerburg/BAFT-TUNNEL/releases/download/$TAG"
 PKG="baft-tunnel-$TAG-linux-x86_64"
 curl -fL "$BASE/$PKG.tar.gz" -o "$PKG.tar.gz"
@@ -54,7 +54,7 @@ Do not continue unless Cosign verification succeeds and the package checksum rep
 curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/main/scripts/quick-install.sh | sudo bash -s -- --register t1
 ```
 
-By default it installs only the latest **stable** release. Until a stable release is published it stops with an error and installs nothing. To install a Preview (prerelease) build you must opt in explicitly with `--channel prerelease`, or pin an exact release with `--tag vX.Y.Z-rc.N`.
+By default it installs the newest published release that is **not marked prerelease** (today `v0.5.0`). That is a channel rule, not a maturity claim: a release can be non-prerelease and still ship Preview surfaces. To install an explicitly marked prerelease use `--channel prerelease`, or pin an exact release with `--tag vX.Y.Z`. The installer verifies Cosign and the checksum for whichever tag you pick, and refuses a release whose binary cannot run on the host.
 
 ## 2. Install and register the local Agent
 
