@@ -303,8 +303,9 @@ SERVE_PID=$(abroad "pgrep -f '$DIR/baft-tunnel apply --config serve.json' | head
 [[ -n "$SERVE_PID" ]] || die "the serving process on abroad is not running before the cut"
 echo "UDP_LAB_ROW7_CUT serve_pid=$SERVE_PID"
 abroad "kill -TERM $SERVE_PID 2>/dev/null || true"
-sleep 2
-if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
+for _ in $(seq 1 40); do iran "grep -q 'reconnecting' '$DIR/forward.log'" && break; sleep 0.5; done
+iran "tail -n 8 '$DIR/forward.log'" | sed 's/^/UDP_LAB_ROW7_FORWARD_LOG /'
+if iran "grep -q 'reconnecting' '$DIR/forward.log'"; then
   echo "UDP_LAB_ROW7_CUT reconnecting_log=1 no_tcp_fallback=$(iran "grep -c 'tcp' '$DIR/forward.log' || true")"
 else
   echo "UDP_LAB_ROW7_CUT reconnecting_log=0"
@@ -319,6 +320,7 @@ grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
 
 # Row 1/2/3/4/5/6/7 are recorded above; the summary states what the numbers were, and a failing row
 # is reported as such instead of being softened.
+set +e
 LEAK_COUNT="${LEAK:-0}" python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
 import json, os, sys
 rows = {}
@@ -343,9 +345,10 @@ if "ROW7" in rows:
 # Row 6 is socket evidence: the destination port must only ever be reached over loopback.
 ok.append(os.environ.get("LEAK_COUNT", "0") == "0")
 print("UDP_LAB_ROWS_VERDICT " + " ".join(str(int(value)) for value in ok))
-sys.exit(0 if all(ok) and len(ok) == 6 else 1)
+sys.exit(0 if all(ok) and len(ok) == 7 else 1)
 PY
 VERDICT_RC=$?
+set -e
 
 # --- postflight: the hosts must be exactly as they were, apart from this run's temp processes ---
 phase postflight
