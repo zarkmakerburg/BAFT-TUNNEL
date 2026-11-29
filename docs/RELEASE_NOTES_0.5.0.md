@@ -80,12 +80,45 @@ step skipped, `Download and install the released artifact under test` succeeded)
 with row 8 reading `udp.json` on both sides through the released binary, and both hosts clean afterwards. Artifact
 `udp-lab-evidence-46298707974`, evidence sha256 `adc478ceefa9052e306ac097191da7b7a8af65501fed34c84607c9321a5a3b1e`.
 
+After the release, the same stage grew a host-install phase and was run against this tag again: run
+[46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216) on `main` `5f97087` ships the
+published tarball to **both LAB hosts**, installs it on each with the package's own
+`scripts/install.sh --destdir <run>/install-root/<side>` into a scratch directory, and requires the installed path to
+report the released version and be byte-identical (`cmp`) to the binary the rows run. Each host printed
+`UDP_LAB_HOST_INSTALL side=iran|abroad result=pass installed_version=baft-tunnel_0.5.0
+sha256=786a4898bc951782edd95a6a0925f8a1151af3a33834dd0ff81d9121e5981872 installer=package-installer-destdir
+scratch=run-dir`; the nine rows then passed on those installed bytes (`UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1`),
+both hosts were left clean (`3/3` TCP, `2/2` UDP, `fw_rules=0`, `run_procs=0`) and both run directories were removed
+(`UDP_LAB_TMP_CLEANUP pass`). Artifact `udp-lab-evidence-46305412216`, evidence sha256
+`db66a2c7575ff394aa475e57ca6659815bddb05e3dad2e72e43025b29d1c9bb6`. Nothing was installed outside the run
+directory: `--destdir` is the installer's staging mode, so no user, unit, ownership or firewall change was made.
+
+The stage that produced that run was taken from the dispatched commit (`5f97087`) rather than from this tag's tree,
+which predates the host-install phase; the product under test is still this tag's released binary, downloaded from
+the release and checked against `SHA256SUMS`, so no newer harness changes what was measured.
+
 Verification done on the downloaded release: `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle
 --certificate-identity "https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/v0.5.0"
 --certificate-oidc-issuer https://token.actions.githubusercontent.com` → `Verified OK`, exit status `0`;
 `sha256sum -c --ignore-missing SHA256SUMS` → every file `OK`; `scripts/install.sh --binary ... --baft-engine ...
 --destdir ...` installed the package with its engine digest verified as `current`, and the installed binary reports
 `baft-tunnel 0.5.0` with `baft-udp-datagram/1` present.
+
+## Assets and their sha256
+
+Eight assets. Every digest below was recomputed from the downloaded files (not read from the release page), and each
+equals both its `SHA256SUMS` line and the digest GitHub reports for the asset:
+
+| Asset | sha256 |
+|---|---|
+| `baft-tunnel-v0.5.0-linux-x86_64` | `786a4898bc951782edd95a6a0925f8a1151af3a33834dd0ff81d9121e5981872` |
+| `baft-tunnel-v0.5.0-linux-x86_64.tar.gz` | `b2845765919c57f60e74e24a4d6a91a2567724f69f6a737c1053af0505cf48d2` |
+| `baft-engine-v0.5.0-linux-amd64` | `e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647` |
+| `baft-engine-v0.5.0-licenses.tar.gz` | `2e1e5f82f3a47c1cf95dac132e53f55fa06900950a7f37b88a767d1d12f4eb63` |
+| `engine-manifest-v0.5.0.json` | `b0a664d6d43599a5585f023a86ea7583b55c366407b29ce736453062fb344c3a` |
+| `baft-tunnel-v0.5.0.sbom.cdx.json` | `e256c42a120e8297ee367e1681439aa64c90c79dad66c856326495a45da8db42` |
+| `SHA256SUMS` | `b643ff88b56f139b23fb2f0167d625f9df5b6a134f36e4de414bf195cfc74ef3` |
+| `SHA256SUMS.cosign.bundle` | `37a4276dbf1b5c84c3a1e96d815e56184fda0d30da124d38a238bc927ae41680` |
 
 ## What this release does not claim
 

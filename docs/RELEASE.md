@@ -74,7 +74,8 @@ and the four repeats that followed) but the pack remains off by default and is n
 
 ## v0.5.0 — released 2026-11-29 (Preview surface, dataset: datagram-plane observability)
 
-`v0.5.0` is the next release after `v0.4.0`. Its one product change is that the opt-in datagram plane becomes
+`v0.5.0` is the release after `v0.4.0` (tag `v0.5.0` → `aa6cb4321823267c800c7b7e44a87753017764c8`, annotated,
+marked `latest`, not a prerelease). Its one product change is that the opt-in datagram plane becomes
 **observable from the product**: `udp.json` in the instance `RUNTIME_DIRECTORY`, the `udp` member of
 `GET /v1/status` and the panel's Overview card (ADR-0046 decision 19). Everything else on `main` between
 `v0.4.0` and this tag is that feature's tests/docs, the RUSTSEC-2026-0620 audit fix and LAB/harness work.
@@ -87,8 +88,25 @@ Evidence for this tag:
 | Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode on `v0.5.0`: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer (build step skipped), and runs rows 0-8 — run [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974), `result=pass`, same nine-row verdict |
 | Signature | `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle --certificate-identity ".../release.yml@refs/tags/v0.5.0"` → `Verified OK`, exit 0 (cosign v2.5.3); `sha256sum -c` over the downloaded assets → all `OK` |
 | Install | the package's `scripts/install.sh --binary ... --baft-engine ... --destdir ...` → `baft-tunnel 0.5.0`, engine digest `e4f04837…3647` verified as `current`, datagram ALPN `baft-udp-datagram/1` present in the installed binary |
+| Install on both LAB hosts (post-release audit) | run [46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216) on `main` `5f97087` in `release_tag` mode ships this release's tarball to both hosts and installs it there with the package's own `scripts/install.sh --destdir <run>/install-root/<side>`: `UDP_LAB_HOST_INSTALL side=iran result=pass installed_version=baft-tunnel_0.5.0 sha256=786a4898…1872` and the same line for `side=abroad`, with the installed path required to be byte-identical (`cmp`) to the binary the rows then ran. The same nine rows passed, both hosts were left clean (`3/3` TCP, `2/2` UDP, `fw_rules=0`, `run_procs=0`) and both run directories were removed (`UDP_LAB_TMP_CLEANUP pass`). |
 | Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert), 19 (status surface, row 8) |
 | Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit `aa6cb43` (enforced by `release.yml` for a stable tag) |
+
+### Assets of `v0.5.0` (sha256 computed from the downloaded files)
+
+Eight assets, and every digest below was recomputed on 2026-11-29 from the files downloaded from the
+release page — not copied from the release metadata — and each one equals the `SHA256SUMS` line and the
+`digest` GitHub stores for the asset:
+
+| Asset | sha256 |
+|---|---|
+| `baft-tunnel-v0.5.0-linux-x86_64` | `786a4898bc951782edd95a6a0925f8a1151af3a33834dd0ff81d9121e5981872` |
+| `baft-tunnel-v0.5.0-linux-x86_64.tar.gz` | `b2845765919c57f60e74e24a4d6a91a2567724f69f6a737c1053af0505cf48d2` |
+| `baft-engine-v0.5.0-linux-amd64` | `e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647` |
+| `baft-engine-v0.5.0-licenses.tar.gz` | `2e1e5f82f3a47c1cf95dac132e53f55fa06900950a7f37b88a767d1d12f4eb63` |
+| `engine-manifest-v0.5.0.json` | `b0a664d6d43599a5585f023a86ea7583b55c366407b29ce736453062fb344c3a` | `baft-tunnel-v0.5.0.sbom.cdx.json` | `e256c42a120e8297ee367e1681439aa64c90c79dad66c856326495a45da8db42` |
+| `SHA256SUMS` | `b643ff88b56f139b23fb2f0167d625f9df5b6a134f36e4de414bf195cfc74ef3` |
+| `SHA256SUMS.cosign.bundle` | `37a4276dbf1b5c84c3a1e96d815e56184fda0d30da124d38a238bc927ae41680` |
 
 Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
