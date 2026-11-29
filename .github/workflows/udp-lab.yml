@@ -94,11 +94,12 @@ jobs:
           export SSH_KEY_FILE="$key" SSH_KNOWN_HOSTS_FILE="$kh"
           export UDP_LAB_BINARY="$GITHUB_WORKSPACE/target/release/baft-tunnel"
           export UDP_LAB_PKI="$W/pki"
+          # Stream straight into the artifact's file: if the job is cancelled or times out, the
+          # evidence collected up to that point still exists and still gets published.
           set +e
-          bash "$GITHUB_WORKSPACE/lab/real-hosts/udp-lab-stage.sh" 2>&1 | tee "$W/evidence.txt"
+          bash "$GITHUB_WORKSPACE/lab/real-hosts/udp-lab-stage.sh" 2>&1 | tee "$RUNNER_TEMP/evidence.txt"
           status=${PIPESTATUS[0]}
           set -e
-          cp "$W/evidence.txt" "$RUNNER_TEMP/evidence.txt"
           exit "$status"
 
       - name: Publish the acceptance
