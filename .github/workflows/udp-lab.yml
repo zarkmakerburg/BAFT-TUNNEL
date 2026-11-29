@@ -1,9 +1,17 @@
 name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
 
-# Runs the eight-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair, against
-# the binary built from the dispatched main commit WITH `--features udp-carrier` (the release build
-# does not carry it). Everything is created under one temp dir on both hosts: no install, no
-# systemd, no firewall/route/sysctl/SSH change, and the teardown only kills processes that name the
+# Runs the eight-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair. Two
+# sources, both pinned and recorded in the evidence:
+#   * commit mode (default): the binary is built from the dispatched main commit with
+#     `--features udp-carrier`.
+#   * release mode (`release_tag` set): the binary is the one inside the published release artifact,
+#     downloaded from the GitHub release, checked against its signed `SHA256SUMS`, and installed
+#     through the package's own `scripts/install.sh --destdir` on the runner before it is shipped to
+#     the hosts. That is what proves the released bytes, not a source build.
+# Row 0 runs the same binary with the default configuration (no `udp` block) and requires no
+# datagram socket, no answer and a working TCP carrier; rows 1-7 then opt in.
+# Everything is created under one temp dir on both hosts: no install, no systemd, no
+# firewall/route/sysctl/SSH change, and the teardown only kills processes that name the
 # run's own directory.
 #
 # Rows (ADR-0046 decision 11.3, checklist in docs/UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md section 7):
@@ -26,9 +34,15 @@ on:
         type: string
         default: ''
       candidate_sha:
-        description: Full 40-char SHA of the main commit to build and measure (must be the dispatched ref)
-        required: true
+        description: Full 40-char SHA of the main commit to build and measure (required in commit mode)
+        required: false
         type: string
+        default: ''
+      release_tag:
+        description: Optional published tag (e.g. v0.4.0); when set, measure that release's downloaded artifacts
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -55,44 +69,87 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.release_tag != '' && inputs.release_tag || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
-      - name: Authorize and pin the commit under test
+      - name: Authorize and pin what is under test
         env:
           CONFIRM: ${{ inputs.confirm }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           [[ "$CONFIRM" == RUN_LAB_UDP ]] || { echo "confirmation missing" >&2; exit 2; }
-          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "candidate_sha must be a full 40-char sha" >&2; exit 2; }
-          [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]] || {
-            echo "candidate_sha $CANDIDATE_SHA is not the dispatched ref $GITHUB_SHA; dispatch on main at the commit you mean" >&2
-            exit 3; }
-          echo "UDP_LAB_COMMIT sha=$GITHUB_SHA ref=$GITHUB_REF"
+          git fetch --no-tags origin main
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a version tag" >&2; exit 2; }
+            sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            git merge-base --is-ancestor "$sha" origin/main || { echo "tag $RELEASE_TAG is not on main history" >&2; exit 3; }
+            echo "UDP_LAB_SOURCE kind=release tag=$RELEASE_TAG sha=$sha"
+          else
+            [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "candidate_sha must be a full 40-char sha" >&2; exit 2; }
+            [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]] || {
+              echo "candidate_sha $CANDIDATE_SHA is not the dispatched ref $GITHUB_SHA; dispatch on main at the commit you mean" >&2
+              exit 3; }
+            echo "UDP_LAB_SOURCE kind=commit sha=$GITHUB_SHA ref=$GITHUB_REF"
+          fi
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.88.0 --profile minimal
 
       - name: Build the datagram-carrier binary and record its digest
+        if: ${{ inputs.release_tag == '' }}
         run: |
           set -euo pipefail
           cargo +1.88.0 build --locked --release --features udp-carrier
           sha256sum target/release/baft-tunnel | tee "$RUNNER_TEMP/binary.sha256"
-          target/release/baft-tunnel --version
+          mkdir -p "$RUNNER_TEMP/under-test"
+          cp target/release/baft-tunnel "$RUNNER_TEMP/under-test/baft-tunnel"
+          echo "UDP_LAB_BINARY_SOURCE build=commit sha=$GITHUB_SHA features=udp-carrier"
+
+      - name: Download and install the released artifact under test
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/release"; mkdir -p "$d"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$d"
+          ls -l "$d"
+          ( cd "$d" && sha256sum -c --ignore-missing SHA256SUMS )
+          pkg="$d/baft-tunnel-${TAG}-linux-x86_64.tar.gz"
+          [[ -f "$pkg" ]] || { echo "the release has no install package $pkg" >&2; exit 1; }
+          x="$RUNNER_TEMP/pkg"; mkdir -p "$x"
+          tar -xzf "$pkg" -C "$x"
+          name="baft-tunnel-${TAG}-linux-x86_64"
+          # The artifact's own installer, into a staging root: nothing on the runner's system paths
+          # and on the hosts nothing but the run's temp directory.
+          bash "$x/$name/scripts/install.sh" --binary "$x/$name/baft-tunnel" \
+            --destdir "$RUNNER_TEMP/installed" --systemd-version 249 >/dev/null
+          inst="$RUNNER_TEMP/installed/usr/local/bin/baft-tunnel"
+          cmp "$inst" "$x/$name/baft-tunnel"
+          mkdir -p "$RUNNER_TEMP/under-test"
+          cp "$inst" "$RUNNER_TEMP/under-test/baft-tunnel"
+          sha256sum "$RUNNER_TEMP/under-test/baft-tunnel" | tee "$RUNNER_TEMP/binary.sha256"
+          strings -a "$RUNNER_TEMP/under-test/baft-tunnel" | grep -q 'baft-udp-datagram/1' \
+            || { echo "the released binary does not carry the datagram plane" >&2; exit 1; }
+          echo "UDP_LAB_BINARY_SOURCE build=release tag=$TAG installed_by=package-installer"
+          "$RUNNER_TEMP/under-test/baft-tunnel" --version
 
       - name: Run the datagram acceptance on both LAB hosts
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/udp-lab"; mkdir -p "$W"
-          GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$GITHUB_WORKSPACE/target/release/baft-tunnel" \
+          GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$RUNNER_TEMP/under-test/baft-tunnel" \
             "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18080 "" ""
           key="$W/lab-id"; kh="$W/lab-kh"
           printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$key"
           printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$kh"
           chmod 0600 "$key" "$kh"; unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
           export SSH_KEY_FILE="$key" SSH_KNOWN_HOSTS_FILE="$kh"
-          export UDP_LAB_BINARY="$GITHUB_WORKSPACE/target/release/baft-tunnel"
+          export UDP_LAB_BINARY="$RUNNER_TEMP/under-test/baft-tunnel"
           export UDP_LAB_PKI="$W/pki"
           # Stream straight into the artifact's file: if the job is cancelled or times out, the
           # evidence collected up to that point still exists and still gets published.
@@ -111,7 +168,12 @@ jobs:
           {
             echo "## LAB UDP datagram carrier"
             echo ""
-            echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\` (the release build does not carry it)."
+            if [[ -n "${{ inputs.release_tag }}" ]]; then
+              echo "Binary: downloaded from the published release \`${{ inputs.release_tag }}\`, checked against its \`SHA256SUMS\` and installed with the package's own installer before the run."
+              echo "Digest under test: \`$(cut -d' ' -f1 "$RUNNER_TEMP/binary.sha256")\`."
+            else
+              echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\`."
+            fi
             echo ""
             echo '```'
             grep -E 'UDP_LAB_|UDP_CARRIER_SESSION' "$f" || true

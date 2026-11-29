@@ -1,6 +1,6 @@
 [package]
 name = "baft-tunnel"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Authenticated TCP forwarding for BAFT-TUNNEL"
@@ -30,8 +30,9 @@ quinn = { version = "0.11.12", optional = true, default-features = false, featur
 [features]
 # Adaptive Traffic Policy Pack interface (ADR-0031/0044). Off by default; the data path is unchanged.
 policy-pack = []
-# Prototype UDP/QUIC datagram carrier (ADR-0046). Off by default: no dependency, socket or
-# listener in a default build. Gate (c) only; no user-facing surface before (b) and (e).
+# UDP/QUIC datagram plane (ADR-0046). Release artifacts are built with this feature, so the
+# plane is compiled in, but a build without an `udp` block in the config binds nothing and opens
+# no socket: the runtime default stays off and inert.
 udp-carrier = ["dep:quinn"]
 
 [dev-dependencies]

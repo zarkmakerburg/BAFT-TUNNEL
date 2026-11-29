@@ -10,6 +10,10 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 **Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
+<img alt="release" src="https://img.shields.io/badge/release-v0.4.0-blue">
+<img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
+<img alt="UDP datagram plane" src="https://img.shields.io/badge/UDP%20datagram%20plane-preview%20%C2%B7%20opt--in%20%C2%B7%20Direct%20only-yellow">
+
 <a href="https://app.codspeed.io/zarkmakerburg/BAFT-TUNNEL?utm_source=badge"><img src="https://img.shields.io/endpoint?url=https://codspeed.io/badge.json" alt="CodSpeed"/></a>
 
 </div>
@@ -29,7 +33,21 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 
 ## Project status
 
-<sub>Updated: 26 November 2026 · source baseline: `main` `3b8bcde` (at time of writing) · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+<sub>Updated: 29 November 2026 · source baseline: `main` at the `v0.4.0` tag · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+
+> **Preview `v0.4.0` released 29 November 2026; not production-ready.** It adds an **opt-in UDP datagram plane**
+> (Direct only, off unless the config carries a `udp` block) that is **compiled into the released binary**, so an
+> operator can enable it from a downloaded artifact without rebuilding. Evidence: LAB run
+> [46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) passed all seven acceptance
+> rows on the two registered hosts (byte-exact 64/512/1181 B datagrams, byte-exact replies, 8 MiB TCP beside 50
+> datagrams, a visibly refused 1300 B datagram, 80/80 byte-exact under endpoint-injected loss, no non-loopback
+> socket to the destination, reconnect in 200 ms with no TCP fallback, both hosts clean). The published artifacts
+> are then re-verified from the release itself (default config binds no datagram socket; opt-in carries UDP) — see
+> [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) for that run id.
+>
+> **What it does not claim:** no independent security review of the datagram plane (ADR-0046 decision 14), no UDP
+> in Reverse (15), no real-path loss/jitter (16), no performance claim (17). Full text:
+> [docs/RELEASE_NOTES_0.4.0.md](docs/RELEASE_NOTES_0.4.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
 > **Stable `v0.3.1` released 26 November 2026 (signed, `latest`); not production-ready.** It ships the same commit as the signed prerelease `v0.3.1-rc.2`. Evidence for this tag is **hosted CI only**: `rust`, `ubuntu-2204-baseline` and `lab-config` were green on the tagged commit. The two-host Iran/Turkey LAB is suspended by owner order, so no two-host LAB acceptance is claimed for `v0.3.1`.
 >
