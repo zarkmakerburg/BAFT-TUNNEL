@@ -119,6 +119,9 @@ pub mod tunnel_helper;
 pub mod tls;
 #[path = "../../src/tunnel.rs"]
 pub mod tunnel;
+#[cfg(feature = "udp-carrier")]
+#[path = "../../src/udp_relay.rs"]
+pub mod udp_relay;
 
 /// Untrusted JSON configuration: must never panic, whatever the bytes.
 pub fn config_json(data: &[u8]) {
