@@ -7,7 +7,9 @@
 #   iran:   baft-tunnel apply --config forward.json (TCP carrier + `udp` datagram plane)
 #           python3 udp-lab-probe.py run        (rows 1-5 from a real UDP client socket)
 # then it restarts the serving node and re-runs datagrams (row 7), collects the socket evidence for
-# row 6, and compares the hosts against the baseline it took before touching anything.
+# row 6, reads the unit-published `udp.json` under live traffic (row 8), and compares the hosts against
+# the baseline it took before touching anything. Launches carry RUNTIME_DIRECTORY, as systemd does in
+# production, so the run exercises the same status files the agent and the panel read.
 #
 # Safety: nothing is installed, no systemd unit, no firewall/route/sysctl/SSH change, no port is
 # opened beyond this run's own temp processes, and the teardown kills only processes whose command
@@ -176,8 +178,10 @@ launch() { # side logfile remote_command  (fire and forget: the port poll is the
   else port="$ABROAD_PORT"; target="$ABROAD_USER@$LAB_ABROAD_HOST"; fi
   # ssh can keep the channel open while the detached child lives; we do not care about its exit
   # status, only that the listener appears, which wait_port then proves.
+  # RUNTIME_DIRECTORY is what the unit sets in production (systemd), so the run also exercises the
+  # status files the operator and the agent read: row 8 asserts the datagram plane's `udp.json`.
   timeout 25 ssh "${SSH[@]}" -p "$port" "$target" \
-    "cd '$DIR' && setsid nohup $cmd >>'$log' 2>&1 </dev/null & echo started" >/dev/null 2>&1 || true
+    "cd '$DIR' && RUNTIME_DIRECTORY='$DIR/run-$side_name' setsid nohup $cmd >>'$log' 2>&1 </dev/null & echo started" >/dev/null 2>&1 || true
   echo "UDP_LAB_LAUNCH side=$side_name log=$log"
 }
 
@@ -256,8 +260,8 @@ copy "$WORK/serve.remote.json" "$DIR/serve.json"
 copy "$WORK/forward.remote.json" "$DIR/forward.json"
 copy "$WORK/serve.default.remote.json" "$DIR/serve-default.json"
 copy "$WORK/forward.default.remote.json" "$DIR/forward-default.json"
-side iran "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
-side abroad "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started'"
+side iran "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started' && mkdir -p '$DIR/run-iran'"
+side abroad "chmod 0700 '$DIR/baft-tunnel' && chmod 0600 '$DIR/pki/'*.key && touch '$DIR/started' && mkdir -p '$DIR/run-abroad'"
 
 # --- exit side: destinations, then the tunnel with its datagram plane ---
 # Every port this run opens must be free: a stale listener would otherwise be mistaken for ours.
@@ -360,6 +364,81 @@ else
   echo "UDP_LAB_ROW4_REFUSAL_LOG present=0 size=1300" >&2
 fi
 
+# --- row 8: the datagram plane's own status file, read while the plane carries live traffic ---
+# ADR-0046 decision 19 publishes `udp.json` in the unit's runtime directory; this row proves the real
+# binary writes it in the shape the panel and the agent consume, that its counters describe the traffic
+# rows 1-5 just made, that the pid it names is the live process, and that it carries no address strings.
+phase row-8
+sleep 6
+abroad "cat '$DIR/run-abroad/udp.json'" >"$WORK/udp-abroad.json" 2>/dev/null || true
+iran "cat '$DIR/run-iran/udp.json'" >"$WORK/udp-iran.json" 2>/dev/null || true
+SERVE_LIVE_PID=$(abroad "pgrep -f '$DIR/baft-tunnel apply --config serve.json' | head -n 1")
+ENTRY_LIVE_PID=$(iran "pgrep -f '$DIR/baft-tunnel apply --config forward.json' | head -n 1")
+ROW8="$(SERVE_PID="${SERVE_LIVE_PID:-}" ENTRY_PID="${ENTRY_LIVE_PID:-}" python3 - "$WORK/udp-abroad.json" "$WORK/udp-iran.json" <<'PY'
+import json, os, re, sys
+
+ADDRESS = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle), None
+    except FileNotFoundError:
+        return None, "not_published"
+    except (OSError, ValueError):
+        return None, "unreadable"
+
+def address_strings(value):
+    if isinstance(value, str):
+        return [value] if ADDRESS.search(value) else []
+    if isinstance(value, dict):
+        return [found for item in value.values() for found in address_strings(item)]
+    if isinstance(value, list):
+        return [found for item in value for found in address_strings(item)]
+    return []
+
+def check(side, body, expected_mode, live_pid, needed):
+    if body is None:
+        return {"state": "unknown", "published": False, "reason": "missing"}
+    view = {
+        "state": body.get("state"),
+        "mode": body.get("mode"),
+        "published": True,
+        "sessions_total": body.get("sessions_total"),
+    }
+    for field in needed:
+        view[field] = body.get(field)
+    view["pid_is_live_process"] = bool(live_pid) and str(body.get("pid")) == str(live_pid)
+    view["address_strings"] = address_strings(body)
+    ok = (
+        body.get("udp_version") == 1
+        and body.get("mode") == expected_mode
+        and body.get("state") == "serving"
+        and isinstance(body.get("sessions_total"), int)
+        and body["sessions_total"] >= 1
+        and view["pid_is_live_process"]
+        and not view["address_strings"]
+    )
+    for field in needed:
+        ok = ok and isinstance(body.get(field), int) and body[field] > 0
+    view["pass"] = bool(ok)
+    return view
+
+serve_body, serve_reason = load(sys.argv[1])
+forward_body, forward_reason = load(sys.argv[2])
+serve = check("abroad", serve_body, "serve", os.environ.get("SERVE_PID"), ["received", "forwarded"])
+forward = check("iran", forward_body, "forward", os.environ.get("ENTRY_PID"), ["received", "replied"])
+if serve_reason:
+    serve["reason"] = serve_reason
+if forward_reason:
+    forward["reason"] = forward_reason
+result = {"pass": bool(serve.get("pass") and forward.get("pass")), "serve": serve, "forward": forward}
+print("UDP_LAB_ROW8 " + json.dumps(result, sort_keys=True))
+PY
+)"
+echo "$ROW8"
+python3 -c 'import json, sys; payload = sys.stdin.read().split(" ", 1)[1]; sys.exit(0 if json.loads(payload)["pass"] else 1)' <<<"$ROW8" && row 8
+
 # --- row 6: nothing but the tunnel endpoint carries these datagrams ---
 phase row-6
 echo "UDP_LAB_ROW6_SOCKETS side=abroad"
@@ -415,12 +494,14 @@ if "ROW5" in rows:
     ok.append(rows["ROW5"]["received"] > 0 and rows["ROW5"]["byte_exact"] == rows["ROW5"]["received"])
 if "ROW7" in rows:
     ok.append(any(v["byte_exact"] > 0 for v in rows["ROW7"]["after_restart"].values()))
+if "ROW8" in rows:
+    ok.append(bool(rows["ROW8"]["pass"]))
 # Row 6 is socket evidence: the destination port must only ever be reached over loopback.
 ok.append(os.environ.get("LEAK_COUNT", "0") == "0")
 # Row 0 is the default configuration: no datagram socket, no answer, TCP still carrying traffic.
 ok.insert(0, os.environ.get("DEFAULT_OK", "0") == "1")
 print("UDP_LAB_ROWS_VERDICT " + " ".join(str(int(value)) for value in ok))
-sys.exit(0 if all(ok) and len(ok) == 8 else 1)
+sys.exit(0 if all(ok) and len(ok) == 9 else 1)
 PY
 VERDICT_RC=$?
 set -e
@@ -447,8 +528,8 @@ for side_name in iran abroad; do
 done
 
 if (( VERDICT_RC == 0 )); then
-  echo "UDP_LAB_RESULT result=pass rows=${ROWS% } rows_expected=8 carrier=quic-datagrams tcp_carrier=same-tunnel default_config=no-datagram-plane"
+  echo "UDP_LAB_RESULT result=pass rows=${ROWS% } rows_expected=9 carrier=quic-datagrams tcp_carrier=same-tunnel default_config=no-datagram-plane status_file=udp.json"
   exit 0
 fi
-echo "UDP_LAB_RESULT result=fail rows=${ROWS% } rows_expected=8" >&2
+echo "UDP_LAB_RESULT result=fail rows=${ROWS% } rows_expected=9" >&2
 exit 1
