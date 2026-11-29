@@ -185,7 +185,15 @@ export function Overview() {
         </div>
 
         <div className="dash-panel dash-span-6 dash-stack">
-          <Card title={t('dash.udp.title')} action={<Pill kind={udp.k}>{udp.l}</Pill>}>
+          <Card
+            title={t('dash.udp.title')}
+            action={
+              <span className="card-pills">
+                <Pill kind="warn">{t('dash.udp.preview')}</Pill>
+                <Pill kind={udp.k}>{udp.l}</Pill>
+              </span>
+            }
+          >
             {s.udp?.available ? (
               <>
                 <div className="dash-session-metrics">

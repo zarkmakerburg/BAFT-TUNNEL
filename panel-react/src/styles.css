@@ -152,6 +152,7 @@ kbd{border:1px solid var(--line-strong);border-radius:var(--r-sm);padding:0 var(
 .pill.bad{color:var(--bad);background:var(--bad-bg);border-color:color-mix(in srgb,var(--bad) 40%,transparent)}
 .pill.unknown{color:var(--unknown);background:var(--unknown-bg)}
 .pill.info{color:var(--info);background:var(--info-bg)}
+.card-pills{display:inline-flex;align-items:center;gap:var(--s2)}
 .kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--s3) var(--s4);display:grid;gap:var(--s1);align-content:start;justify-items:start;min-inline-size:0}
 .kpi-label{font-size:var(--fs-0);color:var(--muted)}
 .kpi-value{font-size:var(--fs-5);font-weight:700;line-height:1.25;overflow-wrap:anywhere}
