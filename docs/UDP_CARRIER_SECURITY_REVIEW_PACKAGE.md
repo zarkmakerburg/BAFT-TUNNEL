@@ -1,6 +1,9 @@
 # TP-U: gate (b) package — independent security review of the UDP/datagram carrier
 
-**Status:** Prepared 2026-11-29. This is the input to **gate (b)** of
+**Status:** Prepared 2026-11-29; **resolved by owner delegation the same day** — the open items are
+now explicit decisions in [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) decision 12, the
+implementation is `src/udp_relay.rs`, and the acceptance harness is
+`lab/real-hosts/udp-lab-stage.sh` with `.github/workflows/udp-lab.yml`. This is the input to **gate (b)** of
 [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) — "an independent security review of this design
 and its threat model before anything beyond a prototype merges". **The review itself has not
 happened.** This document is written by the implementer, so it is a *self*-review and explicitly does

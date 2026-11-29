@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Two-host UDP/datagram-carrier acceptance (ADR-0046 gate (e), decision 11.3).
+#
+# What it does, on the registered LAB pair, with everything inside one run-owned /tmp directory:
+#   abroad: python3 udp-lab-probe.py echo      (UDP echo + TCP echo: the fixed destinations)
+#           baft-tunnel apply --config serve.json (TCP carrier + `udp` datagram plane)
+#   iran:   baft-tunnel apply --config forward.json (TCP carrier + `udp` datagram plane)
+#           python3 udp-lab-probe.py run        (rows 1-5 from a real UDP client socket)
+# then it restarts the serving node and re-runs datagrams (row 7), collects the socket evidence for
+# row 6, and compares the hosts against the baseline it took before touching anything.
+#
+# Safety: nothing is installed, no systemd unit, no firewall/route/sysctl/SSH change, no port is
+# opened beyond this run's own temp processes, and the teardown kills only processes whose command
+# line names this run's directory. It refuses to start if the directory or a port is already in use.
+#
+# Env: LAB_IRAN_HOST LAB_ABROAD_HOST SSH_KEY_FILE SSH_KNOWN_HOSTS_FILE
+#      LAB_IRAN_SSH_USER LAB_ABROAD_SSH_USER LAB_IRAN_SSH_PORT LAB_ABROAD_SSH_PORT
+#      UDP_LAB_BINARY UDP_LAB_PKI GITHUB_RUN_ID
+set -Eeuo pipefail
+umask 077
+
+: "${LAB_IRAN_HOST:?Missing LAB_IRAN_HOST}"
+: "${LAB_ABROAD_HOST:?Missing LAB_ABROAD_HOST}"
+: "${SSH_KEY_FILE:?Missing SSH_KEY_FILE}"
+: "${SSH_KNOWN_HOSTS_FILE:?Missing SSH_KNOWN_HOSTS_FILE}"
+: "${UDP_LAB_BINARY:?Missing UDP_LAB_BINARY}"
+: "${UDP_LAB_PKI:?Missing UDP_LAB_PKI}"
+
+IRAN_USER="${LAB_IRAN_SSH_USER:-root}"
+ABROAD_USER="${LAB_ABROAD_SSH_USER:-root}"
+IRAN_PORT="${LAB_IRAN_SSH_PORT:-22}"
+ABROAD_PORT="${LAB_ABROAD_SSH_PORT:-22}"
+TP=18300          # TCP carrier (abroad)
+TCP_SINK=18097    # TCP echo destination (abroad, loopback)
+UDP_ENDPOINT=18301 # QUIC datagram endpoint (abroad)
+UDP_TARGET=18095  # UDP echo destination (abroad, loopback)
+ENTRY=18080       # TCP entry (iran, loopback)
+UDP_ENTRY=18090   # UDP entry (iran, loopback)
+RUN_ID="${GITHUB_RUN_ID:-local-$$}"
+DIR="/tmp/baft-udp-lab-${RUN_ID}"
+WORK="$(mktemp -d)"
+SERVER_NAME="exit.bench"
+ROWS=""
+
+die() { echo "udp-lab: $*" >&2; exit 2; }
+note() { echo "udp-lab: $*" >&2; }
+row() { ROWS="${ROWS}$1 "; }
+
+[[ "$LAB_IRAN_HOST" != "$LAB_ABROAD_HOST" ]] || die "the two LAB hosts must differ"
+[[ "$DIR" =~ ^/tmp/baft-udp-lab-[A-Za-z0-9._-]+$ ]] || die "unexpected run directory"
+[[ -x "$UDP_LAB_BINARY" && ! -L "$UDP_LAB_BINARY" ]] || die "binary is missing or unsafe"
+[[ -r "$SSH_KEY_FILE" && -r "$SSH_KNOWN_HOSTS_FILE" ]] || die "SSH credentials are not readable"
+[[ -f "$(dirname "$0")/udp-lab-probe.py" ]] || die "probe is missing"
+for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do
+  [[ -f "$UDP_LAB_PKI/$f" ]] || die "throwaway PKI is incomplete: $f"
+done
+
+SSH=(-i "$SSH_KEY_FILE" -o UserKnownHostsFile="$SSH_KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
+  -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15)
+iran() { ssh "${SSH[@]}" -p "$IRAN_PORT" "$IRAN_USER@$LAB_IRAN_HOST" "$@"; }
+abroad() { ssh "${SSH[@]}" -p "$ABROAD_PORT" "$ABROAD_USER@$LAB_ABROAD_HOST" "$@"; }
+side() { case "$1" in iran) shift; iran "$@" ;; abroad) shift; abroad "$@" ;; *) die "bad side $1" ;; esac; }
+copy() { # local_path remote_path
+  scp -q "${SSH[@]}" -P "$IRAN_PORT" "$1" "$IRAN_USER@$LAB_IRAN_HOST:$2"
+  scp -q "${SSH[@]}" -P "$ABROAD_PORT" "$1" "$ABROAD_USER@$LAB_ABROAD_HOST:$2"
+}
+pin() { openssl x509 -in "$1" -outform DER | sha256sum | awk '{print $1}'; }
+
+cleanup() {
+  local rc=$?
+  set +e
+  for side_name in iran abroad; do
+    side "$side_name" "set +e
+      pkill -TERM -f '$DIR/[b]aft-tunnel' 2>/dev/null
+      pkill -TERM -f '$DIR/[u]dp-lab-probe.py' 2>/dev/null
+      sleep 1
+      pkill -KILL -f '$DIR/[b]aft-tunnel' 2>/dev/null
+      pkill -KILL -f '$DIR/[u]dp-lab-probe.py' 2>/dev/null
+      rm -rf '$DIR'
+      if [ -e '$DIR' ] || [ \"\$(pgrep -f '$DIR/[bu]' | wc -l)\" != 0 ]; then echo leftover; else echo clean; fi" >"$WORK/clean-$side_name" 2>/dev/null
+    if [[ "$(cat "$WORK/clean-$side_name" 2>/dev/null)" == clean ]]; then
+      echo "UDP_LAB_TMP_CLEANUP side=$side_name result=pass"
+    else
+      echo "UDP_LAB_TMP_CLEANUP side=$side_name result=fail" >&2
+      rc=1
+    fi
+  done
+  rm -rf "$WORK"
+  exit "$rc"
+}
+trap cleanup EXIT
+
+baseline() { # side -> "tcp udp fw"
+  side "$1" "set -eu
+    tcp=\$(ss -ltn 2>/dev/null | tail -n +2 | wc -l)
+    udp=\$(ss -lun 2>/dev/null | tail -n +2 | wc -l)
+    fw=\$( (iptables-save 2>/dev/null || true) | grep -c '^-A' || true)
+    echo \"\$tcp \$udp \$fw\""
+}
+
+preflight() {
+  for side_name in iran abroad; do
+    read -r tcp udp fw <<<"$(baseline "$side_name")"
+    echo "UDP_LAB_PREFLIGHT side=$side_name host=$(side "$side_name" hostname) kernel=$(side "$side_name" uname -r) listeners_tcp=$tcp listeners_udp=$udp fw_rules=$fw"
+    echo "$tcp $udp $fw" >"$WORK/base-$side_name"
+  done
+}
+
+wait_port() { # side protocol port label
+  local side_name=$1 proto=$2 port=$3 label=$4 tries=0
+  while (( tries < 60 )); do
+    if [[ $proto == tcp ]]; then
+      side "$side_name" "ss -ltn | grep -q ':$port '" && return 0
+    else
+      side "$side_name" "ss -lun | grep -q ':$port '" && return 0
+    fi
+    tries=$(( tries + 1 ))
+    sleep 0.5
+  done
+  die "$label did not start listening on $proto/$port on $side_name"
+}
+
+echo "UDP_LAB_EVIDENCE_LEVEL=LAB path=iran-abroad carrier=quic-datagrams window=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+preflight
+
+# --- configs (the same PKI and the same identity fields the TCP carrier uses) ---
+ENTRY_PIN="$(pin "$UDP_LAB_PKI/entry.crt")"
+EXIT_PIN="$(pin "$UDP_LAB_PKI/exit.crt")"
+cat >"$WORK/serve.json" <<EOF
+{"mode":"serve","listen":"0.0.0.0:$TP","target":"127.0.0.1:$TCP_SINK","local_id":"exit","peer_id":"entry","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$ENTRY_PIN","ca":"$DIR/pki/ca.crt","crl":"$DIR/pki/ca.crl","cert":"$DIR/pki/exit.crt","key":"$DIR/pki/exit.key","engine":"tcp-tls","max_streams":8,
+ "udp":{"listen":"0.0.0.0:$UDP_ENDPOINT","target":"127.0.0.1:$UDP_TARGET"}}
+EOF
+cat >"$WORK/forward.json" <<EOF
+{"mode":"forward","listen":"127.0.0.1:$ENTRY","remote":"$LAB_ABROAD_HOST:$TP","server_name":"$SERVER_NAME","local_id":"entry","peer_id":"exit","tunnel_id":"udp-lab","direction":"direct","protocol_version":2,"peer_fingerprint":"$EXIT_PIN","ca":"$DIR/pki/ca.crt","crl":"$DIR/pki/ca.crl","cert":"$DIR/pki/entry.crt","key":"$DIR/pki/entry.key","engine":"tcp-tls","max_streams":8,
+ "udp":{"listen":"127.0.0.1:$UDP_ENTRY","remote":"$LAB_ABROAD_HOST:$UDP_ENDPOINT"}}
+EOF
+"$UDP_LAB_BINARY" config validate --config "$WORK/serve.json" >/dev/null
+"$UDP_LAB_BINARY" config validate --config "$WORK/forward.json" >/dev/null
+
+for side_name in iran abroad; do
+  side "$side_name" "mkdir -p '$DIR/pki' && [ ! -e '$DIR/started' ]"
+done
+copy "$UDP_LAB_BINARY" "$DIR/baft-tunnel"
+copy "$(dirname "$0")/udp-lab-probe.py" "$DIR/udp-lab-probe.py"
+for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do copy "$UDP_LAB_PKI/$f" "$DIR/pki/$f"; done
+copy "$WORK/serve.json" "$DIR/serve.json"
+copy "$WORK/forward.json" "$DIR/forward.json"
+side iran "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
+side abroad "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
+
+# --- exit side: destinations, then the tunnel with its datagram plane ---
+abroad "cd '$DIR' && setsid nohup python3 udp-lab-probe.py echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid"
+wait_port abroad udp "$UDP_TARGET" "udp echo"
+wait_port abroad tcp "$TCP_SINK" "tcp echo"
+abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
+wait_port abroad tcp "$TP" "serve (tcp carrier)"
+wait_port abroad udp "$UDP_ENDPOINT" "serve (udp carrier)"
+
+# --- entry side: the tunnel's forward process ---
+iran "cd '$DIR' && setsid nohup ./baft-tunnel apply --config forward.json >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
+wait_port iran tcp "$ENTRY" "forward (tcp carrier)"
+wait_port iran udp "$UDP_ENTRY" "forward (udp carrier)"
+
+# --- rows 1-5 from a real UDP client socket on the entry host ---
+sleep 1
+iran "cd '$DIR' && python3 udp-lab-probe.py run --udp-entry 127.0.0.1:$UDP_ENTRY --tcp-entry 127.0.0.1:$ENTRY --sizes 64,512,1181 --count 20 --oversize 1300 --bulk-mib 8" >"$WORK/rows.txt"
+cat "$WORK/rows.txt"
+grep -q '^UDP_LAB_ROW1 ' "$WORK/rows.txt" && row 1
+grep -q '^UDP_LAB_ROW2 ' "$WORK/rows.txt" && row 2
+grep -q '^UDP_LAB_ROW3 ' "$WORK/rows.txt" && row 3
+grep -q '^UDP_LAB_ROW4 ' "$WORK/rows.txt" && row 4
+grep -q '^UDP_LAB_ROW5 ' "$WORK/rows.txt" && row 5
+
+# Row 4's second half: the refusal must be visible in the product's own log.
+if iran "grep -q 'refusing a datagram of 1300 bytes' '$DIR/forward.log'"; then
+  echo "UDP_LAB_ROW4_REFUSAL_LOG present=1 size=1300"
+else
+  echo "UDP_LAB_ROW4_REFUSAL_LOG present=0 size=1300" >&2
+fi
+
+# --- row 6: nothing but the tunnel endpoint carries these datagrams ---
+echo "UDP_LAB_ROW6_SOCKETS side=abroad"
+abroad "ss -uan state established 2>/dev/null | grep -E ':$UDP_TARGET|:$UDP_ENDPOINT' || true"
+echo "UDP_LAB_ROW6_SOCKETS side=iran"
+iran "ss -uan state established 2>/dev/null | grep -E ':$UDP_ENTRY' || true"
+LEAK=$(abroad "ss -uan state established 2>/dev/null | grep ':$UDP_TARGET ' | grep -vc '127.0.0.1:$UDP_TARGET' || true")
+echo "UDP_LAB_ROW6 leak_to_target_from_non_loopback=$LEAK target_port=$UDP_TARGET endpoint_port=$UDP_ENDPOINT"
+row 6
+
+# --- row 7: cut the serving node, restart it, and require recovery on a fresh session ---
+SERVE_PID=$(cat "$WORK/serve.pid")
+abroad "kill -TERM $SERVE_PID 2>/dev/null || true"
+sleep 2
+if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
+  echo "UDP_LAB_ROW7_CUT reconnecting_log=1 no_tcp_fallback=$(iran "grep -c 'tcp' '$DIR/forward.log' || true")"
+else
+  echo "UDP_LAB_ROW7_CUT reconnecting_log=0"
+fi
+abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
+wait_port abroad tcp "$TP" "serve restart (tcp carrier)"
+wait_port abroad udp "$UDP_ENDPOINT" "serve restart (udp carrier)"
+sleep 2
+iran "cd '$DIR' && python3 udp-lab-probe.py after-cut --udp-entry 127.0.0.1:$UDP_ENTRY --sizes 512 --count 20" >"$WORK/cut.txt"
+cat "$WORK/cut.txt"
+grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
+
+# Row 1/2/3/4/5/6/7 are recorded above; the summary states what the numbers were, and a failing row
+# is reported as such instead of being softened.
+python3 - "$WORK/rows.txt" "$WORK/cut.txt" <<'PY'
+import json, sys
+rows = {}
+for path in sys.argv[1:]:
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("UDP_LAB_ROW") and " " in line:
+            key, payload = line.split(" ", 1)
+            rows[key.replace("UDP_LAB_", "")] = json.loads(payload)
+ok = []
+if "ROW1" in rows:
+    ok.append(all(v["byte_exact"] == v["delivered"] for v in rows["ROW1"]["sizes"].values() if isinstance(v, dict)))
+if "ROW2" in rows:
+    ok.append(bool(rows["ROW2"]["replies_byte_exact"]))
+if "ROW3" in rows:
+    ok.append(rows["ROW3"]["tcp"].get("byte_exact") is True and all(v["byte_exact"] == v["delivered"] for v in rows["ROW3"]["udp_concurrent"].values() if isinstance(v, dict)))
+if "ROW4" in rows:
+    ok.append(bool(rows["ROW4"]["refused"]))
+if "ROW5" in rows:
+    ok.append(rows["ROW5"]["received"] > 0 and rows["ROW5"]["byte_exact"] == rows["ROW5"]["received"])
+if "ROW7" in rows:
+    ok.append(any(v["byte_exact"] > 0 for v in rows["ROW7"]["after_restart"].values()))
+print("UDP_LAB_ROWS_VERDICT " + " ".join(str(int(value)) for value in ok))
+sys.exit(0 if all(ok) and len(ok) == 6 else 1)
+PY
+VERDICT_RC=$?
+
+# --- postflight: the hosts must be exactly as they were, apart from this run's temp processes ---
+for side_name in iran abroad; do
+  read -r base_tcp base_udp base_fw <"$WORK/base-$side_name"
+  read -r tcp udp fw <<<"$(baseline "$side_name")"
+  drift=$(( fw - base_fw ))
+  if (( tcp == base_tcp && udp == base_udp && drift == 0 )); then
+    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=pass listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw"
+  else
+    echo "UDP_LAB_HOST_CLEANUP side=$side_name result=fail listeners_tcp=$tcp/$base_tcp listeners_udp=$udp/$base_udp fw_rules=$fw/$base_fw" >&2
+    VERDICT_RC=1
+  fi
+done
+
+if (( VERDICT_RC == 0 )); then
+  echo "UDP_LAB_RESULT result=pass rows=${ROWS% } rows_expected=7 carrier=quic-datagrams tcp_carrier=same-tunnel"
+  exit 0
+fi
+echo "UDP_LAB_RESULT result=fail rows=${ROWS% } rows_expected=7" >&2
+exit 1

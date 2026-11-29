@@ -130,6 +130,9 @@ mod tunnel;
 #[path = "../src/tunnel_helper.rs"]
 #[allow(dead_code)]
 mod tunnel_helper;
+#[cfg(feature = "udp-carrier")]
+#[path = "../src/udp_relay.rs"]
+mod udp_relay;
 
 use std::{path::PathBuf, sync::LazyLock};
 

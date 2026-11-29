@@ -68,6 +68,8 @@ mod udp_carrier;
 #[cfg(all(test, feature = "udp-carrier"))]
 #[allow(dead_code)] // Gate-(d) harness: test-only, so no default build or test list changes.
 mod udp_carrier_bench;
+#[cfg(feature = "udp-carrier")]
+mod udp_relay;
 
 use anyhow::{Result, bail};
 use authorization::ConnectionDirection;
@@ -564,6 +566,7 @@ async fn run() -> Result<()> {
             max_streams,
         } => {
             let config = config::RuntimeConfig::Serve {
+                udp: None,
                 listen,
                 target,
                 ingress: String::new(),
@@ -605,6 +608,7 @@ async fn run() -> Result<()> {
             allow_non_loopback_listen,
         } => {
             let config = config::RuntimeConfig::Forward {
+                udp: None,
                 listen,
                 target: String::new(),
                 remote,
