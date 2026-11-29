@@ -160,18 +160,31 @@ jobs:
           # Release mode only: the stage installs this package on both hosts with its own installer and
           # refuses to continue unless the installed binary reports this version and matches the bytes
           # under test. Commit mode leaves both unset and skips the phase.
+          # Release mode checks out the tag, whose tree predates later harness work, so the stage that
+          # runs is taken from the dispatched commit and named in the evidence. The product under test
+          # is still the tag's released binary: it is downloaded from the release, checked against
+          # SHA256SUMS and shipped as bytes, so a newer harness cannot change what is being measured.
+          harness="$GITHUB_WORKSPACE/lab/real-hosts"
           if [[ -n "${{ inputs.release_tag }}" ]]; then
             export UDP_LAB_RELEASE_PKG="$RUNNER_TEMP/release/baft-tunnel-${{ inputs.release_tag }}-linux-x86_64.tar.gz"
             export UDP_LAB_EXPECT_VERSION="${{ inputs.release_tag }}"
             export UDP_LAB_EXPECT_VERSION="${UDP_LAB_EXPECT_VERSION#v}"
+            harness="$RUNNER_TEMP/harness"; mkdir -p "$harness"
+            git -C "$GITHUB_WORKSPACE" fetch -q --depth=1 origin "${{ github.sha }}"
+            for f in udp-lab-stage.sh udp-lab-probe.py; do
+              git -C "$GITHUB_WORKSPACE" show "FETCH_HEAD:lab/real-hosts/$f" > "$harness/$f"
+            done
+            chmod +x "$harness/udp-lab-stage.sh"
+            echo "UDP_LAB_HARNESS_SOURCE ref=${{ github.sha }} sha=$(git -C "$GITHUB_WORKSPACE" rev-parse FETCH_HEAD) product_tree=tag:${{ inputs.release_tag }}"
           fi
           # Stream straight into the artifact's file: if the job is cancelled or times out, the
           # evidence collected up to that point still exists and still gets published.
           set +e
-          bash "$GITHUB_WORKSPACE/lab/real-hosts/udp-lab-stage.sh" 2>&1 | tee "$RUNNER_TEMP/evidence.txt"
+          bash "$harness/udp-lab-stage.sh" 2>&1 | tee "$RUNNER_TEMP/evidence.txt"
           status=${PIPESTATUS[0]}
           set -e
           exit "$status"
+
 
       - name: Publish the acceptance
         if: always()
