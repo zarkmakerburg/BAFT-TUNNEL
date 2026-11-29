@@ -396,28 +396,216 @@ impl TokenBucket {
     }
 }
 
-/// Per-session counters, printed when the session ends so the LAB can cite them.
+/// One process's datagram counters. One instance is shared by every session the plane carries,
+/// so `udp.json` reports the plane, not the last session; each session still logs its own delta.
 #[derive(Default)]
 struct SessionStats {
     received: AtomicU64,
     dropped_rate: AtomicU64,
     dropped_malformed: AtomicU64,
+    dropped_oversize: AtomicU64,
+    dropped_no_session: AtomicU64,
     forwarded: AtomicU64,
     replied: AtomicU64,
     refused_flows: AtomicU64,
+    last_activity: AtomicU64,
 }
 
 impl SessionStats {
-    fn summary(&self, session: usize) -> String {
+    fn snapshot(&self) -> Counters {
+        Counters {
+            received: self.received.load(Ordering::Relaxed),
+            dropped_rate: self.dropped_rate.load(Ordering::Relaxed),
+            dropped_malformed: self.dropped_malformed.load(Ordering::Relaxed),
+            dropped_oversize: self.dropped_oversize.load(Ordering::Relaxed),
+            dropped_no_session: self.dropped_no_session.load(Ordering::Relaxed),
+            forwarded: self.forwarded.load(Ordering::Relaxed),
+            replied: self.replied.load(Ordering::Relaxed),
+            refused_flows: self.refused_flows.load(Ordering::Relaxed),
+            last_activity: self.last_activity.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Mark that a datagram was handled; `udp.json` reports it as an age, never as an address.
+    fn touch(&self) {
+        self.last_activity.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// For the per-session log line: this session's own counts, never the plane's totals.
+    fn summary(&self, session: usize, since: &Counters) -> String {
         format!(
             "UDP_CARRIER_SESSION session={session} received={} forwarded={} replied={} dropped_rate={} dropped_malformed={} refused_flows={}",
-            self.received.load(Ordering::Relaxed),
-            self.forwarded.load(Ordering::Relaxed),
-            self.replied.load(Ordering::Relaxed),
-            self.dropped_rate.load(Ordering::Relaxed),
-            self.dropped_malformed.load(Ordering::Relaxed),
-            self.refused_flows.load(Ordering::Relaxed),
+            self.received
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.received),
+            self.forwarded
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.forwarded),
+            self.replied
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.replied),
+            self.dropped_rate
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_rate),
+            self.dropped_malformed
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_malformed),
+            self.refused_flows
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.refused_flows),
         )
+    }
+}
+
+/// Counters read at one moment; subtracting two of these gives one session's counts.
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    received: u64,
+    dropped_rate: u64,
+    dropped_malformed: u64,
+    dropped_oversize: u64,
+    dropped_no_session: u64,
+    forwarded: u64,
+    replied: u64,
+    refused_flows: u64,
+    last_activity: u64,
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Operator-visible plane status (ADR-0046 amendment 2)
+// ---------------------------------------------------------------------------
+
+const STATE_STARTING: u64 = 0;
+const STATE_LISTENING: u64 = 1;
+const STATE_SERVING: u64 = 2;
+const STATE_STOPPED: u64 = 3;
+
+/// What this process's datagram plane is doing, published as `udp.json` in the unit's runtime
+/// directory. Counters and state names only: no addresses, payload, identities or error text, by
+/// the same rule as `session.json`/`counters.json`. `pid` lets the agent drop a file left behind
+/// by a dead process, so a stopped plane is reported as unknown rather than as running.
+pub struct PlaneStatus {
+    mode: &'static str,
+    state: AtomicU64,
+    sessions_active: AtomicU64,
+    sessions_total: AtomicU64,
+}
+
+impl PlaneStatus {
+    fn new(mode: &'static str) -> Self {
+        Self {
+            mode,
+            state: AtomicU64::new(STATE_STARTING),
+            sessions_active: AtomicU64::new(0),
+            sessions_total: AtomicU64::new(0),
+        }
+    }
+
+    fn set_state(&self, state: u64) {
+        self.state.store(state, Ordering::Relaxed);
+    }
+
+    fn session_started(&self) {
+        self.sessions_active.fetch_add(1, Ordering::Relaxed);
+        self.sessions_total.fetch_add(1, Ordering::Relaxed);
+        self.set_state(STATE_SERVING);
+    }
+
+    fn session_finished(&self) {
+        let active = self.sessions_active.load(Ordering::Relaxed);
+        if active > 0 {
+            self.sessions_active.fetch_sub(1, Ordering::Relaxed);
+        }
+        if self.sessions_active.load(Ordering::Relaxed) == 0 {
+            self.set_state(STATE_LISTENING);
+        }
+    }
+
+    /// The published document. Pure, so a test can assert every field without sockets.
+    fn body(&self, counters: &Counters, sampled: u64) -> serde_json::Value {
+        serde_json::json!({
+            "udp_version": 1,
+            "pid": process_id(),
+            "mode": self.mode,
+            "state": match self.state.load(Ordering::Relaxed) {
+                STATE_LISTENING => "listening",
+                STATE_SERVING => "serving",
+                STATE_STOPPED => "stopped",
+                _ => "starting",
+            },
+            "sessions_active": self.sessions_active.load(Ordering::Relaxed),
+            "sessions_total": self.sessions_total.load(Ordering::Relaxed),
+            "received": counters.received,
+            "forwarded": counters.forwarded,
+            "replied": counters.replied,
+            "dropped_rate": counters.dropped_rate,
+            "dropped_malformed": counters.dropped_malformed,
+            "dropped_oversize": counters.dropped_oversize,
+            "dropped_no_session": counters.dropped_no_session,
+            "refused_flows": counters.refused_flows,
+            "last_activity_unix": (counters.last_activity > 0).then_some(counters.last_activity),
+            "max_datagram_bytes": MAX_DATAGRAM,
+            "max_payload_bytes": MAX_PAYLOAD,
+            "sampled_unix": sampled,
+        })
+    }
+}
+
+/// Rewrite `udp.json` every [`crate::session_status::COUNTER_SECONDS`] and once more on
+/// shutdown, so an operator sees the plane's state within one sample interval of a change.
+/// Outside systemd (`RUNTIME_DIRECTORY` unset) nothing is published and status stays unknown.
+async fn publish_loop(
+    plane: Arc<PlaneStatus>,
+    counters: Arc<SessionStats>,
+    dir: PathBuf,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut interval =
+        tokio::time::interval(Duration::from_secs(crate::session_status::COUNTER_SECONDS));
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                crate::session_status::publish_json(
+                    &dir,
+                    crate::session_status::UDP_FILE,
+                    &plane.body(&counters.snapshot(), now_unix()),
+                );
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    plane.set_state(STATE_STOPPED);
+                    crate::session_status::publish_json(
+                        &dir,
+                        crate::session_status::UDP_FILE,
+                        &plane.body(&counters.snapshot(), now_unix()),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Start publishing this plane's status when the unit gave us a runtime directory.
+fn spawn_publisher(
+    plane: &Arc<PlaneStatus>,
+    counters: &Arc<SessionStats>,
+    shutdown: &watch::Receiver<bool>,
+) {
+    if let Some(dir) = crate::session_status::runtime_dir() {
+        tokio::spawn(publish_loop(
+            plane.clone(),
+            counters.clone(),
+            dir,
+            shutdown.clone(),
+        ));
     }
 }
 
@@ -473,6 +661,12 @@ pub async fn serve(params: ServeParams) -> Result<()> {
     let sessions = Arc::new(Semaphore::new(MAX_SESSIONS));
     let pending = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
     let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    // One counter set and one status document for the whole plane: `udp.json` describes the
+    // process, and each session logs the delta it added (see `SessionStats::summary`).
+    let counters = Arc::new(SessionStats::default());
+    let plane = Arc::new(PlaneStatus::new("serve"));
+    plane.set_state(STATE_LISTENING);
+    spawn_publisher(&plane, &counters, &params.shutdown);
     let mut shutdown = params.shutdown.clone();
     let mut session_index = 0_usize;
     eprintln!(
@@ -519,6 +713,8 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                 let sessions_slot = sessions.clone();
                 let params = params.clone();
                 let per_ip = per_ip.clone();
+                let counters = counters.clone();
+                let plane = plane.clone();
                 session_index += 1;
                 let index = session_index;
                 tokio::spawn(async move {
@@ -526,16 +722,18 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                         Ok(permit) => permit,
                         Err(_) => return,
                     };
-                    let stats = Arc::new(SessionStats::default());
+                    let since = counters.snapshot();
+                    plane.session_started();
                     let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
                         Ok(Ok(connection)) => {
-                            serve_session(connection, &params, stats.clone()).await
+                            serve_session(connection, &params, counters.clone()).await
                         }
                         Ok(Err(error)) => Err(anyhow::anyhow!("handshake failed: {error}")),
                         Err(_) => Err(anyhow::anyhow!(
                             "handshake did not complete within {HANDSHAKE_TIMEOUT:?}"
                         )),
                     };
+                    plane.session_finished();
                     drop(pending_permit);
                     {
                         let mut counts = per_ip.lock().expect("per-ip map");
@@ -546,7 +744,7 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                             }
                         }
                     }
-                    eprintln!("{}", stats.summary(index));
+                    eprintln!("{}", counters.summary(index, &since));
                     if let Err(error) = result {
                         eprintln!("udp carrier session {index} ended: {error:#}");
                     }
@@ -606,6 +804,7 @@ async fn serve_session(
             }
         };
         stats.received.fetch_add(1, Ordering::Relaxed);
+        stats.touch();
         if !bucket.allow() {
             let dropped = stats.dropped_rate.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped == 1 || dropped % 1024 == 0 {
@@ -734,6 +933,7 @@ async fn reply_loop(
             return;
         }
         stats.replied.fetch_add(1, Ordering::Relaxed);
+        stats.touch();
     }
 }
 
@@ -789,6 +989,10 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
     let endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?)
         .context("bind the udp carrier client endpoint")?;
     let remote_routes: Arc<Mutex<HashMap<u32, SocketAddr>>> = Arc::new(Mutex::new(HashMap::new()));
+    let counters = Arc::new(SessionStats::default());
+    let plane = Arc::new(PlaneStatus::new("forward"));
+    plane.set_state(STATE_LISTENING);
+    spawn_publisher(&plane, &counters, &params.shutdown);
     let mut shutdown = params.shutdown.clone();
     let mut flows: HashMap<SocketAddr, (u32, Instant)> = HashMap::new();
     let mut next_flow: u32 = 1;
@@ -805,6 +1009,7 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
         if session.as_ref().is_some_and(SessionHandle::finished) {
             if let Some(handle) = session.take() {
                 handle.stop().await;
+                plane.session_finished();
             }
             eprintln!(
                 "udp carrier: session to {} lost; reconnecting in {backoff_ms} ms (no TCP fallback)",
@@ -827,13 +1032,19 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                         continue;
                     }
                 };
+                counters.received.fetch_add(1, Ordering::Relaxed);
+                counters.touch();
                 if read > MAX_PAYLOAD {
+                    counters
+                        .dropped_oversize
+                        .fetch_add(1, Ordering::Relaxed);
                     eprintln!(
                         "udp carrier: refusing a datagram of {read} bytes from {from}: above the {MAX_PAYLOAD}-byte payload ceiling of a {MAX_DATAGRAM}-byte MTU"
                     );
                     continue;
                 }
                 if flows.len() >= MAX_FLOWS_PER_SESSION && !flows.contains_key(&from) {
+                    counters.refused_flows.fetch_add(1, Ordering::Relaxed);
                     eprintln!("udp carrier: refusing client {from}: {MAX_FLOWS_PER_SESSION} flows already mapped");
                     continue;
                 }
@@ -853,22 +1064,29 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                 match session.as_mut() {
                     Some(handle) => {
                         if let Err(error) = handle.offer(flow, 0, buffer[..read].to_vec()) {
+                            counters
+                                .dropped_no_session
+                                .fetch_add(1, Ordering::Relaxed);
                             eprintln!("udp carrier: dropping a datagram for flow {flow}: {error}");
                         }
                     }
                     None => {
                         // Connect on demand; the datagram that triggered it is dropped, which is
                         // the honest behaviour of an unreliable plane (no queue, no retry).
-                        match connect_session(&endpoint, &params, config.clone()).await {
+                        match connect_session(&endpoint, &params, config.clone(), &counters).await {
                             Ok(handle) => {
                                 backoff_ms = RECONNECT_MIN_MS;
                                 session = Some(handle);
+                                plane.session_started();
                                 eprintln!("udp carrier: session to {} established", params.remote);
                                 if let Some(handle) = session.as_mut() {
                                     let _ = handle.offer(flow, 0, buffer[..read].to_vec());
                                 }
                             }
                             Err(error) => {
+                                counters
+                                    .dropped_no_session
+                                    .fetch_add(1, Ordering::Relaxed);
                                 eprintln!(
                                     "udp carrier: session to {} failed: {error:#}; retrying in {backoff_ms} ms",
                                     params.remote
@@ -889,12 +1107,19 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                 let Some((flow, payload)) = reply else { continue };
                 let target = remote_routes.lock().expect("routes").get(&flow).copied();
                 match target {
-                    Some(address) => {
-                        if let Err(error) = socket.send_to(&payload, address).await {
-                            eprintln!("udp carrier: reply to {address} failed: {error}");
+                    Some(address) => match socket.send_to(&payload, address).await {
+                        Ok(_) => {
+                            counters.replied.fetch_add(1, Ordering::Relaxed);
+                            counters.touch();
                         }
+                        Err(error) => eprintln!("udp carrier: reply to {address} failed: {error}"),
+                    },
+                    None => {
+                        counters
+                            .dropped_no_session
+                            .fetch_add(1, Ordering::Relaxed);
+                        eprintln!("udp carrier: reply for unknown flow {flow} dropped");
                     }
-                    None => eprintln!("udp carrier: reply for unknown flow {flow} dropped"),
                 }
             }
         }
@@ -916,6 +1141,7 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
     }
     if let Some(handle) = session.take() {
         handle.stop().await;
+        plane.session_finished();
     }
     endpoint.close(0_u32.into(), b"shutdown");
     endpoint.wait_idle().await;
@@ -954,6 +1180,7 @@ async fn connect_session(
     endpoint: &quinn::Endpoint,
     params: &ForwardParams,
     config: quinn::ClientConfig,
+    counters: &Arc<SessionStats>,
 ) -> Result<SessionHandle> {
     let connecting = endpoint
         .connect_with(config, params.remote, &params.server_name)
@@ -1028,6 +1255,8 @@ async fn connect_session(
     let (outbound, mut outbound_rx) = mpsc::channel::<(u32, u64, Vec<u8>)>(SESSION_QUEUE);
     let (reply_tx, reply_rx) = mpsc::channel::<(u32, Vec<u8>)>(SESSION_QUEUE);
     let sequence = Arc::new(AtomicU64::new(0));
+    let counters = counters.clone();
+
     let task = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1040,8 +1269,13 @@ async fn connect_session(
                                 eprintln!("udp carrier: datagram send failed: {error}");
                                 break;
                             }
+                            counters.forwarded.fetch_add(1, Ordering::Relaxed);
+                            counters.touch();
                         }
                         Err(error) => {
+                            counters
+                                .dropped_oversize
+                                .fetch_add(1, Ordering::Relaxed);
                             eprintln!("udp carrier: refusing to encode a datagram: {error:#}");
                         }
                     }
@@ -1060,7 +1294,12 @@ async fn connect_session(
                                 break;
                             }
                         }
-                        Err(error) => eprintln!("udp carrier: refusing an inbound datagram: {error:#}"),
+                        Err(error) => {
+                            counters
+                                .dropped_malformed
+                                .fetch_add(1, Ordering::Relaxed);
+                            eprintln!("udp carrier: refusing an inbound datagram: {error:#}");
+                        }
                     }
                 }
             }
@@ -1131,6 +1370,92 @@ mod tests {
         assert!(bucket.allow_at(start));
         assert!(!bucket.allow_at(start));
         assert!(bucket.allow_at(start + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn plane_status_reports_counters_and_never_addresses_or_identities() {
+        let plane = PlaneStatus::new("serve");
+        let counters = SessionStats::default();
+        let idle = plane.body(&counters.snapshot(), 1_000);
+        assert_eq!(idle["udp_version"], 1);
+        assert_eq!(idle["mode"], "serve");
+        assert_eq!(idle["state"], "starting");
+        assert_eq!(idle["sessions_active"], 0);
+        assert_eq!(idle["last_activity_unix"], serde_json::Value::Null);
+        assert_eq!(idle["max_payload_bytes"], MAX_PAYLOAD);
+
+        plane.set_state(STATE_LISTENING);
+        plane.session_started();
+        counters.received.fetch_add(4, Ordering::Relaxed);
+        counters.forwarded.fetch_add(3, Ordering::Relaxed);
+        counters.replied.fetch_add(2, Ordering::Relaxed);
+        counters.dropped_oversize.fetch_add(1, Ordering::Relaxed);
+        counters.touch();
+        let body = plane.body(&counters.snapshot(), 1_100);
+        assert_eq!(body["state"], "serving");
+        assert_eq!(body["sessions_active"], 1);
+        assert_eq!(body["sessions_total"], 1);
+        assert_eq!(body["received"], 4);
+        assert_eq!(body["forwarded"], 3);
+        assert_eq!(body["replied"], 2);
+        assert_eq!(body["dropped_oversize"], 1);
+        assert!(body["last_activity_unix"].as_u64().unwrap() > 0);
+        let text = body.to_string();
+        for absent in ["127.0.0.1", "target", "peer_id", "tunnel"] {
+            assert!(!text.contains(absent), "{absent} leaked into udp.json");
+        }
+
+        plane.session_finished();
+        assert_eq!(
+            plane.body(&counters.snapshot(), 1_200)["state"],
+            "listening"
+        );
+    }
+
+    #[test]
+    fn a_session_logs_its_own_delta_while_the_plane_counts_the_total() {
+        let counters = SessionStats::default();
+        let first = counters.snapshot();
+        counters.received.fetch_add(5, Ordering::Relaxed);
+        counters.forwarded.fetch_add(4, Ordering::Relaxed);
+        counters.replied.fetch_add(4, Ordering::Relaxed);
+        let line = counters.summary(1, &first);
+        assert!(line.starts_with("UDP_CARRIER_SESSION session=1 "), "{line}");
+        assert!(line.contains("received=5 forwarded=4 replied=4"), "{line}");
+        let second = counters.snapshot();
+        counters.received.fetch_add(1, Ordering::Relaxed);
+        let line = counters.summary(2, &second);
+        assert!(line.contains("received=1 forwarded=0 replied=0"), "{line}");
+    }
+
+    #[test]
+    fn what_the_plane_publishes_is_what_the_agent_reads() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-status-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = PlaneStatus::new("forward");
+        let counters = SessionStats::default();
+        plane.session_started();
+        counters.received.fetch_add(2, Ordering::Relaxed);
+        counters.forwarded.fetch_add(2, Ordering::Relaxed);
+        counters.replied.fetch_add(1, Ordering::Relaxed);
+        counters.touch();
+        crate::session_status::publish_json(
+            &dir,
+            crate::session_status::UDP_FILE,
+            &plane.body(&counters.snapshot(), now_unix()),
+        );
+        let udp = crate::observe::read(&dir, None)
+            .udp
+            .expect("the agent must read what this plane publishes");
+        assert_eq!(udp["udp_version"], 1);
+        assert_eq!(udp["mode"], "forward");
+        assert_eq!(udp["state"], "serving");
+        assert_eq!(udp["sessions_active"], 1);
+        assert_eq!(udp["received"], 2);
+        assert_eq!(udp["replied"], 1);
+        assert!(udp["last_activity_unix"].as_u64().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// End to end over real sockets: a UDP client, the forward plane, the serve plane and a UDP

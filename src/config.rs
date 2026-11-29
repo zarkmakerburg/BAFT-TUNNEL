@@ -628,6 +628,14 @@ impl RuntimeConfig {
         }
     }
 
+    /// Whether this node's configuration asks for the datagram plane (ADR-0046). The agent reads
+    /// it to tell "no UDP configured" apart from "UDP configured, unit says nothing".
+    pub fn udp_configured(&self) -> bool {
+        match self {
+            Self::Serve { udp, .. } | Self::Forward { udp, .. } => udp.is_some(),
+        }
+    }
+
     pub fn listen_addr(&self) -> &str {
         match self {
             Self::Serve { listen, .. } | Self::Forward { listen, .. } => listen,

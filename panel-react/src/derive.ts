@@ -38,6 +38,14 @@ export function tunnelState(tn: any, t: TFn): StateLabel {
   return { k: kind, l: t('ts.' + k) };
 }
 
+/// The datagram plane (ADR-0046) as the Agent reports it: configured but silent stays unknown,
+/// and a plane that is not configured is not shown as a failure.
+export function udpState(u: any, t: TFn): StateLabel {
+  const k: string = u?.available ? (u.state ?? 'unknown') : u?.state === 'not-configured' ? 'not-configured' : 'unknown';
+  const kind: Kind = k === 'serving' ? 'ok' : k === 'listening' ? 'warn' : k === 'stopped' ? 'bad' : 'unknown';
+  return { k: kind, l: t('udp.state.' + k) };
+}
+
 export function nodeState(s: any, t: TFn): StateLabel {
   if (!s) return { k: 'unknown', l: t('state.unknown') };
   if (s.setup_pending) return { k: 'warn', l: t('state.setup') };

@@ -230,6 +230,30 @@ Automation only: `BAFT_PKI_PASSFILE=/path/to/file` makes `baft-pki.sh` read the 
 ## Local panel and wizard (P4-001) — historical note
 Start the agent as above and open `http://127.0.0.1:18080/` (from another machine use an SSH tunnel: `ssh -L 18080:127.0.0.1:18080 host`). Paste the token from the token file. The panel shows status and the stored desired state; the wizard (engine, direct/reverse, role, one service port) prints the exact `setup init`, `setup join` and `apply` commands for that host. The panel never creates keys or starts a tunnel itself.
 
+## Datagram plane status (UDP, opt-in; Preview)
+When a tunnel's config carries a `udp` block, the running unit publishes its own status to
+`/run/baft-tunnel/<instance>/udp.json`, and both the local agent and the panel read it. Nothing else is
+needed: the file is written every 5 seconds and once on shutdown, and it is ignored when its `pid` no
+longer belongs to the running process.
+
+Read it from the API (token required) or the panel's Overview card:
+
+```bash
+curl -s -H "Authorization: Bearer $(cat /var/lib/baft-tunnel/agent/token)" \
+  http://127.0.0.1:18080/v1/status | jq .udp
+```
+
+`state` is `listening` (bound, no authorized session yet), `serving` (at least one session), `starting`
+or `stopped`. `received`, `forwarded` and `replied` are datagrams, not bytes, and `dropped_*` keeps each
+reason separate (`dropped_oversize` means a datagram above this build's 1181-byte payload ceiling,
+`dropped_no_session` means it arrived before a session was up). `age_s` is how old the published sample is.
+
+Three honest readings, and no fourth: `state: not-configured` means this node's config has no `udp` block
+(a file left by an earlier config is ignored); `state: unknown` means the plane is configured but published
+nothing — the unit is stopped, older, or built without the plane; and the published state itself. The file
+holds no addresses, payload, identities or error text, and the counters say nothing about throughput or
+loss on the internet path.
+
 ## Upgrade and rollback
 1. Stop the instance: `systemctl stop baft-tunnel@NAME`. Config and credentials are not touched by an upgrade.
 2. `scripts/install.sh --binary ./baft-tunnel` and note the printed `Backup:` directory.
