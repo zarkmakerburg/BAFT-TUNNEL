@@ -55,14 +55,27 @@ for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do
   [[ -f "$UDP_LAB_PKI/$f" ]] || die "throwaway PKI is incomplete: $f"
 done
 
+# Nothing here may wait forever: a silent hang costs the whole job and produces no evidence.
+# Every remote call is bounded, and the two probe invocations get a longer limit of their own.
 SSH=(-i "$SSH_KEY_FILE" -o UserKnownHostsFile="$SSH_KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
-  -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15)
-iran() { ssh "${SSH[@]}" -p "$IRAN_PORT" "$IRAN_USER@$LAB_IRAN_HOST" "$@"; }
-abroad() { ssh "${SSH[@]}" -p "$ABROAD_PORT" "$ABROAD_USER@$LAB_ABROAD_HOST" "$@"; }
+  -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+iran() { timeout 120 bash -c 'exec ssh "$@"' _ "${SSH[@]}" -p "$IRAN_PORT" "$IRAN_USER@$LAB_IRAN_HOST" "$@"; }
+abroad() { timeout 120 bash -c 'exec ssh "$@"' _ "${SSH[@]}" -p "$ABROAD_PORT" "$ABROAD_USER@$LAB_ABROAD_HOST" "$@"; }
+iran_long() { timeout 900 bash -c 'exec ssh "$@"' _ "${SSH[@]}" -p "$IRAN_PORT" "$IRAN_USER@$LAB_IRAN_HOST" "$@"; }
 side() { case "$1" in iran) shift; iran "$@" ;; abroad) shift; abroad "$@" ;; *) die "bad side $1" ;; esac; }
 copy() { # local_path remote_path
-  scp -q "${SSH[@]}" -P "$IRAN_PORT" "$1" "$IRAN_USER@$LAB_IRAN_HOST:$2"
-  scp -q "${SSH[@]}" -P "$ABROAD_PORT" "$1" "$ABROAD_USER@$LAB_ABROAD_HOST:$2"
+  timeout 300 scp -q -C "${SSH[@]}" -P "$IRAN_PORT" "$1" "$IRAN_USER@$LAB_IRAN_HOST:$2"
+  timeout 300 scp -q -C "${SSH[@]}" -P "$ABROAD_PORT" "$1" "$ABROAD_USER@$LAB_ABROAD_HOST:$2"
+}
+copy_binary() { # local_path remote_path: transfer the release binary compressed (12 MB -> 4.7 MB)
+  gzip -9 -c "$1" >"$WORK/payload.gz"
+  for side_name in iran abroad; do
+    if [[ $side_name == iran ]]; then port="$IRAN_PORT"; target="$IRAN_USER@$LAB_IRAN_HOST"
+    else port="$ABROAD_PORT"; target="$ABROAD_USER@$LAB_ABROAD_HOST"; fi
+    timeout 600 scp -q "${SSH[@]}" -P "$port" "$WORK/payload.gz" "$target:$2.gz"
+    side "$side_name" "gzip -dc '$2.gz' >'$2' && rm -f '$2.gz'" || die "binary transfer to $side_name failed"
+  done
+  rm -f "$WORK/payload.gz"
 }
 pin() { openssl x509 -in "$1" -outform DER | sha256sum | awk '{print $1}'; }
 
@@ -120,10 +133,13 @@ wait_port() { # side protocol port label
   die "$label did not start listening on $proto/$port on $side_name"
 }
 
+phase() { echo "UDP_LAB_PHASE name=$1 at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
 echo "UDP_LAB_EVIDENCE_LEVEL=LAB path=iran-abroad carrier=quic-datagrams window=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+phase preflight
 preflight
 
 # --- configs (the same PKI and the same identity fields the TCP carrier uses) ---
+phase configs
 ENTRY_PIN="$(pin "$UDP_LAB_PKI/entry.crt")"
 EXIT_PIN="$(pin "$UDP_LAB_PKI/exit.crt")"
 cat >"$WORK/serve.json" <<EOF
@@ -142,10 +158,11 @@ for name in serve forward; do
   "$UDP_LAB_BINARY" config validate --config "$WORK/$name.local.json" >/dev/null || die "the $name config under test does not validate"
 done
 
+phase upload
 for side_name in iran abroad; do
   side "$side_name" "mkdir -p '$DIR/pki' && [ ! -e '$DIR/started' ]"
 done
-copy "$UDP_LAB_BINARY" "$DIR/baft-tunnel"
+copy_binary "$UDP_LAB_BINARY" "$DIR/baft-tunnel"
 copy "$(dirname "$0")/udp-lab-probe.py" "$DIR/udp-lab-probe.py"
 for f in ca.crt ca.crl entry.crt entry.key exit.crt exit.key; do copy "$UDP_LAB_PKI/$f" "$DIR/pki/$f"; done
 copy "$WORK/serve.remote.json" "$DIR/serve.json"
@@ -154,21 +171,24 @@ side iran "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started
 side abroad "chmod 0600 '$DIR/baft-tunnel' '$DIR/pki/'*.key && touch '$DIR/started'"
 
 # --- exit side: destinations, then the tunnel with its datagram plane ---
+phase start-abroad
 abroad "cd '$DIR' && setsid nohup python3 udp-lab-probe.py echo --udp-port $UDP_TARGET --tcp-port $TCP_SINK >> echo.log 2>&1 < /dev/null & echo \$!" >"$WORK/echo.pid"
 wait_port abroad udp "$UDP_TARGET" "udp echo"
 wait_port abroad tcp "$TCP_SINK" "tcp echo"
-abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
+abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve.pid"
 wait_port abroad tcp "$TP" "serve (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve (udp carrier)"
 
 # --- entry side: the tunnel's forward process ---
-iran "cd '$DIR' && setsid nohup ./baft-tunnel apply --config forward.json >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
+phase start-entry
+iran "cd '$DIR' && setsid nohup ./baft-tunnel apply --config forward.json --confirm >> forward.log 2>&1 < /dev/null & echo \$!" >"$WORK/forward.pid"
 wait_port iran tcp "$ENTRY" "forward (tcp carrier)"
 wait_port iran udp "$UDP_ENTRY" "forward (udp carrier)"
 
 # --- rows 1-5 from a real UDP client socket on the entry host ---
+phase rows-1-5
 sleep 1
-iran "cd '$DIR' && python3 udp-lab-probe.py run --udp-entry 127.0.0.1:$UDP_ENTRY --tcp-entry 127.0.0.1:$ENTRY --sizes 64,512,1181 --count 20 --oversize 1300 --bulk-mib 8" >"$WORK/rows.txt"
+iran_long "cd '$DIR' && python3 udp-lab-probe.py run --udp-entry 127.0.0.1:$UDP_ENTRY --tcp-entry 127.0.0.1:$ENTRY --sizes 64,512,1181 --count 20 --oversize 1300 --bulk-mib 8" >"$WORK/rows.txt"
 cat "$WORK/rows.txt"
 grep -q '^UDP_LAB_ROW1 ' "$WORK/rows.txt" && row 1
 grep -q '^UDP_LAB_ROW2 ' "$WORK/rows.txt" && row 2
@@ -184,6 +204,7 @@ else
 fi
 
 # --- row 6: nothing but the tunnel endpoint carries these datagrams ---
+phase row-6
 echo "UDP_LAB_ROW6_SOCKETS side=abroad"
 abroad "ss -uan state established 2>/dev/null | grep -E ':$UDP_TARGET|:$UDP_ENDPOINT' || true"
 echo "UDP_LAB_ROW6_SOCKETS side=iran"
@@ -193,6 +214,7 @@ echo "UDP_LAB_ROW6 leak_to_target_from_non_loopback=${LEAK:-0} target_port=$UDP_
 row 6
 
 # --- row 7: cut the serving node, restart it, and require recovery on a fresh session ---
+phase row-7
 SERVE_PID=$(cat "$WORK/serve.pid")
 abroad "kill -TERM $SERVE_PID 2>/dev/null || true"
 sleep 2
@@ -201,11 +223,11 @@ if iran "grep -q 'reconnecting in' '$DIR/forward.log'"; then
 else
   echo "UDP_LAB_ROW7_CUT reconnecting_log=0"
 fi
-abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
+abroad "cd '$DIR' && setsid nohup ./baft-tunnel apply --config serve.json --confirm >> serve.log 2>&1 < /dev/null & echo \$!" >"$WORK/serve2.pid"
 wait_port abroad tcp "$TP" "serve restart (tcp carrier)"
 wait_port abroad udp "$UDP_ENDPOINT" "serve restart (udp carrier)"
 sleep 2
-iran "cd '$DIR' && python3 udp-lab-probe.py after-cut --udp-entry 127.0.0.1:$UDP_ENTRY --sizes 512 --count 20" >"$WORK/cut.txt"
+iran_long "cd '$DIR' && python3 udp-lab-probe.py after-cut --udp-entry 127.0.0.1:$UDP_ENTRY --sizes 512 --count 20" >"$WORK/cut.txt"
 cat "$WORK/cut.txt"
 grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
 
@@ -240,6 +262,7 @@ PY
 VERDICT_RC=$?
 
 # --- postflight: the hosts must be exactly as they were, apart from this run's temp processes ---
+phase postflight
 for side_name in iran abroad; do
   read -r base_tcp base_udp base_fw <"$WORK/base-$side_name"
   read -r tcp udp fw <<<"$(baseline "$side_name")"
