@@ -489,3 +489,27 @@ Nothing in this list authorizes a production deployment, and no item above is a 
 **Time-sensitive LAB dependency:** the last recorded evidence warns that the registered LAB pair's CRL expires around `2026-12-01`. Renewal and push modify LAB host state and were not performed as part of this checkpoint. Obtain task-specific owner authorization, renew through the documented PKI procedure, then verify `crl_state=ok` on both hosts and append the resulting evidence to Issue #2 before relying on subsequent two-host identity tests.
 
 **Scope:** this checkpoint records repository, CI, release-artifact and prior LAB evidence only. No merge, release, deployment, real-host operation, LAB-host mutation, workflow dispatch or cleanup action was performed.
+
+
+## 9.13 Mission M06 — Operational Readiness & Trustworthy Dataplane (2026-11-30)
+
+**Mission issue:** [#543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). This is the execution brief for the `v0.6.0` planning target. It is not a release commitment, production-readiness claim, or authorization to mutate hosts.
+
+**Strategic decision:** prioritize a dependable operator workflow, recoverability, and evidence quality over adding transport features. The v0.5.0 release proved the published opt-in Direct UDP artifact on the two registered LAB hosts, but does not establish real-path quality, Reverse UDP, independent security review, or Production readiness.
+
+### Ordered mission gates
+
+| Order | Workstream | Required outcome | Gate / restriction |
+|---|---|---|---|
+| M0 | Revalidate state and LAB PKI | Recheck exact main SHA, PRs, CI, release and CRL expiry; keep Issue #2 current | CRL renewal/push, SSH, real-host workflow dispatch or host mutation requires task-specific owner authorization |
+| M1 | Core path acceptance | Reconcile clean install → pair/connect → tunnel → TCP/opt-in UDP transfer → reconnect/recovery with exact artifact/source evidence | CI/simulation cannot substitute for two-host LAB; UDP remains opt-in and Direct-only |
+| M2 | React operator workflow | Functional PKI/CRL, Add Server signing/pairing/recovery, UDP states, Backup/Restore, Update/Rollback | API-to-UI acceptance, auth boundary, fa RTL/en LTR; no fabricated telemetry |
+| M3 | Actual-path dataplane evidence | Resolve ADR-0046 decision 17 with real-path loss/jitter measurement and documented methodology | Endpoint-injected measurements are not path evidence; Reverse UDP, NAT rebinding, PMTU and per-tuple performance stay unverified until separately accepted |
+| M4 | Documentation and Fleet | Reconcile all user/operator docs and licensing metadata; then reconcile PR #445 and its recovery gap | Fleet follows core/panel; PR #498 remains manual and outside this mission's host execution |
+| M5 | Independent security / S5 | Obtain independent datagram review and human S5 record | Agent cannot self-approve; no production-ready or audited claim before signed evidence |
+
+**Immediate dependency:** the last recorded LAB evidence warned that the two-host CRL expires around `2026-12-01`. The agent must first inspect status through the documented secret-safe process. If renewal is required, stop before any host mutation and obtain task-specific owner authorization. Continue safe non-host work while waiting.
+
+**Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
+
+**Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
