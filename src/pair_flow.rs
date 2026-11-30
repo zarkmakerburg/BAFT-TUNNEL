@@ -1084,7 +1084,13 @@ mod tests {
     /// - new traffic after the exit side is back must complete: a second, independent round trip on
     ///   the same forwarder listen address has to be byte-exact.
     ///
-    /// No fallback hides a broken path: if recovery never happens the second round trip is never
+    /// The forwarder's own restart is covered the same way, because that is the operator's other
+    /// crash path: the whole process goes away and starts again from its file. Nothing is
+    /// substituted there — the reloaded forward config is used exactly as pairing wrote it — and a
+    /// third byte-exact round trip on the same listen address is required, while the exit side, which
+    /// was never stopped, keeps serving. Again no active stream is expected to survive the cut.
+    ///
+    /// No fallback hides a broken path: if recovery never happens the later round trips are never
     /// attempted successfully and this test fails.
     #[tokio::test]
     async fn paired_configs_load_through_the_runtime_carry_echoes_and_recover_after_the_exit_side_restarts()
@@ -1363,12 +1369,73 @@ mod tests {
             "the restarted exit side serves the recovered session"
         );
 
-        // The first exit side was stopped and awaited above; clean up the rest.
+        // The forwarder's own crash path: the whole process goes away and starts again from its
+        // file while the exit side keeps running. A fresh forwarder has no session at all, so this
+        // exercises `apply`'s startup route rather than the redial loop, and the file is used exactly
+        // as pairing wrote it — nothing is substituted on this side.
         forward_task.abort();
-        restarted_task.abort();
-        echo_task.abort();
         let _ = forward_task.await;
+        assert!(
+            !restarted_task.is_finished(),
+            "the exit side keeps serving when the forwarder stops"
+        );
+        let forward_again = crate::config::load(&db.join("config.json"))
+            .expect("the forwarder's paired config still loads after its own restart");
+        forward_again
+            .validate()
+            .expect("the reloaded forward config still validates");
+        let forward_again_task = tokio::spawn(forward_again.apply());
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut attempts = 0usize;
+        let recovered = loop {
+            attempts += 1;
+            let attempt = async {
+                let mut client = TcpStream::connect(("127.0.0.1", service_port)).await?;
+                client.write_all(&payload).await?;
+                client.flush().await?;
+                client.shutdown().await?;
+                let mut echoed = Vec::new();
+                client.read_to_end(&mut echoed).await?;
+                Ok::<Vec<u8>, std::io::Error>(echoed)
+            };
+            if let Ok(Ok(echoed)) = tokio::time::timeout(Duration::from_secs(15), attempt).await {
+                if echoed == payload {
+                    break Some(echoed);
+                }
+            }
+            assert!(
+                !forward_again_task.is_finished(),
+                "the restarted forwarder stopped after {attempts} attempts"
+            );
+            assert!(
+                !restarted_task.is_finished(),
+                "the exit side stopped while the forwarder was restarting"
+            );
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        let echoed = recovered.unwrap_or_else(|| {
+            panic!("no byte-exact echo after the forwarder restarted: {attempts} attempts in 60s")
+        });
+        assert_eq!(
+            echoed.len(),
+            payload.len(),
+            "every byte came back after the forwarder restart"
+        );
+        assert_eq!(
+            echoed, payload,
+            "the echo after the forwarder restart is byte-exact"
+        );
+
+        // Every serve handle was stopped and awaited above; clean up the rest.
+        restarted_task.abort();
+        forward_again_task.abort();
+        echo_task.abort();
         let _ = restarted_task.await;
+        let _ = forward_again_task.await;
         let _ = echo_task.await;
         let _ = fs::remove_dir_all(&da);
         let _ = fs::remove_dir_all(&db);
