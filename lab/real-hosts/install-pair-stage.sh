@@ -106,8 +106,10 @@ fwd = dict(common, mode="forward", listen=f"127.0.0.1:{local_port}",
            remote=f"{abroad}:{tunnel_port}", server_name="exit.labpair",
            local_id="entry", peer_id="exit", peer_fingerprint=exit_pin,
            cert=f"{pki}/node.crt")
+# server_name is a forward-only key: a serve config carrying it is rejected outright by the
+# parser ("unknown field"), and the unit then exits 1 on every restart.
 srv = dict(common, mode="serve", listen=f"0.0.0.0:{tunnel_port}",
-           target=f"127.0.0.1:{target_port}", server_name="exit.labpair",
+           target=f"127.0.0.1:{target_port}",
            local_id="exit", peer_id="entry", peer_fingerprint=entry_pin,
            cert=f"{pki}/node.crt")
 json.dump(fwd, open(f"{out}/forward.json", "w")); json.dump(srv, open(f"{out}/serve.json", "w"))
@@ -373,6 +375,15 @@ if [[ "$MODE" == install ]]; then
       test \"\$(stat -c '%U:%G:%a' /etc/baft-tunnel/credentials/$INSTANCE/node-key)\" = 'root:root:600'
       test \"\$(stat -c '%U:%G:%a' /etc/baft-tunnel/pki/ca.crl)\" = 'root:root:644'
     "
+    # Validate with the product itself before any unit is started: parse + identities + TLS
+    # material + the credential, resolved from the installed credential directory exactly as the
+    # unit will resolve it. A bad template fails here with the parser's own message instead of a
+    # silent restart loop whose reason only surfaces in the journal.
+    ssh_host "$side" "set -eu
+      CREDENTIALS_DIRECTORY=/etc/baft-tunnel/credentials/$INSTANCE \
+        /usr/local/bin/baft-tunnel config validate --config /etc/baft-tunnel/$INSTANCE.json
+    "
+    echo "CONFIG_VALIDATED side=$side"
     echo "INSTALL_DONE side=$side"
   done
 
