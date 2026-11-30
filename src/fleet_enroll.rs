@@ -345,6 +345,45 @@ mod tests {
         assert!(matches!(e.offer("extra", 2), Err(Error::TooManyOffers)));
     }
 
+    /// The panel derives an `expired` state from the offer's own `expires` because the Agent cannot
+    /// say it: past expiry `pending()` reports `Closed` — the deny label — and after the sweep the
+    /// offer is gone entirely. Pin that contract here, at the exact boundaries, so a change to the
+    /// lifecycle cannot silently make the panel's derivation wrong (or unnecessary).
+    #[test]
+    fn pending_reports_closed_then_drops_the_offer_after_the_sweep_grace() {
+        let mut e = Enroller::default();
+        let i = e.offer("edge-1", 1_000).unwrap();
+        let expires = i.expires;
+        assert_eq!(expires, 1_000 + OFFER_TTL_SECS);
+
+        // Exactly at expiry the offer is still an open offer, not a closed one.
+        assert_eq!(e.pending(expires)[0].state, State::Offered);
+        // One second past it the Agent reports the deny label; the panel must say expired.
+        let p = e.pending(expires + 1);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].state, State::Closed);
+        // The sweep keeps it, still as `Closed`, until `expires + OFFER_TTL_SECS` exactly.
+        let p = e.pending(expires + OFFER_TTL_SECS);
+        assert_eq!(p.len(), 1, "the sweep grace is inclusive");
+        assert_eq!(p[0].state, State::Closed);
+        // One second later the offer is no longer listed at all.
+        assert!(e.pending(expires + OFFER_TTL_SECS + 1).is_empty());
+    }
+
+    /// The panel never downgrades an enrolled offer on its own expiry. It relies on `pending()`
+    /// keeping `Done` as `Done`, which this pins.
+    #[test]
+    fn pending_keeps_an_enrolled_offer_enrolled_past_its_expiry() {
+        let mut e = Enroller::default();
+        let i = e.offer("edge-1", 0).unwrap();
+        submit_ok(&mut e, &i, 1).unwrap();
+        e.confirm(&i.id, FP, 2, ok_sign).unwrap();
+        let p = e.pending(OFFER_TTL_SECS + 5);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].state, State::Done);
+        assert!(e.pending(2 * OFFER_TTL_SECS + 1).is_empty());
+    }
+
     #[test]
     fn deny_drops_the_csr_and_signer_failure_closes() {
         let mut e = Enroller::default();
