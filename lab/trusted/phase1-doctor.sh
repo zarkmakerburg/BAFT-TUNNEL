@@ -185,9 +185,27 @@ for side in iran abroad; do
       python3 -c 'import sys; assert int(sys.argv[1], 8) & 0o022 == 0' \"\$parent_mode\"
       for entry in /run/baft-tunnel/*; do
         [ -e \"\$entry\" ] || [ -L \"\$entry\" ] || continue
+        # The two host-wide entries the product itself documents in
+        # systemd/control/baft-tunnel-control.conf are already there on a host with an installed
+        # pair; their documented ownership is asserted here, and any other entry still refuses.
+        # The control directory is root:baft-tunnel-agent 0770 (migrate-agent-control-dir.sh
+        # expects exactly that; the older root:baft-tunnel 0770 layout is accepted until migrated).
         if [ \"\$entry\" = '/run/baft-tunnel/control' ]; then
           test -d \"\$entry\" && test ! -L \"\$entry\"
-          test \$(stat -c '%U:%G:%a' \"\$entry\") = root:baft-tunnel:770
+          control_owner=\$(stat -c '%U:%G:%a' \"\$entry\")
+          if [ \"\$control_owner\" != 'root:baft-tunnel-agent:770' ] && [ \"\$control_owner\" != 'root:baft-tunnel:770' ]; then
+            echo 'unsafe /run/baft-tunnel/control ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
+          continue
+        fi
+        if [ \"\$entry\" = '/run/baft-tunnel/manage' ]; then
+          test -d \"\$entry\" && test ! -L \"\$entry\"
+          manage_owner=\$(stat -c '%U:%G:%a' \"\$entry\")
+          if [ \"\$manage_owner\" != 'root:root:755' ]; then
+            echo 'unsafe /run/baft-tunnel/manage ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
           continue
         fi
         echo 'existing BAFT-TUNNEL runtime path found; refusing shared-host candidate execution' >&2
