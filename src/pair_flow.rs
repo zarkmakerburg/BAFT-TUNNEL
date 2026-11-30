@@ -1069,8 +1069,26 @@ mod tests {
     /// side's local service (pairing's `target`) is this test's own echo peer, so its address is
     /// replaced after load. Every other field, including the forwarder's `listen` and the tunnel
     /// port it dials, is exactly what pairing wrote.
+    ///
+    /// It also covers the interruption contract, because a tunnel that only works until the peer
+    /// restarts once is not a usable direct pair. After the first byte-exact echo the exit side is
+    /// stopped mid-stream and started again from the same file through the same loader, with only
+    /// the echo-peer substitution re-applied. The guarantee this asserts is deliberately narrow:
+    ///
+    /// - the forwarder keeps its listen address and never stops redialing while the exit side is
+    ///   away, so recovery is the product's own reconnect path, not a restart of the test;
+    /// - the stream that was live at the cut is **not** migrated or resumed — pairing writes
+    ///   protocol v2, whose capabilities carry no `ResumeStreams`, so that stream and anything
+    ///   written to it after the cut are expected to fail or be dropped and are never asserted to
+    ///   complete;
+    /// - new traffic after the exit side is back must complete: a second, independent round trip on
+    ///   the same forwarder listen address has to be byte-exact.
+    ///
+    /// No fallback hides a broken path: if recovery never happens the second round trip is never
+    /// attempted successfully and this test fails.
     #[tokio::test]
-    async fn paired_configs_load_through_the_runtime_and_carry_a_byte_exact_echo() {
+    async fn paired_configs_load_through_the_runtime_carry_echoes_and_recover_after_the_exit_side_restarts()
+     {
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{TcpListener, TcpStream};
@@ -1253,11 +1271,104 @@ mod tests {
         assert_eq!(echoed.len(), payload.len(), "every byte came back");
         assert_eq!(echoed, payload, "the echo is byte-exact");
 
+        // A stream that is live when the exit side disappears. It is not expected to survive: the
+        // paired protocol is v2, which has no resume capability, so nothing below may claim it does.
+        let mut live = TcpStream::connect(("127.0.0.1", service_port))
+            .await
+            .expect("the forwarder still accepts while a session is attached");
+        live.write_all(&payload[..1024])
+            .await
+            .expect("the live stream carries its first bytes");
+        live.flush().await.expect("the live stream flushes");
+
+        // Interrupt mid-stream: stop the exit side only. The forwarder is left running on purpose,
+        // because recovery has to be its own redial, not a fresh start of the whole pair.
         serve_task.abort();
-        forward_task.abort();
-        echo_task.abort();
         let _ = serve_task.await;
+        assert!(
+            !forward_task.is_finished(),
+            "the forwarder must keep running and keep its listen address when the exit side stops"
+        );
+
+        // The active stream is not migrated. Written post-cut, its bytes must not come back as a
+        // completed round trip; a clean failure or a dropped connection is the documented outcome.
+        let marker = b"written-after-the-cut";
+        let after_cut = async {
+            let _ = live.write_all(marker).await;
+            let mut back = Vec::new();
+            let _ = live.read_to_end(&mut back).await;
+            back
+        };
+        let back = tokio::time::timeout(Duration::from_secs(10), after_cut)
+            .await
+            .expect("the dead stream ends instead of hanging the client");
+        assert!(
+            !back.ends_with(marker),
+            "a stream cut mid-flight must not be resumed or echo traffic written after the cut"
+        );
+
+        // Start the exit side again from the very same file, through the same loader, with only the
+        // harness's echo-peer substitution re-applied. Nothing about reconnect is hand-wired here.
+        let mut restarted = crate::config::load(&da.join("config.json"))
+            .expect("the paired config still loads after the interruption");
+        if let crate::config::RuntimeConfig::Serve { target, .. } = &mut restarted {
+            *target = echo_addr.to_string();
+        }
+        restarted
+            .validate()
+            .expect("the reloaded service config still validates");
+        let restarted_task = tokio::spawn(restarted.apply());
+
+        // The obligation is on new traffic: retry real round trips on the same listen address until
+        // one completes byte-exactly, and fail if that never happens. Each attempt is an actual
+        // connection, write and read; nothing here papers over a session that does not come back.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut attempts = 0usize;
+        let recovered = loop {
+            attempts += 1;
+            let attempt = async {
+                let mut client = TcpStream::connect(("127.0.0.1", service_port)).await?;
+                client.write_all(&payload).await?;
+                client.flush().await?;
+                client.shutdown().await?;
+                let mut echoed = Vec::new();
+                client.read_to_end(&mut echoed).await?;
+                Ok::<Vec<u8>, std::io::Error>(echoed)
+            };
+            if let Ok(Ok(echoed)) = tokio::time::timeout(Duration::from_secs(15), attempt).await {
+                if echoed == payload {
+                    break Some(echoed);
+                }
+            }
+            assert!(
+                !forward_task.is_finished(),
+                "the forwarder stopped after {attempts} attempts; it must keep redialing"
+            );
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        let echoed = recovered.unwrap_or_else(|| {
+            panic!("no byte-exact echo after the exit side restarted: {attempts} attempts in 60s")
+        });
+        assert_eq!(
+            echoed.len(),
+            payload.len(),
+            "every byte came back after recovery"
+        );
+        assert_eq!(echoed, payload, "the post-recovery echo is byte-exact");
+        assert!(
+            !restarted_task.is_finished(),
+            "the restarted exit side serves the recovered session"
+        );
+
+        // The first exit side was stopped and awaited above; clean up the rest.
+        forward_task.abort();
+        restarted_task.abort();
+        echo_task.abort();
         let _ = forward_task.await;
+        let _ = restarted_task.await;
         let _ = echo_task.await;
         let _ = fs::remove_dir_all(&da);
         let _ = fs::remove_dir_all(&db);
