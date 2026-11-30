@@ -1,5 +1,5 @@
-// Three slices landed on the same dictionaries (#551's denial strings, #552's CRL states, #553's
-// offer states). `check:i18n` compares the two languages but collapses duplicates with a Set, so a
+// Four slices landed on the same dictionaries (#551's denial strings, #552's CRL states, #553's
+// offer states, #557's certificate states). `check:i18n` compares the two languages but collapses duplicates with a Set, so a
 // key defined twice in one language would silently keep its last value. Guard the consolidation:
 // every key in a language appears once, and each key the merged slices rely on survives.
 import test from 'node:test';
@@ -35,6 +35,14 @@ test('every key the merged slices rely on exists exactly once per language', () 
     'crl.next.renew_soon',
     'crl.next.renew_now',
     'crl.next.expired',
+    'cert.state.ok',
+    'cert.state.renew_soon',
+    'cert.state.renew_now',
+    'cert.state.expired',
+    'cert.state.unknown',
+    'cert.next.renew_soon',
+    'cert.next.renew_now',
+    'cert.next.expired',
   ];
   for (const key of required) {
     assert.equal(keys(faBlock).filter((k) => k === key).length, 1, `fa must define ${key} once`);
