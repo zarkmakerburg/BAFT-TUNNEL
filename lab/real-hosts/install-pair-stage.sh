@@ -472,11 +472,23 @@ print(f"INSTALLED_KEY_CREDENTIAL side=%s key.permissions=%s" % (sys.argv[1], k))
 
   echo '--- stop the pair for the read-only Doctor workflow (units stay installed and enabled) ---'
   for side in iran abroad; do
-    ssh_host "$side" "systemctl stop '$tunnel_unit' '$agent_unit' 2>/dev/null || true
+    ssh_host "$side" "
+      # install.sh enables a path unit per operation. A path unit keeps re-triggering its service while
+      # the watched file exists (the agent path unit fires as soon as the config is in place), so a
+      # service-only stop lets the pair come back up and the read-only Doctor then refuses to run
+      # beside a live installation. Stop the instance path units first, then the services.
+      systemctl stop 'baft-tunnel-*@$INSTANCE.path' 'baft-tunnel-control-*@$INSTANCE.path' 2>/dev/null || true
+      systemctl stop '$tunnel_unit' '$agent_unit' 2>/dev/null || true
       for u in \$(systemctl list-units --type=service --state=running --no-legend 'baft-tunnel-control-*' | awk '{print \$1}'); do systemctl stop \"\$u\" 2>/dev/null || true; done
       sleep 1
       ! systemctl is-active --quiet '$tunnel_unit'
       ! systemctl is-active --quiet '$agent_unit'
+      running=\$(systemctl list-units --type=service --state=running --no-legend 'baft-tunnel@*.service' 'baft-tunnel-agent@*.service' 'baft-tunnel-control-*.service' | awk '{print \$1}')
+      if [ -n \"\$running\" ]; then
+        echo 'BAFT units are still running after the stop; the read-only Doctor cannot run here' >&2
+        printf '%s\n' \"\$running\" >&2
+        exit 1
+      fi
       rm -rf '/run/baft-tunnel/$INSTANCE'
       test -f /etc/systemd/system/baft-tunnel@.service
       test -f /etc/systemd/system/baft-tunnel-agent@.service
