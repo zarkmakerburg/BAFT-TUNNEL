@@ -202,7 +202,7 @@ cleanup_remote_staging() {
     local side diag
     for side in iran abroad; do
       diag="$(ssh_host "$side" "{ systemctl --no-legend status '$tunnel_unit' 2>&1 | head -n 5; \
-        journalctl -n 10 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | tail -n 10; \
+        journalctl -n 200 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | grep -v 'systemd\[' | tail -n 10; \
         ls -l /etc/baft-tunnel /etc/baft-tunnel/pki 2>&1 | head -n 12; }" 2>&1 | tr '\n' '|' | tr -s ' ' || true)"
       echo "::error::INSTALL_PAIR_DIAG side=$side ${diag:0:1800}"
     done
@@ -276,7 +276,10 @@ if [[ "$MODE" == diagnose ]]; then
       echo 'CONFIG_DIR'; ls -ld /etc/baft-tunnel /etc/baft-tunnel/pki /etc/baft-tunnel/credentials/$INSTANCE 2>&1
       echo 'FILES'; ls -l /etc/baft-tunnel/pki 2>&1 | head -n 8; ls -l /etc/baft-tunnel/$INSTANCE.json 2>&1
       echo 'CONFIG_KEYS'; tr ',' '\n' < /etc/baft-tunnel/$INSTANCE.json 2>&1 | head -n 18
-      echo 'JOURNAL'; journalctl -n 12 --no-pager -u '$tunnel_unit' 2>&1 | tail -n 12
+      echo 'JOURNAL_APP'; journalctl -n 300 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | grep -v 'systemd\[' | tail -n 12
+      echo 'UNIT_RESULT'; systemctl show -p Result -p ExecMainStatus '$tunnel_unit' '$agent_unit' 2>&1 | head -n 6
+      echo 'BINARY'; ls -l /usr/local/bin/baft-tunnel /usr/local/bin/baft-tunnel-agent 2>&1 | head -n 4; /usr/local/bin/baft-tunnel --version 2>&1 | head -n 2
+      echo 'STATE_DIR'; ls -ld /var/lib/baft-tunnel* /run/baft-tunnel* 2>&1 | head -n 6
       echo 'SOCKETS'; ss -ltnH 2>/dev/null | awk '{print \$4}' | grep -E ':($TUNNEL_PORT|$LOCAL_PORT|$AGENT_PORT)\$' || true
     " || { echo "diagnose failed for $side" >&2; exit 1; }
   done
