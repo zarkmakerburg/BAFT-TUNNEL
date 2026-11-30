@@ -76,10 +76,18 @@ crl_facts() {
   [ -n "$num" ] || num=unreadable
   printf 'crl=present crl_lastupdate=%s crl_nextupdate=%s crl_number=%s' "$last" "$next" "$num"
 }
-ca_end=$(cert_end "$conf_dir/ca.crt")
-node_end=$(cert_end "$conf_dir/node.crt")
-if [ ! -f "$conf_dir/node.crt" ]; then
-  for candidate in "$conf_dir"/*.crt; do
+# Credentials live at the documented /etc/baft-tunnel/pki layout on a panel/install.sh-provisioned
+# node and at the flat legacy paths on older ones; report whichever is really there.
+find_file() {
+  for candidate in "$1" "$2"; do
+    if [ -f "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+  done
+  printf '%s' "$1"
+}
+ca_end=$(cert_end "$(find_file "$conf_dir/ca.crt" "$conf_dir/pki/ca.crt")")
+node_end=$(cert_end "$(find_file "$conf_dir/node.crt" "$conf_dir/pki/node.crt")")
+if [ ! -f "$conf_dir/node.crt" ] && [ ! -f "$conf_dir/pki/node.crt" ]; then
+  for candidate in "$conf_dir"/*.crt "$conf_dir"/pki/*.crt; do
     case "$candidate" in */ca.crt) continue ;; esac
     [ -f "$candidate" ] || continue
     node_end=$(cert_end "$candidate")
@@ -87,7 +95,7 @@ if [ ! -f "$conf_dir/node.crt" ]; then
   done
 fi
 printf 'units=%s installed=%s agent_user=%s conf=%s ca_cert_end=%s node_cert_end=%s %s now=%s\n' \
-  "$units" "$installed" "$agent" "$conf" "$ca_end" "$node_end" "$(crl_facts "$conf_dir/ca.crl")" "$now"
+  "$units" "$installed" "$agent" "$conf" "$ca_end" "$node_end" "$(crl_facts "$(find_file "$conf_dir/ca.crl" "$conf_dir/pki/ca.crl")")" "$now"
 REMOTE
 
 ssh_run() {
