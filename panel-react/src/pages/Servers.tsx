@@ -1,5 +1,6 @@
 import { useApp } from '../app';
 import { useData } from '../feed-context';
+import { crlView } from '../crl-view.mjs';
 import { ago, conf, fmtNum, life, listenState, roleLabel, stats, tunnelState } from '../derive';
 import { Card, KV, Ltr, Pill } from '../components/ui';
 import { CapPill, Flag, HostTunnels } from './parts';
@@ -12,18 +13,24 @@ export function Servers() {
   const s = d.status, c = conf(d), sec = d.security ?? {}, st = stats(d);
   const engines = ((d.engines?.engines ?? []) as any[]).map((e) => e.id).join(', ');
   const ls = s.tunnel ? tunnelState(s.tunnel, t) : listenState(s, t);
+  const crl = crlView(sec);
   const trust = sec.tls === false
     ? <p className="muted">{t('trust.noise')}</p>
     : d.meta.security !== 'ok' && d.meta.security !== undefined
       ? <p className="muted">{t('ui.err.security')}</p>
-      : <KV rows={[
-        [t('trust.pin'), <Flag key="p" v={c.peer_certificate_pin_configured} bad="warn" />],
-        [t('trust.ca'), <Flag key="c" v={c.ca_file_present} bad="bad" />],
-        [t('trust.certfile'), <Flag key="f" v={c.certificate_file_present} bad="bad" />],
-        [t('f.cert'), life(sec.certificate_seconds_remaining, lang, t) ?? '—'],
-        [t('f.crl'), life(sec.crl_seconds_remaining, lang, t) ?? '—'],
-        [t('f.keysrc'), c.private_key_source ?? '—'],
-      ]} />;
+      : (
+        <>
+          <KV rows={[
+            [t('trust.pin'), <Flag key="p" v={c.peer_certificate_pin_configured} bad="warn" />],
+            [t('trust.ca'), <Flag key="c" v={c.ca_file_present} bad="bad" />],
+            [t('trust.certfile'), <Flag key="f" v={c.certificate_file_present} bad="bad" />],
+            [t('f.cert'), life(sec.certificate_seconds_remaining, lang, t) ?? '—'],
+            [t('f.crl'), <span key="crl" className="row"><Pill kind={crl.kind}>{t('crl.state.' + crl.state)}</Pill> <span className="muted">{life(sec.crl_seconds_remaining, lang, t) ?? t('unknown')}</span></span>],
+            [t('f.keysrc'), c.private_key_source ?? '—'],
+          ]} />
+          {crl.needsAction && <p className="muted">{t('crl.next.' + crl.state)}</p>}
+        </>
+      );
   const role = c.mode ? roleLabel(c.mode, c.direction, t) : '—';
   // A median without a sample count is not 0% availability; the missing side stays unknown.
   const avail = st.avail == null ? t('unknown') : `${fmtNum(lang, st.avail, 1)}%`;
