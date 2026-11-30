@@ -1,5 +1,6 @@
 import { useApp } from '../app';
 import { useData } from '../feed-context';
+import { certView } from '../cert-view.mjs';
 import { crlView } from '../crl-view.mjs';
 import { ago, conf, fmtNum, life, listenState, roleLabel, stats, tunnelState } from '../derive';
 import { Card, KV, Ltr, Pill } from '../components/ui';
@@ -13,6 +14,8 @@ export function Servers() {
   const s = d.status, c = conf(d), sec = d.security ?? {}, st = stats(d);
   const engines = ((d.engines?.engines ?? []) as any[]).map((e) => e.id).join(', ');
   const ls = s.tunnel ? tunnelState(s.tunnel, t) : listenState(s, t);
+  const cert = certView(sec);
+  const certNext = cert.needsAction ? <p className="muted">{t('cert.next.' + cert.state)}</p> : null;
   const crl = crlView(sec);
   const trust = sec.tls === false
     ? <p className="muted">{t('trust.noise')}</p>
@@ -24,10 +27,11 @@ export function Servers() {
             [t('trust.pin'), <Flag key="p" v={c.peer_certificate_pin_configured} bad="warn" />],
             [t('trust.ca'), <Flag key="c" v={c.ca_file_present} bad="bad" />],
             [t('trust.certfile'), <Flag key="f" v={c.certificate_file_present} bad="bad" />],
-            [t('f.cert'), life(sec.certificate_seconds_remaining, lang, t) ?? '—'],
+            [t('f.cert'), <span key="cert" className="row"><Pill kind={cert.kind}>{t('cert.state.' + cert.state)}</Pill> <span className="muted">{life(sec.certificate_seconds_remaining, lang, t) ?? t('unknown')}</span></span>],
             [t('f.crl'), <span key="crl" className="row"><Pill kind={crl.kind}>{t('crl.state.' + crl.state)}</Pill> <span className="muted">{life(sec.crl_seconds_remaining, lang, t) ?? t('unknown')}</span></span>],
             [t('f.keysrc'), c.private_key_source ?? '—'],
           ]} />
+          {certNext}
           {crl.needsAction && <p className="muted">{t('crl.next.' + crl.state)}</p>}
         </>
       );
