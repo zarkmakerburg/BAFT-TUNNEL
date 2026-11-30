@@ -80,8 +80,12 @@ user_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_USER" || printf '%s' "$ABR
 port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_PORT" || printf '%s' "$ABROAD_PORT"; }
 side_dir() { printf '%s/%s' "$REMOTE_BASE" "$1"; }
 agent_state_dir() { printf '%s/agent-state-%s' "$REMOTE_BASE" "$1"; }
-tunnel_unit_for() { printf 'baft-tunnel@%s.service' "$INSTANCE"; }
-agent_unit_for() { printf 'baft-tunnel-agent@%s.service' "$INSTANCE"; }
+# The lab units must not borrow the product's template names. Loading 'baft-tunnel@<x>.service' on a
+# host that has baft-tunnel@.service installed instantiates that on-disk template, so systemd-run
+# refuses its transient unit with 'already exists'. Plain lab-only names are neither template nor
+# instance, and they keep the Doctor runnable on bare and installed hosts alike.
+tunnel_unit_for() { printf 'baft-dc-lab-%s.service' "$INSTANCE"; }
+agent_unit_for() { printf 'baft-dc-lab-agent-%s.service' "$INSTANCE"; }
 
 ssh_host() {
   local side="$1" command="$2" host
@@ -164,11 +168,9 @@ for side in iran abroad; do
     id -nG baft-tunnel-agent | grep -Eq '(^| )baft-tunnel( |\$)'
     test ! -e '$REMOTE_BASE' && test ! -L '$REMOTE_BASE'
     test ! -e '/run/baft-tunnel/$INSTANCE' && test ! -L '/run/baft-tunnel/$INSTANCE'
-    # A query with a unit name loads that unit into systemd's memory, and systemd-run then refuses
-    # to create a transient unit of the same name (it answers that the unit already exists). A host
-    # with an installed pair also carries the baft-tunnel@.service template, so asking is-active
-    # about the lab instance makes it loadable. List already-loaded units instead: that reads
-    # memory without loading anything, and a leftover lab unit from an earlier run is still refused.
+    # A query with a unit name loads it, and a loaded name makes systemd-run refuse its transient
+    # unit. List already-loaded units instead: that reads systemd's memory without loading
+    # anything, and a leftover lab unit from an earlier run is still refused with a reason.
     if systemctl list-units --all --no-legend '$(agent_unit_for "$side")' | grep -q .; then
       echo 'a lab agent unit is already loaded on this host; refusing to shadow it' >&2
       exit 2
