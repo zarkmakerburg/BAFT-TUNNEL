@@ -255,16 +255,28 @@ if [[ "$MODE" == inventory ]]; then
 fi
 
 if [[ "$MODE" == diagnose ]]; then
+  # Summary first, so both sides are readable even when a job log is long, then the detail.
+  for side in iran abroad; do
+    ssh_host "$side" "set -u
+      printf 'DIAG_SUMMARY side=$side tunnel=%s/%s agent=%s/%s conf=%s pki=%s crl=%s listen=%s\n' \
+        \"\$(systemctl is-active '$tunnel_unit' 2>/dev/null)\" \"\$(systemctl is-enabled '$tunnel_unit' 2>/dev/null)\" \
+        \"\$(systemctl is-active '$agent_unit' 2>/dev/null)\" \"\$(systemctl is-enabled '$agent_unit' 2>/dev/null)\" \
+        \"\$(test -f /etc/baft-tunnel/$INSTANCE.json && echo yes || echo no)\" \
+        \"\$(test -d /etc/baft-tunnel/pki && echo yes || echo no)\" \
+        \"\$(test -f /etc/baft-tunnel/pki/ca.crl && echo yes || echo no)\" \
+        \"\$(ss -lntH 2>/dev/null | awk '{print \$4}' | grep -cE ':($TUNNEL_PORT|$LOCAL_PORT)\$' || true)\"
+    " || echo "DIAG_SUMMARY side=$side unreachable"
+  done
   for side in iran abroad; do
     echo "--- diagnose side=$side (read-only) ---"
     ssh_host "$side" "set -u
-      echo 'UNITS'; systemctl list-unit-files --no-legend 'baft-tunnel*' 2>/dev/null | awk '{print \$1, \$2}'
+      echo 'UNITS_RUNNING'; systemctl list-units --no-legend --type=service 'baft-tunnel*' 2>/dev/null | awk '{print \$1, \$3, \$4}' | head -n 8
       echo 'STATE'; for u in '$tunnel_unit' '$agent_unit'; do printf '%s=%s enabled=%s\n' \"\$u\" \"\$(systemctl is-active \$u 2>/dev/null)\" \"\$(systemctl is-enabled \$u 2>/dev/null)\"; done
       echo 'ACCOUNTS'; id baft-tunnel 2>&1 | head -n 2; id baft-tunnel-agent 2>&1 | head -n 2
       echo 'CONFIG_DIR'; ls -ld /etc/baft-tunnel /etc/baft-tunnel/pki /etc/baft-tunnel/credentials/$INSTANCE 2>&1
       echo 'FILES'; ls -l /etc/baft-tunnel/pki 2>&1 | head -n 8; ls -l /etc/baft-tunnel/$INSTANCE.json 2>&1
-      echo 'CONFIG_KEYS'; grep -E '\"(mode|listen|remote|target|ca|cert|crl|key_credential|local_id|peer_id|tunnel_id|server_name|engine|direction)\"[[:space:]]*:' /etc/baft-tunnel/$INSTANCE.json 2>&1 | head -n 20
-      echo 'JOURNAL'; journalctl -n 25 --no-pager -u '$tunnel_unit' 2>&1 | tail -n 25
+      echo 'CONFIG_KEYS'; tr ',' '\n' < /etc/baft-tunnel/$INSTANCE.json 2>&1 | head -n 18
+      echo 'JOURNAL'; journalctl -n 12 --no-pager -u '$tunnel_unit' 2>&1 | tail -n 12
       echo 'SOCKETS'; ss -ltnH 2>/dev/null | awk '{print \$4}' | grep -E ':($TUNNEL_PORT|$LOCAL_PORT|$AGENT_PORT)\$' || true
     " || { echo "diagnose failed for $side" >&2; exit 1; }
   done
