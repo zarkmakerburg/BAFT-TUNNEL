@@ -127,7 +127,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Value)> {
 }
 
 /// One HTTP exchange with the loopback agent. The body is JSON when given.
-async fn exchange(
+pub(crate) async fn exchange(
     target: &Target,
     method: &str,
     path: &str,
@@ -229,7 +229,7 @@ pub async fn apply(
     )
 }
 
-fn read_token(path: &Path) -> Result<String> {
+pub(crate) fn read_token(path: &Path) -> Result<String> {
     let token = std::fs::read_to_string(path)
         .with_context(|| {
             format!(

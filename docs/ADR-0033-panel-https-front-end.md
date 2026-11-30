@@ -25,3 +25,6 @@ CI sandbox only: own-CA issuance, name constraint, auth pass-through, foreign-Ho
   - The whole script is one brace group, so `curl | bash` is parsed completely before it runs and a stdin-reading child cannot swallow lines.
   - Child scripts and apt get no stdin, and needrestart is suspended during apt.
   - The interactive menu now opens only after Enter, so its screen redraw cannot hide the link and password box.
+
+## Amendment (2026-11-30): real ACME in CI
+With `PEBBLE_CA` set, `scripts/test-panel-https.sh` runs the **unshimmed** certbot against a local Pebble ACME test server: the real ACME directory, the webroot HTTP-01 challenge served by nginx's own generated config, issuance, the chain verified against the test root, a `0600` private key, nginx serving exactly the issued leaf, auth pass-through over that certificate, and a re-run that keeps the still-valid certificate instead of issuing another. With `PEBBLE_FAIL_DIR`, a second Pebble whose http-01 port answers nothing produces a real validation failure: the installer exits non-zero with the reason and restores the previous HTTPS config byte for byte, leaving the issued certificate in place. Evidence level: CI (`ubuntu-2204-baseline`) only. A public Let's Encrypt issuance and renewal stays **unverified** until it runs on a host with a public domain; CI is not that evidence.

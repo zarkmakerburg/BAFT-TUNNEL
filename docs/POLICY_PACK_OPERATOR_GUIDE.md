@@ -4,9 +4,10 @@
 > operator must set: the `policy-pack` cargo feature, the `BAFT_TUNNEL_POLICY_PACK` unit switch and
 > an optional `policy.profile`. Every profile record in this repository is harness evidence at the
 > **`simulated`** level, no `(engine, carrier, profile)` tuple is `measured`, and nothing here is a
-> claim about internet-path latency or a stable-release readiness claim. The `v0.4.0` gate still
-> needs TP-3.x per-tuple two-host LAB evidence and TP-4.1/TP-4.2's two-host LAB window; this page
-> documents what exists, it does not close those.
+> claim about internet-path latency or a stable-release readiness claim. The pack's own gate is still
+> open — no release so far (`v0.4.0`, `v0.5.0` included) closed it — and it needs TP-3.x per-tuple
+> two-host LAB evidence plus TP-4.1/TP-4.2's two-host LAB window; this page documents what exists, it
+> does not close those.
 >
 > This page describes the **read side**: what `GET /v1/status`'s `policy` member carries, how the
 > CLI and the panel show it, and what a reader should do when a value is `unknown` or unavailable.
@@ -214,9 +215,10 @@ deterministic. Both wait on the same suspended two-host LAB window.
 - **The queue metrics are not sampled** by this surface today (`not_sampled`).
 - **Not measured anywhere:** loss, jitter/impairment, RSS, the 60-minute run, real-engine tuples,
   delivered goodput for Streaming/Bulk, and any impact on co-running interactive flows.
-- **The pack is off by default and no profile is accepted as measured.** The `v0.4.0` gate is
+- **The pack is off by default and no profile is accepted as measured.** That gate is
   TP-3.x per-tuple two-host LAB evidence plus TP-4.1/TP-4.2's two-host LAB window, both suspended;
-  this page and the retired harness records do not substitute for them.
+  neither `v0.4.0` nor `v0.5.0` shipped a measured profile, and this page and the retired harness
+  records do not substitute for those runs.
 
 ## 8. Related documents
 
