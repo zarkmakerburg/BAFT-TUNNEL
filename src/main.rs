@@ -54,6 +54,7 @@ mod resume_tunnel;
 mod resume_wire;
 #[allow(dead_code)] // manifest API is consumed by packaging and the registry (ADR-0020)
 mod runtime_host;
+mod security_cli;
 mod session_status;
 mod setup;
 mod setup_helper;
@@ -147,6 +148,20 @@ enum Command {
         /// Permit a non-loopback --listen address (unauthenticated local clients can then use the tunnel).
         #[arg(long)]
         allow_non_loopback_listen: bool,
+    },
+    /// Trust state of the local agent's engine, read-only: the certificate and CRL states the agent
+    /// publishes on `GET /v1/security`, with the seconds it reports. Exits 0 healthy or warning,
+    /// 1 when a state needs action now, 2 when the agent did not publish a state this build reads.
+    Security {
+        /// Local agent origin; must be loopback.
+        #[arg(long, default_value = policy_cli::DEFAULT_AGENT)]
+        agent: String,
+        /// Agent token file (default: the installed agent's token).
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// Machine-readable output: the agent's object plus this command's ranking.
+        #[arg(long)]
+        json: bool,
     },
     /// Read-only checks of one config file on this host (PASS/WARNING/FAIL/UNKNOWN).
     Doctor {
@@ -922,6 +937,33 @@ async fn run() -> Result<()> {
                 },
             )
             .await
+        }
+        Command::Security {
+            agent,
+            token_file,
+            json,
+        } => {
+            let token = token_file.unwrap_or_else(|| PathBuf::from(policy_cli::DEFAULT_TOKEN));
+            let security = match security_cli::read(&agent, &token).await {
+                Ok(security) => security,
+                Err(error) => {
+                    // A read that did not happen is inconclusive, never a healthy report.
+                    eprintln!("security: {error:#}");
+                    std::process::exit(2);
+                }
+            };
+            let (level, findings) = security_cli::verdict(&security);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&security_cli::render_json(
+                        &security, level, &findings
+                    ))?
+                );
+            } else {
+                print!("{}", security_cli::render(&security, level, &findings));
+            }
+            std::process::exit(level.exit_code());
         }
         Command::Policy { command } => {
             if let PolicyCommand::Status(target) = &command {
