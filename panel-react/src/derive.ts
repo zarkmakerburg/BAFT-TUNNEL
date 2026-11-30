@@ -2,6 +2,7 @@
 // "healthy" is never inferred from a running process or an HTTP 200; unit evidence is the only source.
 import type { Loaded } from './api';
 import type { Lang, Vars } from './i18n';
+import { udpFailure } from './udp-view.mjs';
 
 export type Kind = 'ok' | 'warn' | 'bad' | 'unknown' | 'info';
 export type TFn = (key: string, vars?: Vars) => string;
@@ -114,6 +115,10 @@ export function warnings(d: Loaded, lang: Lang, t: TFn): Warning[] {
     out.push({ sev: 'warn', res: c.tunnel_id, text: t('alert.' + a.id, { p: fmtNum(lang, ev.availability_percent, 1), n: fmtNum(lang, ev.probes, 0) }), next: t('warn.avail.next'), href: '#/monitoring' });
   }
   if (d.traffic?.available && d.traffic.fresh === false) out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.stale'), next: t('warn.stale.next'), href: '#/diagnostics' });
+  // A datagram session the plane recorded as failed is a failure, not a detail: the Agent published
+  // the stage, so the alerts channel repeats it instead of leaving it to the card's fine print.
+  const udpFailed = udpFailure(s.udp);
+  if (udpFailed) out.push({ sev: 'bad', res: c.tunnel_id ?? 'UDP', text: t('warn.udp.fail', { stage: t('tier.' + udpFailed.stage) }), next: t('warn.udp.fail.next'), href: '#/diagnostics' });
   if (d.meta.audit === 'unavailable') out.push({ sev: 'info', res: 'Agent', text: t('warn.audit'), next: t('warn.audit.next'), href: '#/agent' });
   return out;
 }

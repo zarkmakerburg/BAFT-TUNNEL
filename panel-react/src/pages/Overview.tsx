@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../app';
 import { useData } from '../feed-context';
 import { ago, conf, fmtBytes, fmtNum, fmtTime, listenState, stats, tunnelState, udpState, warnings } from '../derive';
+import { udpFailure } from '../udp-view.mjs';
 import { Banner, Card, Empty, Ltr, Pill, Segmented, Table } from '../components/ui';
 import { Icon } from '../components/icons';
 import { NetMark } from '../components/mark';
@@ -48,6 +49,8 @@ export function Overview() {
   const ts = s.tunnel ? tunnelState(s.tunnel, t) : listenState(s, t);
   const udp = udpState(s.udp, t);
   const udpCounters = s.udp?.counters ?? null;
+  // The plane's own recorded failure stage (Agent field `udp.last_failure`), never a guess.
+  const udpFail = udpFailure(s.udp);
   const fresh = !c.tunnel_id;
   const trafficHistory: any[] = tr?.history ?? [];
   const rate = tr?.rate;
@@ -207,6 +210,11 @@ export function Overview() {
                   </div>
                 </div>
                 <p className="dash-note">{t('dash.udp.note', { n: fmtNum(lang, s.udp.sessions_active ?? 0, 0) })}</p>
+                <p className="dash-note">
+                  {t('ts.lastfail')}: {udpFail
+                    ? <><Pill kind="bad">{t('tier.' + udpFail.stage)}</Pill> {udpFail.at_unix == null ? t('unknown') : ago(lang, t, udpFail.at_unix)}</>
+                    : t('ts.nofail')}
+                </p>
               </>
             ) : <Empty kind="unavailable">{s.udp?.state === 'not-configured' ? t('dash.udp.off') : t('dash.udp.unknown')}</Empty>}
           </Card>
