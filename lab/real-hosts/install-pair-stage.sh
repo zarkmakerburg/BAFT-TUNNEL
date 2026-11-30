@@ -188,6 +188,21 @@ copy_to_host() {
 tunnel_unit="baft-tunnel@$INSTANCE.service"
 agent_unit="baft-tunnel-agent@$INSTANCE.service"
 
+# The root-only staging directory holds a private key until install.sh has copied it into the
+# instance credential; never leave it behind, including on a failed run.
+cleanup_remote_staging() {
+  local rc=$?
+  trap - EXIT
+  if [[ "${INSTALL_PAIR_KEEP_STAGING:-0}" != 1 ]]; then
+    for side in iran abroad; do
+      ssh_host "$side" "rm -rf '$REMOTE_BASE'" >/dev/null 2>&1 || true
+    done
+  fi
+  cleanup_local
+  exit "$rc"
+}
+trap cleanup_remote_staging EXIT
+
 run_inventory() {
   LAB_IRAN_HOST="$LAB_IRAN_HOST" LAB_ABROAD_HOST="$LAB_ABROAD_HOST" \
   LAB_IRAN_SSH_USER="$IRAN_USER" LAB_ABROAD_SSH_USER="$ABROAD_USER" \
@@ -285,7 +300,7 @@ if [[ "$MODE" == install ]]; then
     [[ "$side" == iran ]] && node=entry cfg=forward.json || { node=exit; cfg=serve.json; }
     ssh_host "$side" "install -d -m 0700 '$REMOTE_BASE' && test \$(stat -c '%U:%G:%a' '$REMOTE_BASE') = root:root:700" || true
     copy_to_host "$side" "$LOCAL_TMP/baft-tunnel" "$LOCAL_TMP/pkg.tgz" \
-      "$PKI_DIR/$node.key" "$PKI_DIR/pki/$node.crt" "$PKI_DIR/pki/ca.crt" "$PKI_DIR/pki/ca.crl" \
+      "$PKI_DIR/pki/$node.key" "$PKI_DIR/pki/$node.crt" "$PKI_DIR/pki/ca.crt" "$PKI_DIR/pki/ca.crl" \
       "$PKI_DIR/$cfg"
     remote_sha="$(ssh_host "$side" "sha256sum '$REMOTE_BASE/baft-tunnel' | cut -d' ' -f1")"
     [[ "$remote_sha" == "$CANDIDATE_BINARY_SHA256" ]] ||
