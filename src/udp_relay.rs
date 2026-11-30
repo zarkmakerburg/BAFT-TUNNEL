@@ -31,6 +31,7 @@
 //!    the protocol generation and both peer ids, and both sides refuse a mismatch before any
 //!    datagram is forwarded.
 
+use crate::session_status::Stage;
 use anyhow::{Context, Result, bail, ensure};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::client::WebPkiServerVerifier;
@@ -496,6 +497,10 @@ pub struct PlaneStatus {
     state: AtomicU64,
     sessions_active: AtomicU64,
     sessions_total: AtomicU64,
+    /// Stage of the most recent failed session attempt, recorded with the same names and the same
+    /// `{stage, at_unix}` shape as `last_failure.json`. A plane that keeps failing a handshake used
+    /// to be visible only on stderr, while `udp.json` said `listening`.
+    last_failure: Mutex<Option<(&'static str, u64)>>,
 }
 
 impl PlaneStatus {
@@ -505,11 +510,20 @@ impl PlaneStatus {
             state: AtomicU64::new(STATE_STARTING),
             sessions_active: AtomicU64::new(0),
             sessions_total: AtomicU64::new(0),
+            last_failure: Mutex::new(None),
         }
     }
 
     fn set_state(&self, state: u64) {
         self.state.store(state, Ordering::Relaxed);
+    }
+
+    /// Record the stage a datagram session failed at. Stages are `session_status::Stage`'s, so an
+    /// operator reads the same vocabulary the tunnel's `last_failure.json` uses; only the stage
+    /// name and the time are kept, never the error text (which may hold addresses).
+    fn record_failure(&self, stage: crate::session_status::Stage) {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((stage.as_str(), now_unix()));
     }
 
     fn session_started(&self) {
@@ -530,6 +544,11 @@ impl PlaneStatus {
 
     /// The published document. Pure, so a test can assert every field without sockets.
     fn body(&self, counters: &Counters, sampled: u64) -> serde_json::Value {
+        let last_failure = self
+            .last_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(stage, at_unix)| serde_json::json!({"stage": stage, "at_unix": at_unix}));
         serde_json::json!({
             "udp_version": 1,
             "pid": process_id(),
@@ -551,6 +570,7 @@ impl PlaneStatus {
             "dropped_no_session": counters.dropped_no_session,
             "refused_flows": counters.refused_flows,
             "last_activity_unix": (counters.last_activity > 0).then_some(counters.last_activity),
+            "last_failure": last_failure,
             "max_datagram_bytes": MAX_DATAGRAM,
             "max_payload_bytes": MAX_PAYLOAD,
             "sampled_unix": sampled,
@@ -606,6 +626,17 @@ fn spawn_publisher(
             dir,
             shutdown.clone(),
         ));
+    }
+}
+
+/// Counts one authorized datagram session for as long as it lives. Created only after the peer's
+/// hello is authorized, so `sessions_total` counts authorized sessions and a failed handshake no
+/// longer flashes `serving` or inflates the total.
+struct SessionFinish(Arc<PlaneStatus>);
+
+impl Drop for SessionFinish {
+    fn drop(&mut self) {
+        self.0.session_finished();
     }
 }
 
@@ -723,17 +754,17 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                         Err(_) => return,
                     };
                     let since = counters.snapshot();
-                    plane.session_started();
                     let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
                         Ok(Ok(connection)) => {
-                            serve_session(connection, &params, counters.clone()).await
+                            serve_session(connection, &params, counters.clone(), plane.clone()).await
                         }
-                        Ok(Err(error)) => Err(anyhow::anyhow!("handshake failed: {error}")),
+                        Ok(Err(error)) => Err(anyhow::anyhow!("handshake failed: {error}")
+                            .context(Stage::SecureChannel)),
                         Err(_) => Err(anyhow::anyhow!(
                             "handshake did not complete within {HANDSHAKE_TIMEOUT:?}"
-                        )),
+                        )
+                        .context(Stage::SecureChannel)),
                     };
-                    plane.session_finished();
                     drop(pending_permit);
                     {
                         let mut counts = per_ip.lock().expect("per-ip map");
@@ -746,6 +777,11 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                     }
                     eprintln!("{}", counters.summary(index, &since));
                     if let Err(error) = result {
+                        // The same stage names the tunnel's `last_failure.json` uses, published in
+                        // `udp.json` so a failing datagram plane is not stderr-only.
+                        if let Some(stage) = error.downcast_ref::<Stage>() {
+                            plane.record_failure(*stage);
+                        }
                         eprintln!("udp carrier session {index} ended: {error:#}");
                     }
                     drop(permit);
@@ -762,18 +798,21 @@ async fn serve_session(
     connection: quinn::Connection,
     params: &ServeParams,
     stats: Arc<SessionStats>,
+    plane: Arc<PlaneStatus>,
 ) -> Result<()> {
-    verify_peer_pin(&connection, &params.peer_fingerprint)?;
+    verify_peer_pin(&connection, &params.peer_fingerprint).context(Stage::Identity)?;
     let (mut send, mut recv) = connection
         .accept_bi()
         .await
+        .context(Stage::SecureChannel)
         .context("accept the control hello stream")?;
     let request = recv
         .read_to_end(MAX_HELLO)
         .await
+        .context(Stage::SecureChannel)
         .context("read the control hello")?;
-    let hello = decode_hello(&request)?;
-    authorize_client_hello(&hello, params)?;
+    let hello = decode_hello(&request).context(Stage::Authorization)?;
+    authorize_client_hello(&hello, params).context(Stage::Authorization)?;
     let reply = Hello {
         role: Role::Server,
         tunnel_id: &params.tunnel_id,
@@ -784,8 +823,13 @@ async fn serve_session(
     };
     send.write_all(&encode_hello(&reply)?)
         .await
+        .context(Stage::SecureChannel)
         .context("write the control hello reply")?;
     send.finish().context("finish the control hello")?;
+    // The hello is authorized and answered: this is a session. The guard keeps `session_finished`
+    // on every exit path, and a handshake that failed before this point never counts as one.
+    plane.session_started();
+    let _finish = SessionFinish(plane);
     eprintln!(
         "udp carrier: session authorized tunnel={} direction={} peer={}",
         params.tunnel_id,
@@ -1087,6 +1131,12 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                                 counters
                                     .dropped_no_session
                                     .fetch_add(1, Ordering::Relaxed);
+                                // Record the failing stage the way the tunnel does, so a plane that
+                                // cannot establish a session is visible in `udp.json` and not only
+                                // on stderr.
+                                if let Some(stage) = error.downcast_ref::<Stage>() {
+                                    plane.record_failure(*stage);
+                                }
                                 eprintln!(
                                     "udp carrier: session to {} failed: {error:#}; retrying in {backoff_ms} ms",
                                     params.remote
@@ -1187,9 +1237,11 @@ async fn connect_session(
         .with_context(|| format!("dial udp carrier peer {}", params.remote))?;
     let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting)
         .await
+        .context(Stage::SecureChannel)
         .context("udp carrier handshake timed out")?
+        .context(Stage::SecureChannel)
         .context("udp carrier handshake failed")?;
-    verify_peer_pin(&connection, &params.peer_fingerprint)?;
+    verify_peer_pin(&connection, &params.peer_fingerprint).context(Stage::Identity)?;
     let mut nonce = [0_u8; NONCE_LEN];
     for (index, byte) in nonce.iter_mut().enumerate() {
         *byte = (std::time::SystemTime::now()
@@ -1202,6 +1254,7 @@ async fn connect_session(
     let (mut send, mut recv) = connection
         .open_bi()
         .await
+        .context(Stage::Authorization)
         .context("open the control hello stream")?;
     let hello = Hello {
         role: Role::Client,
@@ -1213,44 +1266,52 @@ async fn connect_session(
     };
     send.write_all(&encode_hello(&hello)?)
         .await
+        .context(Stage::Authorization)
         .context("write the control hello")?;
-    send.finish().context("finish the control hello")?;
+    send.finish()
+        .context(Stage::Authorization)
+        .context("finish the control hello")?;
     let reply = recv
         .read_to_end(MAX_HELLO)
         .await
+        .context(Stage::Authorization)
         .context("read the control hello reply")?;
-    let reply = decode_hello(&reply)?;
-    ensure!(
-        reply.role == Role::Server,
-        "the serving side answered with a {:?} hello",
-        reply.role
-    );
-    ensure!(
-        reply.tunnel_id == params.tunnel_id,
-        "hello reply tunnel id {} does not match {}",
-        reply.tunnel_id,
-        params.tunnel_id
-    );
-    ensure!(
-        reply.peer_id == params.peer_id,
-        "hello reply peer id {} does not match {}",
-        reply.peer_id,
-        params.peer_id
-    );
-    ensure!(
-        reply.protocol_version == params.protocol_version,
-        "hello reply protocol {} does not match {}",
-        reply.protocol_version,
-        params.protocol_version
-    );
-    ensure!(
-        reply.reverse == params.reverse,
-        "hello reply direction does not match the configured direction"
-    );
-    ensure!(
-        reply.nonce == nonce,
-        "hello reply did not echo this session's nonce"
-    );
+    let reply = decode_hello(&reply).context(Stage::Authorization)?;
+    let checks = (|| -> Result<()> {
+        ensure!(
+            reply.role == Role::Server,
+            "the serving side answered with a {:?} hello",
+            reply.role
+        );
+        ensure!(
+            reply.tunnel_id == params.tunnel_id,
+            "hello reply tunnel id {} does not match {}",
+            reply.tunnel_id,
+            params.tunnel_id
+        );
+        ensure!(
+            reply.peer_id == params.peer_id,
+            "hello reply peer id {} does not match {}",
+            reply.peer_id,
+            params.peer_id
+        );
+        ensure!(
+            reply.protocol_version == params.protocol_version,
+            "hello reply protocol {} does not match {}",
+            reply.protocol_version,
+            params.protocol_version
+        );
+        ensure!(
+            reply.reverse == params.reverse,
+            "hello reply direction does not match the configured direction"
+        );
+        ensure!(
+            reply.nonce == nonce,
+            "hello reply did not echo this session's nonce"
+        );
+        Ok(())
+    })();
+    checks.context(Stage::Authorization)?;
 
     let (outbound, mut outbound_rx) = mpsc::channel::<(u32, u64, Vec<u8>)>(SESSION_QUEUE);
     let (reply_tx, reply_rx) = mpsc::channel::<(u32, Vec<u8>)>(SESSION_QUEUE);
@@ -1382,6 +1443,7 @@ mod tests {
         assert_eq!(idle["state"], "starting");
         assert_eq!(idle["sessions_active"], 0);
         assert_eq!(idle["last_activity_unix"], serde_json::Value::Null);
+        assert_eq!(idle["last_failure"], serde_json::Value::Null);
         assert_eq!(idle["max_payload_bytes"], MAX_PAYLOAD);
 
         plane.set_state(STATE_LISTENING);
@@ -1410,6 +1472,96 @@ mod tests {
             plane.body(&counters.snapshot(), 1_200)["state"],
             "listening"
         );
+
+        // A failure is published with the tunnel's own stage vocabulary and nothing else: no
+        // error text, no address, and the healthy counters are untouched.
+        plane.record_failure(Stage::Identity);
+        let failed = plane.body(&counters.snapshot(), 1_300);
+        assert_eq!(failed["last_failure"]["stage"], "identity");
+        assert!(failed["last_failure"]["at_unix"].as_u64().unwrap() > 0);
+        assert_eq!(failed["state"], "listening");
+        assert_eq!(failed["sessions_total"], 1);
+        let text = failed.to_string();
+        for absent in ["127.0.0.1", "target", "peer_id", "tunnel", "failed:"] {
+            assert!(!text.contains(absent), "{absent} leaked into udp.json");
+        }
+    }
+
+    /// A real handshake that fails identity must be recorded at that stage and must not be counted
+    /// as a session, so `udp.json` cannot say `serving` (or grow `sessions_total`) for a plane whose
+    /// peer never authenticated. Before the plane published failures, this ran to stderr only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_handshake_is_recorded_and_never_counted_as_a_session() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-pin-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let other_cert = self_signed(&dir, "other");
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let exit_address = probe.local_addr().expect("probe address");
+        drop(probe);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: "127.0.0.1:9".parse().unwrap(),
+            tunnel_id: "pin-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(self_signed(&dir, "entry").as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            shutdown: shutdown_rx,
+        }));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        // The forwarding side expects a pin that is not the certificate the exit side presents.
+        let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client");
+        let params = ForwardParams {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "pin-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(other_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            shutdown: watch::channel(false).1,
+        };
+        let config =
+            client_config(&params.cert, &params.key, &params.ca, None).expect("client cfg");
+        let counters = Arc::new(SessionStats::default());
+        let error = match connect_session(&endpoint, &params, config, &counters).await {
+            Ok(_) => panic!("a pin mismatch must fail the session"),
+            Err(error) => error,
+        };
+        let plane = PlaneStatus::new("forward");
+        plane.set_state(STATE_LISTENING);
+        if let Some(stage) = error.downcast_ref::<Stage>() {
+            plane.record_failure(*stage);
+        } else {
+            panic!("the failure carries no stage: {error:#}");
+        }
+        let body = plane.body(&counters.snapshot(), now_unix());
+        assert_eq!(body["last_failure"]["stage"], "identity");
+        assert!(body["last_failure"]["at_unix"].as_u64().unwrap() > 0);
+        assert_eq!(body["sessions_total"], 0);
+        assert_eq!(body["sessions_active"], 0);
+        assert_eq!(body["state"], "listening");
+
+        endpoint.close(0_u32.into(), b"done");
+        serve_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = exit_cert;
     }
 
     #[test]

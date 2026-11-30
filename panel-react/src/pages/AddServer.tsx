@@ -4,8 +4,8 @@ import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
 import { actionOutcome } from '../enroll-action.mjs';
 import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
+import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
-interface Offer { id: string; node_id: string; state: string; fingerprint?: string | null; expires?: number; unlisted?: boolean }
 interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
 const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown', expired: 'warn', unlisted: 'unknown' };
 
@@ -13,23 +13,25 @@ const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirma
 export function AddServer() {
   const { t, call, toast } = useApp();
   const [nodeId, setNodeId] = useState('');
-  const [offers, setOffers] = useState<Offer[] | null>(null);
+  // Only what the Agent actually answered: `ok`, `unavailable` (404, no enrollment interface) or
+  // `error`. A failed read keeps the last list but labels it stale; it never reads as "no offers".
+  const [list, setList] = useState<OffersList>({ status: 'loading', offers: null, why: '' });
   const [secrets, setSecrets] = useState<Secrets | null>(null);
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    try {
-      const r = await call('GET', '/v1/fleet/enroll');
-      if (r.status === 200 && Array.isArray(r.body?.offers)) {
-        const fresh = withExpiry((r.body.offers as Offer[]), Math.floor(Date.now() / 1000));
-        setOffers((prev) => offersWithHistory(fresh, prev));
-      } else if (r.status === 404) {
-        setOffers(null);
-      }
-      // Any other answer keeps the last list: a failed read is not an empty fleet.
-    } catch { /* keep the last list */ }
+    // No answer at all (Agent down, request aborted) is a failure to report, not an empty fleet.
+    const r = await call('GET', '/v1/fleet/enroll').catch(() => null);
+    setList((prev) => {
+      const next = offersFrom(r, prev);
+      if (next.status !== 'ok' || !next.offers) return next;
+      // A successful read also ages each row against `expires` and keeps a row the Agent no
+      // longer lists as unlisted, so a cancel is not read as the node having vanished.
+      const fresh = withExpiry(next.offers, Math.floor(Date.now() / 1000));
+      return { ...next, offers: offersWithHistory(fresh, prev.offers) };
+    });
   }, [call]);
   useEffect(() => {
     void refresh();
@@ -69,9 +71,18 @@ export function AddServer() {
     void refresh();
   };
 
-  if (offers === null && !secrets) return <p className="muted">{t('fleet.add.unavail')}</p>;
+  if (list.status === 'loading') return <p className="muted">{t('fleet.add.loading')}</p>;
+  if (list.status === 'unavailable' && !secrets) return <p className="muted">{t('fleet.add.unavail')}</p>;
+  const offers = list.offers ?? [];
   return (
     <div className="stack">
+      {list.status === 'error' && (
+        <Banner kind="bad" title={t('fleet.add.loadfail', { why: list.why || t('fail') })}
+          action={<button type="button" className="ghost" onClick={() => void refresh()}>{t('ui.retry')}</button>}>
+          {/* A kept list is only named if there is one; an empty last read has nothing to show. */}
+          {offers.length > 0 && <p className="sub"><Pill kind="warn">{t('stale')}</Pill> {t('fleet.add.stale')}</p>}
+        </Banner>
+      )}
       {err && <Banner kind="warn">{err}</Banner>}
       <Field label={t('fleet.add.nodeid')} hint={t('fleet.add.nodeid.hint')}>
         {(p) => <input {...p} dir="ltr" value={nodeId} autoComplete="off" onChange={(e) => setNodeId(e.target.value.toLowerCase())} />}
@@ -85,7 +96,7 @@ export function AddServer() {
           <div className="row"><Ltr><code>{secrets.nonce}</code></Ltr><CopyButton text={secrets.nonce} label={t('fleet.add.copy.nonce')} /></div>
         </Banner>
       )}
-      {offers && offers.length > 0 && (
+      {offers.length > 0 && (
         <ul className="list">
           {offers.map((o) => (
             <li key={o.id}>

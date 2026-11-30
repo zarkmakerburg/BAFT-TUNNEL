@@ -24,7 +24,9 @@ tokio = { version = "1.48", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-yamux = "0.3.20"
 zeroize = "1.9.1"
-x509-parser = "=0.16.0"
+# `verify` enables signature verification with `ring`, already in the graph for rustls; it lets
+# `doctor` prove the leaf was signed by the configured CA and that the CRL was signed too.
+x509-parser = { version = "=0.16.0", features = ["verify"] }
 quinn = { version = "0.11.12", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 
 [features]

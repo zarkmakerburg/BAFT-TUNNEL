@@ -3975,6 +3975,9 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             "refused_flows": udp["refused_flows"],
         },
         "last_activity_unix": udp["last_activity_unix"],
+        // The stage of the last failed datagram session, in the same `{stage, at_unix}` shape and
+        // vocabulary as the tunnel's `last_failure`. Null means this plane has not recorded one.
+        "last_failure": udp["last_failure"],
         "max_datagram_bytes": udp["max_datagram_bytes"],
         "max_payload_bytes": udp["max_payload_bytes"],
         "sampled_unix": sampled,
@@ -5107,11 +5110,34 @@ mod tests {
         assert_eq!(payload["udp"]["sessions_total"], 3);
         assert_eq!(payload["udp"]["counters"]["received"], 9);
         assert_eq!(payload["udp"]["counters"]["replied"], 7);
+        assert_eq!(payload["udp"]["last_failure"], Value::Null);
         assert!(payload["udp"]["age_s"].as_u64().unwrap() < 5);
         assert!(
             !payload.to_string().contains("192.0.2.1"),
             "addresses stay out"
         );
+
+        // A plane that keeps failing a handshake publishes the failing stage in the same shape as
+        // the tunnel's `last_failure`; the status surface must report it, not just "listening".
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "listening", "sessions_active": 0, "sessions_total": 0,
+                "received": 0, "forwarded": 0, "replied": 0, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 3,
+                "refused_flows": 0, "last_activity_unix": Value::Null,
+                "last_failure": {"stage": "identity", "at_unix": now},
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["state"], "listening");
+        assert_eq!(payload["udp"]["last_failure"]["stage"], "identity");
+        assert_eq!(payload["udp"]["last_failure"]["at_unix"], now);
+        assert_eq!(payload["udp"]["counters"]["dropped_no_session"], 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,6 +3,9 @@
 # A stub agent mimics the real agent's contract (loopback Host check, /v1/health open, /v1/status 401 without token).
 # systemctl and certbot are shimmed: this proves nginx config, own-CA issuance, auth pass-through, idempotence and
 # rollback. It does NOT prove a real Let's Encrypt issuance (needs a public domain) - see ADR-0033.
+# With PEBBLE_CA set (CI) the same script also runs real, unshimmed certbot against a local Pebble ACME test CA:
+# webroot challenge through nginx, issuance, install, auth pass-through, a re-run that keeps the issued certificate,
+# and - with PEBBLE_FAIL_DIR - a real validation failure that exits non-zero and rolls the HTTPS change back.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 SCRIPT="$ROOT/scripts/panel-https.sh"
@@ -19,7 +22,8 @@ cleanup() {
   PATH="$BIN:$PATH" bash "$SCRIPT" --remove >/dev/null 2>&1 || true
   nginx -s quit 2>/dev/null || true; sleep 0.5; rm -f /run/nginx.pid
   sed -i '/panel.baft.test/d' /etc/hosts 2>/dev/null || true
-  rm -rf "$T" /etc/baft-tunnel-https /var/lib/baft-tunnel-https /etc/letsencrypt/live/baft-tunnel-panel
+  rm -rf "$T" /etc/baft-tunnel-https /var/lib/baft-tunnel-https \
+    /etc/letsencrypt/live/baft-tunnel-panel /etc/letsencrypt/archive/baft-tunnel-panel /etc/letsencrypt/renewal/baft-tunnel-panel.conf
 }
 trap cleanup EXIT
 cat >"$BIN/systemctl" <<'SH'
@@ -108,15 +112,24 @@ grep -q 'Let.s Encrypt STAGING' <<<"$OUT" || fail "staging label missing"
 grep -q 'acme-challenge' /etc/nginx/conf.d/baft-tunnel-panel.conf || fail "acme location missing"
 [[ "$(curl -sS --noproxy "*" --max-time 10 -o /dev/null -w '%{http_code}' --connect-to panel.baft.test:80:127.0.0.1:80 http://panel.baft.test/x)" == 301 ]] || fail "http does not redirect"
 # 4b. real certbot + real ACME protocol against a local Pebble test CA (CI only; set PEBBLE_CA=<minica pem>).
-# Proves the webroot challenge through nginx, issuance, install and the renewal dry run; it is not Let's Encrypt itself.
+# It is not Let's Encrypt itself, and a public issuance still needs an owner domain.
 if [[ -n "${PEBBLE_CA:-}" ]]; then
   run --remove >/dev/null || fail "remove before pebble"
-  rm -rf /etc/letsencrypt/live/baft-tunnel-panel /etc/letsencrypt/archive/baft-tunnel-panel /etc/letsencrypt/renewal/baft-tunnel-panel.conf
+  LIVE=/etc/letsencrypt/live/baft-tunnel-panel
+  rm -rf "$LIVE" /etc/letsencrypt/archive/baft-tunnel-panel /etc/letsencrypt/renewal/baft-tunnel-panel.conf
   RC="$(command -v certbot)" || fail "real certbot missing"
+  # Unshimmed: the real certbot speaks the real ACME protocol. Only the directory URL and the CA bundle it trusts
+  # point at the local test server; CB_SERVER selects another directory for the validation-failure scenario.
   cat >"$BIN/certbot" <<SH
 #!/bin/sh
 export REQUESTS_CA_BUNDLE="$PEBBLE_CA"
-exec "$RC" "\$@" --server https://localhost:14000/dir
+set -- "\$@" --server "\${CB_SERVER:-https://localhost:14000/dir}"
+# CB_CONFIG_DIR gives one run its own certbot state: with the lineage already on disk, certbot answers "not yet
+# due for renewal" and never reaches the CA, so the failure scenario has to ask from a clean state.
+if [ -n "\${CB_CONFIG_DIR:-}" ]; then
+  set -- "\$@" --config-dir "\$CB_CONFIG_DIR/config" --work-dir "\$CB_CONFIG_DIR/work" --logs-dir "\$CB_CONFIG_DIR/logs"
+fi
+exec "$RC" "\$@"
 SH
   chmod +x "$BIN/certbot"
   curl -sS --max-time 15 --cacert "$PEBBLE_CA" https://localhost:15000/roots/0 -o "$T/pebble-root.pem" || fail "cannot fetch the Pebble root"
@@ -126,13 +139,67 @@ SH
     echo "--- hosts"; grep baft.test /etc/hosts; echo "--- listeners"; ss -ltn | grep -E ':(80|8443) ' || true
     echo "--- nginx conf"; cat /etc/nginx/conf.d/baft-tunnel-panel.conf 2>/dev/null | head -30
     fail "pebble domain install"; }
-  [[ -s /etc/letsencrypt/live/baft-tunnel-panel/fullchain.pem ]] || fail "no certificate issued by pebble"
-  ISS="$(openssl x509 -in /etc/letsencrypt/live/baft-tunnel-panel/fullchain.pem -noout -issuer)"
+  # 1. issuance really came from the ACME server, for this name, with a chain that verifies and a root-only key.
+  [[ -s "$LIVE/fullchain.pem" && -s "$LIVE/privkey.pem" ]] || fail "no certificate issued by pebble"
+  ISS="$(openssl x509 -in "$LIVE/fullchain.pem" -noout -issuer)"
   grep -qi pebble <<<"$ISS" || fail "unexpected issuer: $ISS"
-  SERVED="$(echo | openssl s_client -connect "127.0.0.1:$HP" -servername panel.baft.test 2>/dev/null | openssl x509 -noout -issuer)"
-  grep -qi pebble <<<"$SERVED" || fail "nginx does not serve the issued certificate: $SERVED"
-  CODE="$(command curl -sS --noproxy "*" --cacert "$T/pebble-root.pem" --max-time 10 -H "Cookie: baft_gate=$(cat /var/lib/baft-tunnel-https/gate)" -o /dev/null -w '%{http_code}' --connect-to "panel.baft.test:$HP:127.0.0.1:$HP" "https://panel.baft.test:$HP/" 2>&1)" || true
-  [[ "$CODE" == 200 ]] || fail "panel not served over the issued certificate (got: $CODE)"
+  openssl x509 -in "$LIVE/fullchain.pem" -noout -checkhost panel.baft.test | grep -q 'does match' ||
+    fail "the issued certificate is not for panel.baft.test"
+  openssl verify -CAfile "$T/pebble-root.pem" -untrusted "$LIVE/chain.pem" "$LIVE/cert.pem" >/dev/null 2>&1 ||
+    fail "the issued chain does not verify against the Pebble root"
+  [[ "$(stat -Lc %a "$LIVE/privkey.pem")" == 600 ]] || fail "the issued private key is not 0600"
+  # 2. nginx was reloaded onto exactly that certificate.
+  FP1="$(openssl x509 -in "$LIVE/fullchain.pem" -noout -fingerprint -sha256)"
+  SERVED="$(echo | openssl s_client -connect "127.0.0.1:$HP" -servername panel.baft.test 2>/dev/null | openssl x509 -noout -fingerprint -sha256)"
+  [[ "$SERVED" == "$FP1" ]] || fail "nginx does not serve the issued certificate: $SERVED"
+  # 3. auth pass-through over the issued certificate, not only the own-CA one.
+  GATE2="$(cat /var/lib/baft-tunnel-https/gate)"
+  pcurl() { command curl -sS --noproxy "*" --max-time 10 --cacert "$T/pebble-root.pem" --connect-to "panel.baft.test:$HP:127.0.0.1:$HP" "$@"; }
+  [[ "$(pcurl -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/v1/health" 2>/dev/null || true)" == 404 ]] ||
+    fail "the panel is reachable without the web path over the issued certificate"
+  [[ "$(pcurl -H "Cookie: baft_gate=$GATE2" -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/v1/health" 2>/dev/null || true)" == 200 ]] ||
+    fail "health is not served over the issued certificate"
+  [[ "$(pcurl -H "Cookie: baft_gate=$GATE2" -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/" 2>/dev/null || true)" == 200 ]] ||
+    fail "the panel page is not served over the issued certificate"
+  [[ "$(pcurl -H "Cookie: baft_gate=$GATE2" -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/v1/status" 2>/dev/null || true)" == 401 ]] ||
+    fail "authentication is not enforced over the issued certificate"
+  # 4. a re-run keeps the valid certificate instead of issuing another one, and keeps serving it.
+  OUT="$(run --domain panel.baft.test --email ops@example.com)" || { echo "$OUT"; fail "pebble re-run"; }
+  [[ "$FP1" == "$(openssl x509 -in "$LIVE/fullchain.pem" -noout -fingerprint -sha256)" ]] ||
+    fail "the re-run replaced a certificate that was still valid"
+  served=0
+  for _ in 1 2 3 4 5; do
+    [[ "$(pcurl -H "Cookie: baft_gate=$GATE2" -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/" 2>/dev/null || true)" == 200 ]] && { served=1; break; }
+    sleep 1
+  done
+  (( served == 1 )) || fail "the panel is not served after the re-run"
+  # 5. a real validation failure (PEBBLE_FAIL_DIR: an ACME directory whose http-01 port answers nothing) must exit
+  #    non-zero, say why, restore the previous HTTPS config byte for byte and leave the issued certificate intact.
+  if [[ -n "${PEBBLE_FAIL_DIR:-}" ]]; then
+    cp -p /etc/nginx/conf.d/baft-tunnel-panel.conf "$T/conf.pebble"
+    RC_FAIL=0
+    OUT="$(CB_SERVER="$PEBBLE_FAIL_DIR" CB_CONFIG_DIR="$T/fail-certbot" run --domain panel.baft.test --email ops@example.com 2>&1)" || RC_FAIL=$?
+    (( RC_FAIL != 0 )) || fail "a failed ACME validation was reported as success"
+    grep -q 'certificate request failed' <<<"$OUT" || fail "no clear ACME failure message: $(tail -n 3 <<<"$OUT")"
+    # The installer prints certbot's stderr, which only says "Some challenges have failed"; the authorization
+    # detail is in certbot's own log. Require the CA's own problem document (`urn:ietf:params:acme:error:...`),
+    # not a challenge path: certbot logs `acme-challenge` while it prepares the token, so a local write failure
+    # would satisfy that alone and the rollback would "pass" for the wrong reason.
+    CBFAIL_LOG="$T/fail-certbot/logs/letsencrypt.log"
+    grep -q 'acme:error' "$CBFAIL_LOG" 2>/dev/null ||
+      fail "the ACME server reported no error for a rejected challenge (nothing in $CBFAIL_LOG)"
+    grep -q 'rolling back' <<<"$OUT" || fail "the failure was not rolled back"
+    cmp -s "$T/conf.pebble" /etc/nginx/conf.d/baft-tunnel-panel.conf || fail "rollback did not restore the previous HTTPS config"
+    [[ ! -e /etc/nginx/conf.d/baft-tunnel-panel.conf.new ]] || fail "a half-written config was left behind"
+    [[ "$FP1" == "$(openssl x509 -in "$LIVE/fullchain.pem" -noout -fingerprint -sha256)" ]] || fail "the failed run damaged the issued certificate"
+    served=0
+    for _ in 1 2 3 4 5; do
+      [[ "$(pcurl -H "Cookie: baft_gate=$GATE2" -o /dev/null -w '%{http_code}' "https://panel.baft.test:$HP/" 2>/dev/null || true)" == 200 ]] && { served=1; break; }
+      sleep 1
+    done
+    (( served == 1 )) || fail "the panel is not served after the rollback"
+    echo "PEBBLE_ROLLBACK=PASS"
+  fi
   unset CURL_CA_BUNDLE
   echo "PEBBLE_ACME=PASS ($ISS)"
 fi
