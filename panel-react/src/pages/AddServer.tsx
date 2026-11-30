@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
+import { actionOutcome } from '../enroll-action.mjs';
+import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
 
-interface Offer { id: string; node_id: string; state: string; fingerprint?: string | null; expires?: number }
+interface Offer { id: string; node_id: string; state: string; fingerprint?: string | null; expires?: number; unlisted?: boolean }
 interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
-const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown' };
+const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown', expired: 'warn', unlisted: 'unknown' };
 
 /** Add server, Path A (ADR-0051): one-time offer, the operator types the fingerprint the new node prints. Secrets are shown once. */
 export function AddServer() {
@@ -20,7 +22,13 @@ export function AddServer() {
   const refresh = useCallback(async () => {
     try {
       const r = await call('GET', '/v1/fleet/enroll');
-      setOffers(r.status === 200 && Array.isArray(r.body?.offers) ? r.body.offers : r.status === 404 ? null : []);
+      if (r.status === 200 && Array.isArray(r.body?.offers)) {
+        const fresh = withExpiry((r.body.offers as Offer[]), Math.floor(Date.now() / 1000));
+        setOffers((prev) => offersWithHistory(fresh, prev));
+      } else if (r.status === 404) {
+        setOffers(null);
+      }
+      // Any other answer keeps the last list: a failed read is not an empty fleet.
     } catch { /* keep the last list */ }
   }, [call]);
   useEffect(() => {
@@ -44,14 +52,20 @@ export function AddServer() {
     setBusy(true);
     try {
       const r = await call('POST', '/v1/fleet/enroll/confirm', { id: o.id, fingerprint: (typed[o.id] ?? '').trim() });
-      if (r.status === 200) toast(t('fleet.add.done'), 'ok');
-      else toast(r.status === 503 ? t('fleet.add.nosigner') : why(r), 'bad');
+      const out = actionOutcome(r);
+      if (out.ok) toast(t('fleet.add.done'), 'ok');
+      else toast(r.status === 503 ? t('fleet.add.nosigner') : out.reason, 'bad');
     } catch { toast(t('fail'), 'bad'); }
     setBusy(false);
     void refresh();
   };
   const deny = async (o: Offer) => {
-    try { await call('POST', '/v1/fleet/enroll/deny', { id: o.id }); } catch { toast(t('fail'), 'bad'); }
+    setBusy(true);
+    try {
+      const out = actionOutcome(await call('POST', '/v1/fleet/enroll/deny', { id: o.id }));
+      toast(out.ok ? t('fleet.add.denied') : out.reason, out.ok ? 'ok' : 'bad');
+    } catch { toast(t('fail'), 'bad'); }
+    setBusy(false);
     void refresh();
   };
 
@@ -77,6 +91,8 @@ export function AddServer() {
             <li key={o.id}>
               <div className="row"><Ltr>{o.node_id}</Ltr> <Pill kind={KIND[o.state] ?? 'unknown'}>{t('fleet.enr.' + (KIND[o.state] ? o.state : 'closed'))}</Pill></div>
               {o.state === 'waiting-for-node' && <p className="muted">{t('fleet.enr.waiting')}</p>}
+              {o.state === 'expired' && <p className="muted">{t('fleet.enr.expired.hint')}</p>}
+              {o.state === 'unlisted' && <p className="muted">{t('fleet.enr.unlisted.hint')}</p>}
               {o.state === 'needs-confirmation' && (
                 <>
                   <p className="muted">{t('fleet.enr.type')}</p>
@@ -88,7 +104,7 @@ export function AddServer() {
                 </>
               )}
               {(o.state === 'waiting-for-node' || o.state === 'needs-confirmation') && (
-                <button type="button" className="ghost" onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
+                <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
           ))}
