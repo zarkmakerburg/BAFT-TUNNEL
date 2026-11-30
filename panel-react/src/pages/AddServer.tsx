@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
+import { actionOutcome } from '../enroll-action.mjs';
+import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
 import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
 interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
-const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown' };
+const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown', expired: 'warn', unlisted: 'unknown' };
 
 /** Add server, Path A (ADR-0051): one-time offer, the operator types the fingerprint the new node prints. Secrets are shown once. */
 export function AddServer() {
@@ -22,7 +24,14 @@ export function AddServer() {
   const refresh = useCallback(async () => {
     // No answer at all (Agent down, request aborted) is a failure to report, not an empty fleet.
     const r = await call('GET', '/v1/fleet/enroll').catch(() => null);
-    setList((prev) => offersFrom(r, prev));
+    setList((prev) => {
+      const next = offersFrom(r, prev);
+      if (next.status !== 'ok' || !next.offers) return next;
+      // A successful read also ages each row against `expires` and keeps a row the Agent no
+      // longer lists as unlisted, so a cancel is not read as the node having vanished.
+      const fresh = withExpiry(next.offers, Math.floor(Date.now() / 1000));
+      return { ...next, offers: offersWithHistory(fresh, prev.offers) };
+    });
   }, [call]);
   useEffect(() => {
     void refresh();
@@ -45,14 +54,20 @@ export function AddServer() {
     setBusy(true);
     try {
       const r = await call('POST', '/v1/fleet/enroll/confirm', { id: o.id, fingerprint: (typed[o.id] ?? '').trim() });
-      if (r.status === 200) toast(t('fleet.add.done'), 'ok');
-      else toast(r.status === 503 ? t('fleet.add.nosigner') : why(r), 'bad');
+      const out = actionOutcome(r);
+      if (out.ok) toast(t('fleet.add.done'), 'ok');
+      else toast(r.status === 503 ? t('fleet.add.nosigner') : out.reason, 'bad');
     } catch { toast(t('fail'), 'bad'); }
     setBusy(false);
     void refresh();
   };
   const deny = async (o: Offer) => {
-    try { await call('POST', '/v1/fleet/enroll/deny', { id: o.id }); } catch { toast(t('fail'), 'bad'); }
+    setBusy(true);
+    try {
+      const out = actionOutcome(await call('POST', '/v1/fleet/enroll/deny', { id: o.id }));
+      toast(out.ok ? t('fleet.add.denied') : out.reason, out.ok ? 'ok' : 'bad');
+    } catch { toast(t('fail'), 'bad'); }
+    setBusy(false);
     void refresh();
   };
 
@@ -87,6 +102,8 @@ export function AddServer() {
             <li key={o.id}>
               <div className="row"><Ltr>{o.node_id}</Ltr> <Pill kind={KIND[o.state] ?? 'unknown'}>{t('fleet.enr.' + (KIND[o.state] ? o.state : 'closed'))}</Pill></div>
               {o.state === 'waiting-for-node' && <p className="muted">{t('fleet.enr.waiting')}</p>}
+              {o.state === 'expired' && <p className="muted">{t('fleet.enr.expired.hint')}</p>}
+              {o.state === 'unlisted' && <p className="muted">{t('fleet.enr.unlisted.hint')}</p>}
               {o.state === 'needs-confirmation' && (
                 <>
                   <p className="muted">{t('fleet.enr.type')}</p>
@@ -98,7 +115,7 @@ export function AddServer() {
                 </>
               )}
               {(o.state === 'waiting-for-node' || o.state === 'needs-confirmation') && (
-                <button type="button" className="ghost" onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
+                <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
           ))}
