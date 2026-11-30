@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
+import { actionOutcome } from '../enroll-action.mjs';
 import type { Kind } from '../derive';
 
 interface Offer { id: string; node_id: string; state: string; fingerprint?: string | null; expires?: number }
@@ -51,7 +52,12 @@ export function AddServer() {
     void refresh();
   };
   const deny = async (o: Offer) => {
-    try { await call('POST', '/v1/fleet/enroll/deny', { id: o.id }); } catch { toast(t('fail'), 'bad'); }
+    setBusy(true);
+    try {
+      const out = actionOutcome(await call('POST', '/v1/fleet/enroll/deny', { id: o.id }));
+      toast(out.ok ? t('fleet.add.denied') : out.reason, out.ok ? 'ok' : 'bad');
+    } catch { toast(t('fail'), 'bad'); }
+    setBusy(false);
     void refresh();
   };
 
@@ -88,7 +94,7 @@ export function AddServer() {
                 </>
               )}
               {(o.state === 'waiting-for-node' || o.state === 'needs-confirmation') && (
-                <button type="button" className="ghost" onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
+                <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
           ))}
