@@ -123,7 +123,13 @@ if [[ -n "${PEBBLE_CA:-}" ]]; then
   cat >"$BIN/certbot" <<SH
 #!/bin/sh
 export REQUESTS_CA_BUNDLE="$PEBBLE_CA"
-exec "$RC" "\$@" --server "\${CB_SERVER:-https://localhost:14000/dir}"
+set -- "\$@" --server "\${CB_SERVER:-https://localhost:14000/dir}"
+# CB_CONFIG_DIR gives one run its own certbot state: with the lineage already on disk, certbot answers "not yet
+# due for renewal" and never reaches the CA, so the failure scenario has to ask from a clean state.
+if [ -n "\${CB_CONFIG_DIR:-}" ]; then
+  set -- "\$@" --config-dir "\$CB_CONFIG_DIR/config" --work-dir "\$CB_CONFIG_DIR/work" --logs-dir "\$CB_CONFIG_DIR/logs"
+fi
+exec "$RC" "\$@"
 SH
   chmod +x "$BIN/certbot"
   curl -sS --max-time 15 --cacert "$PEBBLE_CA" https://localhost:15000/roots/0 -o "$T/pebble-root.pem" || fail "cannot fetch the Pebble root"
@@ -172,9 +178,10 @@ SH
   if [[ -n "${PEBBLE_FAIL_DIR:-}" ]]; then
     cp -p /etc/nginx/conf.d/baft-tunnel-panel.conf "$T/conf.pebble"
     RC_FAIL=0
-    OUT="$(CB_SERVER="$PEBBLE_FAIL_DIR" run --domain panel.baft.test --email ops@example.com 2>&1)" || RC_FAIL=$?
+    OUT="$(CB_SERVER="$PEBBLE_FAIL_DIR" CB_CONFIG_DIR="$T/fail-certbot" run --domain panel.baft.test --email ops@example.com 2>&1)" || RC_FAIL=$?
     (( RC_FAIL != 0 )) || fail "a failed ACME validation was reported as success"
     grep -q 'certificate request failed' <<<"$OUT" || fail "no clear ACME failure message: $(tail -n 3 <<<"$OUT")"
+    grep -Eqi 'authoriz|authenticat' <<<"$OUT" || fail "the failure was not an ACME authorization failure: $(tail -n 3 <<<"$OUT")"
     grep -q 'rolling back' <<<"$OUT" || fail "the failure was not rolled back"
     cmp -s "$T/conf.pebble" /etc/nginx/conf.d/baft-tunnel-panel.conf || fail "rollback did not restore the previous HTTPS config"
     [[ ! -e /etc/nginx/conf.d/baft-tunnel-panel.conf.new ]] || fail "a half-written config was left behind"
