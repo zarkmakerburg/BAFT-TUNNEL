@@ -12,6 +12,8 @@
 #   uninstall  - the documented path: stop, uninstall.sh --stop --purge-config --yes, remove the two
 #                service accounts, then the same inventory harness must report the empty state.
 #   inventory  - only the inventory harness (reads nothing else).
+#   diagnose   - read-only: unit state, journal tail, the config's file paths and permissions, listening
+#                sockets. No build, no write. Its output is short enough to be read whole.
 #   template   - local only: build the throwaway PKI and both config files into a temp directory and
 #                print their parsed facts. No host is contacted. Used by the workflow's self-test and
 #                by hand before a run.
@@ -32,7 +34,7 @@ CA_DAYS="${INSTALL_PAIR_CA_DAYS:-365}"
 CERT_DAYS="${INSTALL_PAIR_CERT_DAYS:-90}"
 CRL_DAYS="${INSTALL_PAIR_CRL_DAYS:-30}"
 
-case "$MODE" in install|uninstall|inventory|template) ;; *) echo "unknown INSTALL_PAIR_MODE: $MODE" >&2; exit 2 ;; esac
+case "$MODE" in install|uninstall|inventory|diagnose|template) ;; *) echo "unknown INSTALL_PAIR_MODE: $MODE" >&2; exit 2 ;; esac
 [[ "$INSTANCE" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]] || { echo 'invalid INSTANCE name' >&2; exit 2; }
 
 LOCAL_TMP="$(mktemp -d)"
@@ -193,6 +195,18 @@ agent_unit="baft-tunnel-agent@$INSTANCE.service"
 cleanup_remote_staging() {
   local rc=$?
   trap - EXIT
+  if (( rc != 0 )); then
+    # GitHub keeps a failing step's log, but a 20k-character window is all a reader can see here; put the
+    # host-side reason in the annotations, where it is short and survives. No key material is printed:
+    # unit state, the last journal lines, and file names/modes only.
+    local side diag
+    for side in iran abroad; do
+      diag="$(ssh_host "$side" "{ systemctl --no-legend status '$tunnel_unit' 2>&1 | head -n 5; \
+        journalctl -n 10 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | tail -n 10; \
+        ls -l /etc/baft-tunnel /etc/baft-tunnel/pki 2>&1 | head -n 12; }" 2>&1 | tr '\n' '|' | tr -s ' ' || true)"
+      echo "::error::INSTALL_PAIR_DIAG side=$side ${diag:0:1800}"
+    done
+  fi
   if [[ "${INSTALL_PAIR_KEEP_STAGING:-0}" != 1 ]]; then
     for side in iran abroad; do
       ssh_host "$side" "rm -rf '$REMOTE_BASE'" >/dev/null 2>&1 || true
@@ -237,6 +251,24 @@ if [[ "$MODE" == inventory ]]; then
   out="$(run_inventory)"; printf '%s\n' "$out"
   inventory_installed "$out"
   echo 'INSTALL_PAIR_RESULT=inventory-installed'
+  exit 0
+fi
+
+if [[ "$MODE" == diagnose ]]; then
+  for side in iran abroad; do
+    echo "--- diagnose side=$side (read-only) ---"
+    ssh_host "$side" "set -u
+      echo 'UNITS'; systemctl list-unit-files --no-legend 'baft-tunnel*' 2>/dev/null | awk '{print \$1, \$2}'
+      echo 'STATE'; for u in '$tunnel_unit' '$agent_unit'; do printf '%s=%s enabled=%s\n' \"\$u\" \"\$(systemctl is-active \$u 2>/dev/null)\" \"\$(systemctl is-enabled \$u 2>/dev/null)\"; done
+      echo 'ACCOUNTS'; id baft-tunnel 2>&1 | head -n 2; id baft-tunnel-agent 2>&1 | head -n 2
+      echo 'CONFIG_DIR'; ls -ld /etc/baft-tunnel /etc/baft-tunnel/pki /etc/baft-tunnel/credentials/$INSTANCE 2>&1
+      echo 'FILES'; ls -l /etc/baft-tunnel/pki 2>&1 | head -n 8; ls -l /etc/baft-tunnel/$INSTANCE.json 2>&1
+      echo 'CONFIG_KEYS'; grep -E '\"(mode|listen|remote|target|ca|cert|crl|key_credential|local_id|peer_id|tunnel_id|server_name|engine|direction)\"[[:space:]]*:' /etc/baft-tunnel/$INSTANCE.json 2>&1 | head -n 20
+      echo 'JOURNAL'; journalctl -n 25 --no-pager -u '$tunnel_unit' 2>&1 | tail -n 25
+      echo 'SOCKETS'; ss -ltnH 2>/dev/null | awk '{print \$4}' | grep -E ':($TUNNEL_PORT|$LOCAL_PORT|$AGENT_PORT)\$' || true
+    " || { echo "diagnose failed for $side" >&2; exit 1; }
+  done
+  echo 'INSTALL_PAIR_RESULT=diagnosed'
   exit 0
 fi
 

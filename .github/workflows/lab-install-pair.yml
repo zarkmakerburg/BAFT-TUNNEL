@@ -13,10 +13,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: install (from candidate_sha) or uninstall (back to the empty state)
+        description: install (from candidate_sha), uninstall (back to empty) or diagnose (read-only)
         required: true
         type: choice
-        options: [install, uninstall]
+        options: [install, uninstall, diagnose]
         default: install
       candidate_sha:
         description: Exact main SHA whose binary is installed (required for install)
@@ -24,7 +24,7 @@ on:
         type: string
         default: ''
       confirm:
-        description: Type INSTALL_PAIR for install or UNINSTALL_PAIR for uninstall
+        description: Type INSTALL_PAIR, UNINSTALL_PAIR or DIAGNOSE_PAIR to match the mode
         required: true
         type: string
         default: ''
@@ -65,11 +65,12 @@ jobs:
           case "$MODE" in
             install) expected=INSTALL_PAIR ;;
             uninstall) expected=UNINSTALL_PAIR ;;
+            diagnose) expected=DIAGNOSE_PAIR ;;
             *) echo "unknown mode: $MODE" >&2; exit 2 ;;
           esac
           [[ "$CONFIRM" == "$expected" ]] || { echo "confirmation must be $expected for mode $MODE" >&2; exit 2; }
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-          if [[ "$MODE" == uninstall ]]; then
+          if [[ "$MODE" != install ]]; then
             echo "sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
