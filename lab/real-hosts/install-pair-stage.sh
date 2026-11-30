@@ -227,25 +227,43 @@ run_inventory() {
     bash "$(dirname "$0")/inventory-install-crl.sh"
 }
 
-inventory_empty() {  # fails when the inventory does not show the empty state
+inventory_side_line() {  # prints one side's LAB_INVENTORY line; fails when the harness printed none
+  local out="$1" side="$2" line
+  line="$(printf '%s\n' "$out" | grep "^LAB_INVENTORY side=$side " || true)"
+  [[ -n "$line" ]] || { echo "inventory has no line for $side" >&2; return 1; }
+  printf '%s\n' "$line"
+}
+# Every fact is checked per side, so a half-purged pair is diagnosed and finished per side instead
+# of being refused as a whole. An installed side must show real dates, not just the flags.
+inventory_side_installed() {
+  local out="$1" side="$2" line
+  line="$(inventory_side_line "$out" "$side")" || return 1
+  printf '%s\n' "$line" | grep -q 'units=.*installed=yes agent_user=yes ' ||
+    { echo "inventory does not show an installed host for $side" >&2; return 1; }
+  printf '%s\n' "$line" | grep -Eq 'ca_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}' ||
+    { echo "inventory does not show a CA certificate end date for $side" >&2; return 1; }
+  printf '%s\n' "$line" | grep -Eq 'node_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}' ||
+    { echo "inventory does not show a node certificate end date for $side" >&2; return 1; }
+  printf '%s\n' "$line" | grep -Eq 'crl=present crl_lastupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_nextupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_number=0x' ||
+    { echo "inventory does not show a CRL lastUpdate/nextUpdate/number for $side" >&2; return 1; }
+}
+inventory_side_empty() {
+  local out="$1" side="$2" line
+  line="$(inventory_side_line "$out" "$side")" || return 1
+  printf '%s\n' "$line" | grep -q 'units=none installed=no agent_user=no conf=none ' &&
+    printf '%s\n' "$line" | grep -q 'crl=absent'
+}
+inventory_empty() {  # fails when the inventory does not show the empty state on both hosts
   local out="$1" side
   for side in iran abroad; do
-    printf '%s\n' "$out" | grep -q "LAB_INVENTORY side=$side units=none installed=no agent_user=no conf=none " ||
+    inventory_side_empty "$out" "$side" ||
       { echo "inventory does not show an empty host for $side" >&2; return 1; }
   done
-  printf '%s\n' "$out" | grep -q 'crl=absent' || { echo 'inventory still reports a CRL' >&2; return 1; }
 }
 inventory_installed() {  # fails when the inventory does not show an installed pair
   local out="$1" side
   for side in iran abroad; do
-    printf '%s\n' "$out" | grep -q "LAB_INVENTORY side=$side units=.*installed=yes agent_user=yes " ||
-      { echo "inventory does not show an installed host for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*ca_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}" ||
-      { echo "inventory does not show a CA certificate end date for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*node_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}" ||
-      { echo "inventory does not show a node certificate end date for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*crl=present crl_lastupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_nextupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_number=0x" ||
-      { echo "inventory does not show a CRL lastUpdate/nextUpdate/number for $side" >&2; return 1; }
+    inventory_side_installed "$out" "$side" || return 1
   done
 }
 
@@ -473,12 +491,30 @@ print(f"INSTALLED_KEY_CREDENTIAL side=%s key.permissions=%s" % (sys.argv[1], k))
 fi
 
 # ---------------------------------------------------------------- uninstall
-echo '--- inventory before uninstall (must show the installed pair) ---'
+echo '--- inventory before uninstall (each host must be installed or already empty) ---'
 before="$(run_inventory)"; printf '%s\n' "$before"
-inventory_installed "$before" || { echo 'refusing to uninstall a pair the inventory does not show as installed' >&2; exit 3; }
+# Removal is per side. A side that was already purged is skipped rather than treated as an error:
+# an uninstall that stopped halfway (reporting is not atomic across two hosts) has to be finishable,
+# and demanding a fully installed pair there would strand the remaining host for good.
+uninstall_sides=()
+for side in iran abroad; do
+  if inventory_side_installed "$before" "$side"; then
+    uninstall_sides+=("$side")
+  elif inventory_side_empty "$before" "$side"; then
+    echo "UNINSTALL_SKIP side=$side reason=already-empty"
+  else
+    echo "refusing to uninstall: inventory for $side is neither a verified install nor a verified empty host" >&2
+    exit 3
+  fi
+done
+if ((${#uninstall_sides[@]} == 0)); then
+  echo 'INSTALL_PAIR_STATE=empty'
+  echo 'INSTALL_PAIR_RESULT=pass-uninstalled'
+  exit 0
+fi
 
 ( cd "$(dirname "$0")/../.." && tar -czf "$LOCAL_TMP/pkg.tgz" scripts/*.sh scripts/pki/*.sh systemd )
-for side in iran abroad; do
+for side in "${uninstall_sides[@]}"; do
   ssh_host "$side" "install -d -m 0700 '$REMOTE_BASE'" || true
   copy_to_host "$side" "$LOCAL_TMP/pkg.tgz"
   ssh_host "$side" "set -eu
