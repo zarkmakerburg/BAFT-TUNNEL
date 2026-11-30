@@ -4,12 +4,12 @@
  * The Agent is the only source: `GET /v1/fleet/enroll` answers `200 {offers}` when it can list,
  * `404` when this Agent has no enrollment interface, and anything else is a failure. A failure is
  * never "the fleet has no offers" — that would report a broken read as an empty fleet, and the
- * operator would go and re-pair a node that was already waiting. The last list that was actually
- * read is kept, but marked stale so it cannot pass for a current answer.
+ * operator would go and re-pair a node that was already waiting. So a failure keeps the last list
+ * that was really read; the page shows it only alongside the failure, never as a current answer.
  */
 
 /** @typedef {{ id: string, node_id: string, state: string, fingerprint?: string | null, expires?: number }} Offer */
-/** @typedef {{ status: 'loading' | 'ok' | 'unavailable' | 'error', offers: Offer[] | null, stale: boolean, why: string }} OffersList */
+/** @typedef {{ status: 'loading' | 'ok' | 'unavailable' | 'error', offers: Offer[] | null, why: string }} OffersList */
 
 const whyOf = (response) => {
   const error = response?.body?.error;
@@ -23,23 +23,18 @@ const whyOf = (response) => {
  * @returns {OffersList}
  */
 export function offersFrom(response, previous = null) {
+  // Only a list that was read once can be kept; nothing was ever shown, nothing is carried over.
   const previousOffers = Array.isArray(previous?.offers) ? previous.offers : null;
   /** @param {string} why */
-  const failed = (why) => ({
-    status: /** @type {const} */ ('error'),
-    offers: previousOffers,
-    // Only a list that was read once can be stale; nothing was ever shown, nothing is left behind.
-    stale: previousOffers !== null,
-    why,
-  });
+  const failed = (why) => ({ status: /** @type {const} */ ('error'), offers: previousOffers, why });
 
   if (!response) return failed('');
   if (response.status === 404) {
-    return { status: 'unavailable', offers: null, stale: false, why: '' };
+    return { status: 'unavailable', offers: null, why: '' };
   }
   if (response.status === 200) {
     const offers = response.body?.offers;
-    if (Array.isArray(offers)) return { status: 'ok', offers, stale: false, why: '' };
+    if (Array.isArray(offers)) return { status: 'ok', offers, why: '' };
     // A 200 that is not an offer list is a contract failure, not an empty fleet.
     return failed(whyOf(response));
   }

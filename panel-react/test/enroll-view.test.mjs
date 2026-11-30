@@ -6,21 +6,19 @@ import fs from 'node:fs';
 import { offersFrom } from '../src/enroll-view.mjs';
 
 const list = [{ id: 'o1', node_id: 'n1', state: 'waiting-for-node' }];
-const shown = { status: 'ok', offers: list, stale: false, why: '' };
+const shown = { status: 'ok', offers: list, why: '' };
 
 test('a 500 is a failure, not an empty offer list', () => {
   const got = offersFrom({ status: 500, body: { error: 'internal error' } }, shown);
   assert.equal(got.status, 'error');
   assert.equal(got.why, 'internal error');
   assert.deepEqual(got.offers, list, 'the last list that was really read stays visible');
-  assert.equal(got.stale, true, 'and it is marked stale, not presented as current');
 });
 
 test('a 401 from the Agent is a failure carrying the status', () => {
   const got = offersFrom({ status: 401, body: {} }, shown);
   assert.equal(got.status, 'error');
   assert.equal(got.why, 'HTTP 401');
-  assert.equal(got.stale, true);
 });
 
 test('a body without an offers array is a failure, not zero offers', () => {
@@ -32,33 +30,36 @@ test('a body without an offers array is a failure, not zero offers', () => {
 test('a first read that fails claims nothing at all', () => {
   const got = offersFrom({ status: 503, body: { error: 'busy' } }, null);
   assert.equal(got.status, 'error');
-  assert.equal(got.offers, null);
-  assert.equal(got.stale, false, 'nothing was ever shown, so nothing can be stale');
+  assert.equal(got.offers, null, 'no list is carried over, so the page shows none');
 });
 
 test('a 404 stays "this Agent has no enrollment interface"', () => {
   const got = offersFrom({ status: 404, body: { error: 'not found' } }, shown);
   assert.equal(got.status, 'unavailable');
   assert.equal(got.offers, null);
-  assert.equal(got.stale, false);
 });
 
-test('an unreachable Agent keeps the last list but marks it stale', () => {
+test('an unreachable Agent keeps the last list', () => {
   const got = offersFrom(null, shown);
   assert.equal(got.status, 'error');
   assert.deepEqual(got.offers, list);
-  assert.equal(got.stale, true);
   assert.equal(got.why, '', 'there is no HTTP status to report, the caller supplies the wording');
 });
 
-test('a real offer list is shown as-is and is not stale', () => {
+test('a real offer list is shown as-is', () => {
   const got = offersFrom({ status: 200, body: { offers: list } }, shown);
-  assert.deepEqual(got, { status: 'ok', offers: list, stale: false, why: '' });
+  assert.deepEqual(got, { status: 'ok', offers: list, why: '' });
 });
 
 test('an empty offer list from the Agent is an empty fleet, which is a real answer', () => {
   const got = offersFrom({ status: 200, body: { offers: [] } }, shown);
-  assert.deepEqual(got, { status: 'ok', offers: [], stale: false, why: '' });
+  assert.deepEqual(got, { status: 'ok', offers: [], why: '' });
+});
+
+test('a failure after a successful empty read invents no offers', () => {
+  const got = offersFrom({ status: 502, body: {} }, { status: 'ok', offers: [], why: '' });
+  assert.equal(got.status, 'error');
+  assert.deepEqual(got.offers, [], 'still empty: a failed read adds nothing');
 });
 
 test('the Add Server page reads its list through this decision and shows the failure', () => {
@@ -70,5 +71,9 @@ test('the Add Server page reads its list through this decision and shows the fai
     'a non-200 answer must not become an empty offer list',
   );
   assert.match(source, /fleet\.add\.loadfail/, 'the failure must be shown to the operator');
-  assert.match(source, /fleet\.add\.stale/, 'a list from an earlier read must be labelled stale');
+  assert.match(
+    source,
+    /offers\.length > 0 && <p className="sub">/,
+    'a list from an earlier read is only described when there is one to show',
+  );
 });

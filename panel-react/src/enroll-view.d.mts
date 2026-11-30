@@ -6,10 +6,10 @@ export interface Offer {
   expires?: number;
 }
 
+/** `loading` is the page's own first state; `offersFrom` only ever answers `ok`, `unavailable` or `error`. */
 export interface OffersList {
   status: 'loading' | 'ok' | 'unavailable' | 'error';
   offers: Offer[] | null;
-  stale: boolean;
   why: string;
 }
 

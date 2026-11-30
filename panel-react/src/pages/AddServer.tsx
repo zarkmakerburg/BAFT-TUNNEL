@@ -2,10 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
 import type { Kind } from '../derive';
-import { offersFrom, type OffersList } from '../enroll-view.mjs';
+import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
 interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
-type Offer = NonNullable<OffersList['offers']>[number];
 const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown' };
 
 /** Add server, Path A (ADR-0051): one-time offer, the operator types the fingerprint the new node prints. Secrets are shown once. */
@@ -14,7 +13,7 @@ export function AddServer() {
   const [nodeId, setNodeId] = useState('');
   // Only what the Agent actually answered: `ok`, `unavailable` (404, no enrollment interface) or
   // `error`. A failed read keeps the last list but labels it stale; it never reads as "no offers".
-  const [list, setList] = useState<OffersList>({ status: 'loading', offers: null, stale: false, why: '' });
+  const [list, setList] = useState<OffersList>({ status: 'loading', offers: null, why: '' });
   const [secrets, setSecrets] = useState<Secrets | null>(null);
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [err, setErr] = useState('');
@@ -65,7 +64,8 @@ export function AddServer() {
       {list.status === 'error' && (
         <Banner kind="bad" title={t('fleet.add.loadfail', { why: list.why || t('fail') })}
           action={<button type="button" className="ghost" onClick={() => void refresh()}>{t('ui.retry')}</button>}>
-          {list.stale && <p className="sub"><Pill kind="warn">{t('stale')}</Pill> {t('fleet.add.stale')}</p>}
+          {/* A kept list is only named if there is one; an empty last read has nothing to show. */}
+          {offers.length > 0 && <p className="sub"><Pill kind="warn">{t('stale')}</Pill> {t('fleet.add.stale')}</p>}
         </Banner>
       )}
       {err && <Banner kind="warn">{err}</Banner>}
