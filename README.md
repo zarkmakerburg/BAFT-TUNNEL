@@ -209,6 +209,8 @@ The authoritative phase model and delivery order are maintained in [docs/PRODUCT
 
 The source is publicly viewable on GitHub, but this is an owner-controlled project and **no open-source license is granted**: all rights are reserved. Do not redistribute, sublicense, or reuse this code without the owner's explicit written permission.
 
+One metadata mismatch is open and tracked: `panel-react/package.json` still declares `AGPL-3.0-only` for the operator panel, which this statement and `Cargo.toml`'s `LicenseRef-Proprietary` contradict. The verified facts, the options and the owner decision they need are in [docs/LICENSING_METADATA.md](docs/LICENSING_METADATA.md); nothing is relicensed until that decision is recorded.
+
 ---
 
 <div align="center">

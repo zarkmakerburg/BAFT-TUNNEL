@@ -1,7 +1,7 @@
 # BAFT-TUNNEL — Product Roadmap and Verified Delivery Queue
 
-**Status snapshot:** 2026-11-29 — **`v0.5.0` is the latest release** (annotated tag `v0.5.0` on `aa6cb43`, marked latest, not a prerelease; its datagram-plane surface is Preview). **`v0.3.1` remains the latest release that claims Stable maturity**; nothing since has been independently reviewed. The dated block in §9 is the current table; older text below is historical. **S5 remains OPEN** (no independent human sign-off).
-**Source baseline:** `main` at `5f970873e2743d57ae0a21a9404749698de466d7` (LAB harness provenance fix, PR #539), plus the docs commit that carries this text. This SHA is the value when the file was written; `main` moves, so verify with `git rev-parse origin/main`. Evidence level for the release itself: signed Stable tag `v0.2.0` on `76c12cb` (= rc.12 binary, sha256 `4c922d02…9136`); post-release PRs #255/#257/#258 are merged to `main` and are **not** in any release yet. Earlier baselines (`b61765f`, `82d77b3`, U7 pinned to `1219f547`) are historical.
+**Status snapshot:** 2026-11-30 — **`v0.5.0` is the latest release** (annotated tag `v0.5.0` on `aa6cb43`, marked latest, not a prerelease; its datagram-plane surface is Preview). **`v0.3.1` remains the latest release that claims Stable maturity**; nothing since has been independently reviewed. The dated block in §9 is the current table; older text below is historical. **S5 remains OPEN** (no independent human sign-off).
+**Source baseline:** `main` at `dbdd453d40e1a6010b2106365f5fd903a5e94349` (docs/release-record audit, PR #541; 12/12 exact-head checks green), plus the docs commit that carries this text. This SHA is the value when the file was written; `main` moves, so verify with `git rev-parse origin/main`. Evidence level for the release itself: signed Stable tag `v0.2.0` on `76c12cb` (= rc.12 binary, sha256 `4c922d02…9136`); post-release PRs #255/#257/#258 are merged to `main` and are **not** in any release yet. Earlier baselines (`b61765f`, `82d77b3`, U7 pinned to `1219f547`) are historical.
 **Gate status:** P0-1..P0-5 remain closed. D2 panel-managed `tcp-tls` CSR/certificate lifecycle is implemented and merged in [PR #150](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/150) (merge `e5a7451f259be7df14187a58db5fe1c29c51a81b`); exact-head CI/two-host evidence is recorded in that PR, and a trusted repeat on the immutable RC.7 candidate passed in [LAB run 42996224181](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42996224181). U1 CRL renewal and real two-host push are proven by [LAB run 42656507521](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42656507521) on ancestor code SHA `8be74376176442106669f4a81293f0865629ecaf`: CRL number `0x1002→0x1003`, 30-day validity, both nodes report `crl_state=ok`, 2 MiB tunnel recovery, short/replayed CRLs refused. The repeat D2 LAB reported `host_drift=none`; the earlier unrelated nftables delta was not reproduced, but its source remains unattributed (S10).
 **Release:** `v0.5.0` is the latest release (latest flag, not a prerelease) and the current download; it ships the opt-in datagram plane and its operator-visible status surface. `v0.3.1` is the latest release whose *maturity* claim is Stable, cut from reviewed `main` after the signed `v0.3.1-rc.2` with hosted-CI-only evidence. Both are recorded in [RELEASE.md](RELEASE.md); earlier Stable `v0.3.0` and `v0.2.0` evidence stays in [STABLE_0.2.0_EVIDENCE.md](STABLE_0.2.0_EVIDENCE.md) and the release notes. Reverse and BAFT ship as **Preview**; `ready` stays Unknown by design. Production deploy is not claimed.
 **Product status:** latest released version: **`v0.5.0`** (datagram plane Preview, opt-in). Maturity: **Active Development** (Reverse, BAFT and stream resume are Preview). Production readiness: **not verified**; `ready` remains Unknown unless independently verified under the readiness contract. Main is protected; all code changes continue through PRs and exact-SHA CI. Next release target: **`v0.6.0`**, scoped in §9 and in the Issue #2 checkpoint.
@@ -333,7 +333,7 @@ This section is the current working order. It replaces the §5 MVP queue, which 
 |---|---|---|---|---|
 | R1 | Correct HTTP reason phrases on agent error statuses | Release-note item 6 | S | Unit test over every status the agent emits |
 | R2 | Release bundle completeness: `panel-https.sh` is in the package list and the release smoke test fails without it (already on `main` through PR #258) | The `v0.2.0` bundle predates it | done on `main` | Confirmed when the 0.2.1 rc bundle is built and verified |
-| R3 | HTTPS install acceptance. Today CI (`test-panel-https.sh`) proves nginx config, own-CA issuance, auth pass-through, idempotence and rollback with `certbot` shimmed. Add an unshimmed ACME run against a local ACME test server (Pebble) in CI | Real evidence for the ACME flow without an owner domain; a public Let's Encrypt run still needs an owner domain and stays labelled untested until then | M | CI; later one real-host run |
+| R3 | HTTPS install acceptance. CI (`test-panel-https.sh`) proves nginx config, own-CA issuance, auth pass-through, idempotence and rollback with `certbot` shimmed, and — unshimmed — real certbot against two local Pebble ACME servers: webroot challenge through nginx, issuance, chain and key checks, nginx serving exactly the issued leaf, auth pass-through over it, a re-run that keeps the still-valid certificate, and a real validation failure that exits non-zero and rolls the HTTPS config back (added 2026-11-30) | Real evidence for the ACME flow without an owner domain; a public Let's Encrypt run still needs an owner domain and stays labelled untested until then | M | CI; later one real-host run |
 | R4 | LAB browser pass of pairing, PKI enrollment and BAFT guided setup on the new dashboard | Release-note item 3 | M | REAL-LAB run, one LAB user at a time |
 | R5 | Panel Low/Medium review items (hardcoded capability pills, `\|\| 0` KPI defaults, colour-only legend, small chart text, drawer/RTL, toast live region, language switch rebuild) | Release-note item 4; several touch the no-fake-data rule | M | panel-ui job, axe audit |
 | R6 | `v0.2.1-rc.1`, then 0.2.0 to 0.2.1 upgrade and rollback on LAB with soak, then Stable | S2 on every release | S | Release run, LAB run, checksums |
@@ -347,7 +347,7 @@ R1, R3 and R5 need no LAB and can run in parallel. R4 and R6 share the LAB and r
 | O1 | Protocol v2 as the default for new pairs, with an explicit, visible downgrade to v1 for an old peer | Makes "Test tunnel" work out of the box. Needs an ADR-0028 amendment: no silent downgrade stays binding |
 | O2 | More than one tunnel per host in the agent and panel (Tier L3) | Largest functional gap for real use; needs an ADR for instance ownership and the helper scope |
 | O3 | Update check and guided update from the panel: shows the newer signed release, verifies checksum and signature, then runs the existing guarded update with automatic rollback | Reuses ADR-0025; no auto-update without the operator's confirmation |
-| O4 | Certificate and CRL expiry alerts plus LAB evidence for B5 history/alerts | B5 has CI evidence only |
+| O4 | Certificate and CRL expiry alerts plus LAB evidence for B5 history/alerts | B5 has CI evidence only. The status half exists and is read-only: `/v1/security` publishes `crl_state` and `certificate_state` (the classification `/v1/status` warnings already used), the panel renders one pill plus next step per component (Servers trust block, PRs #554/#557), and `baft-tunnel security` prints both from the terminal with exit 1 for a state that needs action and 2 when the agent published none. Still open: a push/alert channel beyond the operator's own read, and the B5 LAB evidence. The offline half also grew on 2026-11-30: `doctor` verifies that the leaf was signed by the configured CA and that its serial is not in the configured, CA-signed CRL (`cert.issuer`, `cert.revoked`), each FAILing only on positive inconsistency and reporting UNKNOWN with its reason otherwise |
 | O5 | Secret-free support bundle download from the panel | Shortens every troubleshooting round; must pass a no-key-material test |
 | O6 | Reverse out of Preview: integrity probe for Reverse (ADR-0021) and an acceptance run | Reverse stays Preview until that run passes |
 | O7 | Hardening carried from Phase 6: S4 fuzz depth for Apply body, bundle import and evidence readers; S7 IPv6 evidence; S9 fresh-VM acceptance; S10 drift attribution | S9 and S10 need the owner's hosts |
@@ -464,3 +464,52 @@ verdict all pass, hosts clean, run directories removed. Records: [RELEASE.md](RE
 | 5 | Adaptive Traffic Policy Pack (#226 tree) | Proposed, not implemented; it changes carriage behaviour and stays off by default until the window/goodput finding is resolved by a carrier-level decision | ADR-0031 accepted and the LAB measurement rows exist |
 
 Nothing in this list authorizes a production deployment, and no item above is a stability claim for `v0.5.0`.
+
+
+## 9.12 Live repository checkpoint and execution queue (2026-11-30)
+
+**Verified main baseline:** `dbdd453d40e1a6010b2106365f5fd903a5e94349` (PR #541 merged). The commit signature is verified, `main` is protected, and all 12 exact-head checks completed successfully. This is repository/CI evidence; it does not replace LAB or human acceptance.
+
+**Release and LAB evidence:** `v0.5.0` remains the latest published non-prerelease; `v0.3.1` remains the last release with a Stable-maturity claim. The published `v0.5.0` artifact was installed into per-run scratch destinations on both registered LAB hosts using its own installer, verified byte-identical to the tested binary, and passed all nine UDP acceptance rows in [run 46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216). Both hosts and temporary directories passed cleanup. This is a real two-host LAB result, not production deployment, independent security review, or S5 sign-off.
+
+**Open PR queue at this checkpoint:**
+
+- [#445 — Fleet CA / Join / Pairing](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/445): open. Its latest reported head is `3c93c3868b3bb58816a62eabbbc57cbd37997f61`, with base `399752a0f16df697940e0c22a9d7ae2c49e01c47`, which is behind the current `main`. The PR reports green checks on its own head, but no two-host Fleet acceptance is established. Before acceptance, synchronize/reconcile with current main and close the expired-offer / queue-restart recovery gap; then run the Fleet-specific LAB gates.
+- [#498 — exact Iran TCP/19090 process cleanup](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/498): open; adds a manually dispatched capability only. It has not been dispatched by this checkpoint and no real host was contacted. Keep exact process-identity checks, bounded SIGTERM behavior, protected Environment approval and concurrency controls; review cgroup/listener ownership scope before any future use.
+- [#541](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/541): merged; its release-record/docs changes are included in the verified main baseline above.
+
+**Execution priorities / acceptance boundaries:**
+
+1. Preserve the proven core install/connect/transfer path. Do not broaden UDP claims: Reverse datagrams, real-path loss/jitter, NAT rebinding, PMTU and per-tuple performance remain unverified/open.
+2. Finish essential React panel parity: PKI/certificate management, Add Server end-to-end signing and pairing, Backup/Restore, and Update/Rollback. CI or visual scaffolding alone is not end-to-end acceptance.
+3. Reconcile documentation against `v0.5.0` and current main. In particular, `docs/DEVELOPMENT_PRIORITY_PLAN.md` still labels its baseline `v0.4.0`; update that separate planning document in a follow-up.
+4. Continue Fleet only after the core user path and panel priorities, with its own two-host acceptance evidence.
+5. Keep independent datagram security review and human S5 sign-off OPEN. Production readiness remains NOT VERIFIED; `ready` must not be promoted from Unknown.
+
+**Time-sensitive LAB dependency:** the last recorded evidence warns that the registered LAB pair's CRL expires around `2026-12-01`. Renewal and push modify LAB host state and were not performed as part of this checkpoint. Obtain task-specific owner authorization, renew through the documented PKI procedure, then verify `crl_state=ok` on both hosts and append the resulting evidence to Issue #2 before relying on subsequent two-host identity tests.
+
+**Scope:** this checkpoint records repository, CI, release-artifact and prior LAB evidence only. No merge, release, deployment, real-host operation, LAB-host mutation, workflow dispatch or cleanup action was performed.
+
+
+## 9.13 Mission M06 — Operational Readiness & Trustworthy Dataplane (2026-11-30)
+
+**Mission issue:** [#543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). This is the execution brief for the `v0.6.0` planning target. It is not a release commitment, production-readiness claim, or authorization to mutate hosts.
+
+**Strategic decision:** prioritize a dependable operator workflow, recoverability, and evidence quality over adding transport features. The v0.5.0 release proved the published opt-in Direct UDP artifact on the two registered LAB hosts, but does not establish real-path quality, Reverse UDP, independent security review, or Production readiness.
+
+### Ordered mission gates
+
+| Order | Workstream | Required outcome | Gate / restriction |
+|---|---|---|---|
+| M0 | Revalidate state and LAB PKI | Recheck exact main SHA, PRs, CI, release and CRL expiry; keep Issue #2 current | CRL renewal/push, SSH, real-host workflow dispatch or host mutation requires task-specific owner authorization |
+| M1 | Core path acceptance | Reconcile clean install → pair/connect → tunnel → TCP/opt-in UDP transfer → reconnect/recovery with exact artifact/source evidence | CI/simulation cannot substitute for two-host LAB; UDP remains opt-in and Direct-only |
+| M2 | React operator workflow | Functional PKI/CRL, Add Server signing/pairing/recovery, UDP states, Backup/Restore, Update/Rollback | API-to-UI acceptance, auth boundary, fa RTL/en LTR; no fabricated telemetry |
+| M3 | Actual-path dataplane evidence | Resolve ADR-0046 decision 17 with real-path loss/jitter measurement and documented methodology | Endpoint-injected measurements are not path evidence; Reverse UDP, NAT rebinding, PMTU and per-tuple performance stay unverified until separately accepted |
+| M4 | Documentation and Fleet | Reconcile all user/operator docs and licensing metadata; then reconcile PR #445 and its recovery gap | Fleet follows core/panel; PR #498 remains manual and outside this mission's host execution |
+| M5 | Independent security / S5 | Obtain independent datagram review and human S5 record | Agent cannot self-approve; no production-ready or audited claim before signed evidence |
+
+**Immediate dependency:** the last recorded LAB evidence warned that the two-host CRL expires around `2026-12-01`. The agent must first inspect status through the documented secret-safe process. If renewal is required, stop before any host mutation and obtain task-specific owner authorization. Continue safe non-host work while waiting.
+
+**Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
+
+**Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
