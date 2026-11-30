@@ -93,3 +93,20 @@ test('stale state no longer dims the view and is announced in text', () => {
   assert.doesNotMatch(shell, /is-stale/, 'the shell must not toggle the dim class');
   assert.match(shell, /stale && <Pill kind="warn">\{t\('stale'\)\}<\/Pill>/, 'stale must be visible as text');
 });
+
+// 8. A Preview transport is labelled Preview where the operator reads its status.
+test('the datagram card carries the Preview label beside its state', () => {
+  const overview = source('pages/Overview.tsx');
+  assert.match(
+    overview,
+    /<Pill kind="warn">\{t\('dash\.udp\.preview'\)\}<\/Pill>/,
+    'the opt-in datagram plane must not read as a stable transport',
+  );
+  assert.match(overview, /<Pill kind=\{udp\.k\}>\{udp\.l\}<\/Pill>/, 'the real state pill stays');
+  const i18n = source('i18n.ts');
+  assert.equal(
+    (i18n.match(/'dash\.udp\.preview':/g) ?? []).length,
+    2,
+    'both languages must carry the label',
+  );
+});
