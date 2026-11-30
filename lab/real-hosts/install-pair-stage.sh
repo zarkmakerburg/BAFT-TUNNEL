@@ -311,13 +311,20 @@ for side in iran abroad; do
   "
 done
 
-# Guard against a different installation sharing the two service identities.
-for side in iran abroad; do
-  ssh_host "$side" "set -eu
-    others=\$(systemctl list-unit-files --no-legend 'baft-tunnel@*.service' 'baft-tunnel-agent@*.service' 2>/dev/null | grep -v -e 'baft-tunnel@\\$INSTANCE.service' -e 'baft-tunnel-agent@\\$INSTANCE.service' || true)
-    if [ -n \"\$others\" ]; then echo \"foreign BAFT units present on \$HOSTNAME\" >&2; echo \"\$others\" >&2; exit 3; fi
-  " || { echo "another BAFT-TUNNEL installation exists on $side; refusing to share service identities" >&2; exit 3; }
-done
+# Guard against a different installation sharing the two service identities. Install only: taking
+# our own instance away again must not be blocked by what else is on the host.
+# The unit names are compared as whole fields: the shell glob 'baft-tunnel@*.service' also matches
+# the template 'baft-tunnel@.service' that install.sh itself drops, and a substring grep for our
+# instance would then report our own template as a foreign installation.
+if [[ "$MODE" == install ]]; then
+  for side in iran abroad; do
+    ssh_host "$side" "set -eu
+      others=\$(systemctl list-unit-files --no-legend 'baft-tunnel@*.service' 'baft-tunnel-agent@*.service' 2>/dev/null |
+        awk -v own='$tunnel_unit' -v own_agent='$agent_unit' '\$1 != \"baft-tunnel@.service\" && \$1 != \"baft-tunnel-agent@.service\" && \$1 != own && \$1 != own_agent' || true)
+      if [ -n \"\$others\" ]; then echo \"foreign BAFT units present on \$HOSTNAME\" >&2; echo \"\$others\" >&2; exit 3; fi
+    " || { echo "another BAFT-TUNNEL installation exists on $side; refusing to share service identities" >&2; exit 3; }
+  done
+fi
 
 if [[ "$MODE" == install ]]; then
   for side in iran abroad; do
