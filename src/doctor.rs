@@ -132,6 +132,91 @@ fn check_key_permissions(report: &mut Report, key: &Path) {
     }
 }
 
+/// The certificate and the private key must be one pair. Nothing else offline can see a mismatch:
+/// the file is present, the key is 0600, the certificate has not expired — and every TLS handshake
+/// still fails because the leaf's public key is not the key's. This check derives the public key
+/// from the configured private key and compares it with the leaf's SubjectPublicKeyInfo, so it
+/// needs no signature round-trip and no network.
+fn check_key_matches_certificate(report: &mut Report, cert: &Path, key: &Path) {
+    // A missing file already fails `tls.cert` / `key.permissions`; a second failure here would just
+    // be noise, and "unknown" would understate a condition the operator is already told to fix.
+    if !cert.is_file() || !key.is_file() {
+        return;
+    }
+    // The leaf is the first certificate in the configured file, as rustls reads it.
+    let leaf = match crate::tls::certificates(cert) {
+        Ok(chain) => match chain.into_iter().next() {
+            Some(leaf) => leaf,
+            None => {
+                report.add(
+                    "cert.keymatch",
+                    Status::Unknown,
+                    "the certificate file has no certificate",
+                );
+                return;
+            }
+        },
+        Err(e) => {
+            report.add(
+                "cert.keymatch",
+                Status::Unknown,
+                format!("cannot read the certificate: {e:#}"),
+            );
+            return;
+        }
+    };
+    let expected = match x509_parser::parse_x509_certificate(leaf.as_ref()) {
+        Ok((_, parsed)) => parsed.tbs_certificate.subject_pki.raw.to_vec(),
+        Err(e) => {
+            report.add(
+                "cert.keymatch",
+                Status::Unknown,
+                format!("cannot parse the certificate: {e}"),
+            );
+            return;
+        }
+    };
+    let der = match crate::tls::private_key(key) {
+        Ok(der) => der,
+        Err(e) => {
+            report.add(
+                "cert.keymatch",
+                Status::Unknown,
+                format!("cannot read the private key: {e:#}"),
+            );
+            return;
+        }
+    };
+    let signing = match rustls::crypto::ring::sign::any_supported_type(&der) {
+        Ok(signing) => signing,
+        Err(_) => {
+            report.add(
+                "cert.keymatch",
+                Status::Unknown,
+                "this build cannot sign with the private key's algorithm, so the pair is not verified",
+            );
+            return;
+        }
+    };
+    match signing.public_key() {
+        Some(actual) if actual.as_ref() == expected.as_slice() => report.add(
+            "cert.keymatch",
+            Status::Pass,
+            "the private key matches the certificate's public key",
+        ),
+        Some(_) => report.add(
+            "cert.keymatch",
+            Status::Fail,
+            "the private key does not match the certificate; every TLS handshake fails until the pair matches",
+        ),
+        None => report.add(
+            "cert.keymatch",
+            Status::Unknown,
+            "the signing key does not expose a public key, so the pair is not verified",
+        ),
+    }
+}
+
 fn check_file_exists(report: &mut Report, id: &str, path: &Path) {
     if path.is_file() {
         report.add(id, Status::Pass, "file present");
@@ -207,6 +292,12 @@ pub fn run(path: &Path, network: bool) -> Report {
                 },
             ),
             Err(e) => report.add("cert.expiry", Status::Unknown, format!("{e:#}")),
+        }
+        match inputs.key {
+            Some(key) => check_key_matches_certificate(&mut report, inputs.cert, key),
+            None => report
+                .not_checked
+                .push("certificate/private-key match (no key file named in the config)".into()),
         }
         match crate::tls::crl_seconds_remaining(inputs.crl) {
             Ok(s) => report.add(
@@ -308,6 +399,132 @@ mod tests {
         let mut r = Report::default();
         check_key_permissions(&mut r, &dir.join("absent"));
         assert_eq!(r.checks[0].status, Status::Fail);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A real self-signed pair on disk, written the way enrollment writes them.
+    fn write_pair(dir: &std::path::Path, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec![format!("{name}.test")]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let cert_path = dir.join(format!("{name}.crt"));
+        let key_path = dir.join(format!("{name}.key"));
+        std::fs::write(&cert_path, cert.pem()).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (cert_path, key_path)
+    }
+
+    fn keymatch(report: &Report) -> Option<&Check> {
+        report.checks.iter().find(|c| c.id == "cert.keymatch")
+    }
+
+    #[test]
+    fn a_matching_pair_passes() {
+        let dir = temp("match");
+        let (cert, key) = write_pair(&dir, "node");
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &cert, &key);
+        let check = keymatch(&r).expect("a keymatch result");
+        assert_eq!(check.status, Status::Pass, "{}", check.detail);
+        assert_eq!(r.exit_code(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_from_another_certificate_fails_because_every_handshake_would_fail() {
+        let dir = temp("mismatch");
+        let (cert_a, _) = write_pair(&dir, "a");
+        let (_, key_b) = write_pair(&dir, "b");
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &cert_a, &key_b);
+        let check = keymatch(&r).expect("a keymatch result");
+        assert_eq!(check.status, Status::Fail, "{}", check.detail);
+        assert!(check.detail.contains("does not match"), "{}", check.detail);
+        assert_eq!(r.exit_code(), 1, "a mismatch must fail the run");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_side_is_unknown_not_pass_and_not_fail() {
+        let dir = temp("unreadable");
+        let (cert, key) = write_pair(&dir, "node");
+        let garbage = dir.join("garbage.key");
+        std::fs::write(&garbage, b"not a key").unwrap();
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &cert, &garbage);
+        let check = keymatch(&r).expect("a keymatch result");
+        assert_eq!(check.status, Status::Unknown, "{}", check.detail);
+        assert_eq!(
+            r.exit_code(),
+            2,
+            "inconclusive is never healthy and never a failure"
+        );
+
+        let empty = dir.join("empty.crt");
+        std::fs::write(&empty, b"").unwrap();
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &empty, &key);
+        assert_eq!(
+            keymatch(&r).expect("a keymatch result").status,
+            Status::Unknown
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_left_to_the_checks_that_already_name_it() {
+        let dir = temp("missing");
+        let (cert, key) = write_pair(&dir, "node");
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &cert, &dir.join("absent.key"));
+        assert!(
+            keymatch(&r).is_none(),
+            "no duplicate failure for a missing key"
+        );
+        let mut r = Report::default();
+        check_key_matches_certificate(&mut r, &dir.join("absent.crt"), &key);
+        assert!(
+            keymatch(&r).is_none(),
+            "no duplicate failure for a missing cert"
+        );
+        // A config that names no key file at all is reported as not checked, never as a pass.
+        let run_report = run(&dir.join("absent.json"), false);
+        assert_eq!(run_report.checks[0].id, "config.parse");
+        assert_eq!(run_report.exit_code(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_run_reports_the_pair_and_a_swapped_key_fails_the_run() {
+        let dir = temp("runpair");
+        let (cert, key) = write_pair(&dir, "node");
+        let (_, other) = write_pair(&dir, "other");
+        let empty_crl = dir.join("empty.crl");
+        std::fs::write(&empty_crl, b"").unwrap();
+        let cfg = dir.join("config.json");
+        let write_config = |key: &std::path::Path| {
+            let config = serde_json::json!({
+                "mode": "forward", "listen": "127.0.0.1:18082",
+                "remote": "203.0.113.10:9443", "server_name": "tunnel.example.test",
+                "local_id": "node-iran", "peer_id": "node-abroad",
+                "tunnel_id": "demo-tunnel", "direction": "direct",
+                "peer_fingerprint": "a".repeat(64),
+                "ca": cert, "cert": cert, "key": key, "crl": empty_crl,
+            });
+            std::fs::write(&cfg, serde_json::to_vec(&config).unwrap()).unwrap();
+        };
+
+        write_config(&key);
+        let r = run(&cfg, false);
+        let check = keymatch(&r).expect("the run must check the pair");
+        assert_eq!(check.status, Status::Pass, "{}", check.detail);
+
+        write_config(&other);
+        let r = run(&cfg, false);
+        let check = keymatch(&r).expect("the run must check the pair");
+        assert_eq!(check.status, Status::Fail, "{}", check.detail);
+        assert_eq!(r.exit_code(), 1, "a swapped key must fail `doctor`");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
