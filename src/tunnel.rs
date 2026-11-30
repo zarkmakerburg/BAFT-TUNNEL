@@ -484,6 +484,23 @@ impl Drop for ForwardPresence {
     }
 }
 
+/// Closes every local connection still waiting for the session that has just ended. They were
+/// admitted because presence said a session was attached, so they never entered the bounded wait;
+/// left in the queue they would hold the client past `FORWARD_QUEUE_MAX_WAIT` with nothing to serve
+/// it. Returns how many were closed, so the caller can journal it.
+fn close_unserved_local(receiver: &mut Receiver<TcpStream>) -> usize {
+    let mut closed = 0usize;
+    while receiver.try_recv().is_ok() {
+        closed += 1;
+    }
+    if closed > 0 {
+        eprintln!(
+            "local connections closed: {closed} queued behind a session that ended before serving them"
+        );
+    }
+    closed
+}
+
 /// Direct forward: holds a local connection until a session attaches, then queues it; closes it
 /// after `FORWARD_QUEUE_MAX_WAIT` with a reason in the journal instead of leaving the client to
 /// hang. `_permit` bounds how many connections may wait at once.
@@ -1477,8 +1494,6 @@ async fn supervise_forward_resume(
             &options.peer_id,
             options.direction,
         );
-        // The session is attached: a local connection that waited for it may now be served.
-        let _presence = ForwardPresence::attach(&present);
         if first {
             resume.set_grant(grant);
             first = false;
@@ -1503,22 +1518,29 @@ async fn supervise_forward_resume(
                 }
             }
         }
+        // Only a session that can actually serve may report presence: a failed resume above leaves
+        // it at zero through the backoff, so a waiting connection keeps its bounded wait instead of
+        // being queued for a session that does not exist yet.
+        let _presence = ForwardPresence::attach(&present);
         eprintln!("authenticated tunnel session established (resumable)");
         backoff = INITIAL_BACKOFF;
         loop {
             tokio::select! {
                 _ = &mut driver => {
+                    close_unserved_local(&mut receiver);
                     eprintln!("tunnel session lost; reconnecting");
                     break;
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
+                        close_unserved_local(&mut receiver);
                         driver.abort();
                         break 'outer;
                     }
                 }
                 local = receiver.recv() => {
                     let Some(local) = local else {
+                        close_unserved_local(&mut receiver);
                         driver.abort();
                         break 'outer;
                     };
@@ -1658,6 +1680,7 @@ async fn supervise_forward(
                     drop(dial);
                     (outcome, replacement)
                 };
+                close_unserved_local(&mut receiver);
                 if let Err(error) = outcome {
                     if !receiver.is_closed() {
                         eprintln!("tunnel session lost: {error:#}");
@@ -3928,5 +3951,83 @@ mod tests {
         let mut buffer = [0u8; 12];
         client.read_exact(&mut buffer).await.unwrap();
         assert_eq!(&buffer, b"hello-direct");
+    }
+
+    /// A socket queued on the strength of an attached session that ends before dequeuing it must be
+    /// closed, not carried to the next session: the bounded wait never applied to it. This is the
+    /// attachment-then-failure-before-dequeue case.
+    #[tokio::test]
+    async fn a_connection_queued_behind_a_lost_session_is_closed_not_left_waiting() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, mut receiver) = mpsc::channel::<TcpStream>(4);
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        sender.try_send(accepted).unwrap();
+        assert_eq!(
+            close_unserved_local(&mut receiver),
+            1,
+            "the queued connection must be closed, not left in the queue"
+        );
+        assert!(receiver.try_recv().is_err(), "nothing may stay queued");
+        let mut byte = [0u8; 1];
+        let closed = timeout(Duration::from_secs(5), client.read(&mut byte))
+            .await
+            .expect("the client was left waiting for a session that was already gone");
+        assert!(
+            matches!(closed, Ok(0) | Err(_)),
+            "the client received data with no session"
+        );
+    }
+
+    /// Presence must mean "a session can serve right now". A forwarder that cannot establish one
+    /// keeps it at zero, so accepted connections stay on the bounded wait instead of being queued.
+    #[tokio::test]
+    async fn a_forwarder_without_a_session_never_reports_one_present() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let dropper = tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                drop(conn);
+            }
+        });
+        let (_sender, receiver) = mpsc::channel::<TcpStream>(4);
+        let present = watch::channel(0usize).0;
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: address.to_string(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec![],
+            session_rotate: None,
+        };
+        let supervisor = tokio::spawn(supervise_forward_resume(
+            options,
+            receiver,
+            present.clone(),
+            shutdown_rx,
+        ));
+        sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            *present.borrow(),
+            0,
+            "presence claimed a session that was never established"
+        );
+        supervisor.abort();
+        dropper.abort();
     }
 }
