@@ -182,11 +182,12 @@ SH
     (( RC_FAIL != 0 )) || fail "a failed ACME validation was reported as success"
     grep -q 'certificate request failed' <<<"$OUT" || fail "no clear ACME failure message: $(tail -n 3 <<<"$OUT")"
     # The installer prints certbot's stderr, which only says "Some challenges have failed"; the authorization
-    # detail is in certbot's own log. Assert the CA really rejected a challenge, so a local certbot error cannot
-    # stand in for a real ACME validation failure.
+    # detail is in certbot's own log. Require the CA's own problem document (`urn:ietf:params:acme:error:...`),
+    # not a challenge path: certbot logs `acme-challenge` while it prepares the token, so a local write failure
+    # would satisfy that alone and the rollback would "pass" for the wrong reason.
     CBFAIL_LOG="$T/fail-certbot/logs/letsencrypt.log"
-    grep -Eq 'acme:error|acme-challenge' "$CBFAIL_LOG" 2>/dev/null ||
-      fail "the ACME server did not reject a challenge (nothing logged in $CBFAIL_LOG)"
+    grep -q 'acme:error' "$CBFAIL_LOG" 2>/dev/null ||
+      fail "the ACME server reported no error for a rejected challenge (nothing in $CBFAIL_LOG)"
     grep -q 'rolling back' <<<"$OUT" || fail "the failure was not rolled back"
     cmp -s "$T/conf.pebble" /etc/nginx/conf.d/baft-tunnel-panel.conf || fail "rollback did not restore the previous HTTPS config"
     [[ ! -e /etc/nginx/conf.d/baft-tunnel-panel.conf.new ]] || fail "a half-written config was left behind"
