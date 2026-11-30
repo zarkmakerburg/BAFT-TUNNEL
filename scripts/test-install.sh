@@ -160,6 +160,10 @@ grep -Fq 'for unit in "${AGENT_UNITS[@]}" "${CTL_PATHS[@]}"' "$ROOT/scripts/inst
 grep -Fq 'assert_unit_inactive()' "$ROOT/scripts/uninstall.sh"
 grep -Fq 'for unit in "${ctl[@]}"; do assert_unit_inactive "$unit"; done' "$ROOT/scripts/uninstall.sh"
 grep -Fq 'Preflight every per-instance group before deleting any access drop-in' "$ROOT/scripts/uninstall.sh"
+# A unit that exited with a failure is stopped too; purging a broken pair must not
+# be refused because systemd parked the unit in the failed state.
+grep -Fq 'inactive|failed) return 0 ;;' "$ROOT/scripts/uninstall.sh"
+grep -Fq 'inactive|failed) return 0 ;;' "$ROOT/scripts/install-agent-control.sh"
 grep -q -- '--listen ${BAFT_AGENT_LISTEN}' "$AGENT_UNIT" && grep -q -- '--instance %i' "$AGENT_UNIT"
 grep -qx 'Environment=BAFT_AGENT_LISTEN=127.0.0.1:18085' "$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d/listen.conf"
 [[ -f "$STAGE/etc/systemd/system/baft-tunnel-agent@.path" ]]

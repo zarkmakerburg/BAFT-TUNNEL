@@ -60,7 +60,13 @@ assert_unit_inactive() {
   if ! state="$(systemctl show "$unit" --property=ActiveState --value 2>/dev/null)"; then
     die "could not verify systemd state for $unit; refusing to uninstall manage access"
   fi
-  [[ "$state" == "inactive" ]] || die "$unit is not confirmed inactive (ActiveState=${state:-unknown}); refusing to uninstall manage access"
+  # inactive and failed both mean no process and no queued start is attached to the
+  # unit: a unit that never came up (exit-code failure) is just as stopped as one
+  # that was shut down cleanly, and refusing on it strands purges of broken pairs.
+  case "$state" in
+    inactive|failed) return 0 ;;
+  esac
+  die "$unit is not confirmed inactive (ActiveState=${state:-unknown}); refusing to uninstall manage access"
 }
 if [[ "$STAGING" == "0" ]]; then
   ctl_output="$(baft_list_agent_control_units)" ||
