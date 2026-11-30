@@ -164,8 +164,19 @@ for side in iran abroad; do
     id -nG baft-tunnel-agent | grep -Eq '(^| )baft-tunnel( |\$)'
     test ! -e '$REMOTE_BASE' && test ! -L '$REMOTE_BASE'
     test ! -e '/run/baft-tunnel/$INSTANCE' && test ! -L '/run/baft-tunnel/$INSTANCE'
-    ! systemctl is-active --quiet '$(agent_unit_for "$side")'
-    ! systemctl is-active --quiet '$(tunnel_unit_for "$side")'
+    # A query with a unit name loads that unit into systemd's memory, and systemd-run then refuses
+    # to create a transient unit of the same name (it answers that the unit already exists). A host
+    # with an installed pair also carries the baft-tunnel@.service template, so asking is-active
+    # about the lab instance makes it loadable. List already-loaded units instead: that reads
+    # memory without loading anything, and a leftover lab unit from an earlier run is still refused.
+    if systemctl list-units --all --no-legend '$(agent_unit_for "$side")' | grep -q .; then
+      echo 'a lab agent unit is already loaded on this host; refusing to shadow it' >&2
+      exit 2
+    fi
+    if systemctl list-units --all --no-legend '$(tunnel_unit_for "$side")' | grep -q .; then
+      echo 'a lab tunnel unit is already loaded on this host; refusing to shadow it' >&2
+      exit 2
+    fi
     if systemctl list-units --type=service --state=running --no-legend 'baft-tunnel@*.service' | grep -q .; then
       echo 'existing BAFT-TUNNEL data-plane unit found; refusing shared-host candidate execution' >&2
       exit 2
