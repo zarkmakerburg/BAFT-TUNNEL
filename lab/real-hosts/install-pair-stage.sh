@@ -240,11 +240,11 @@ inventory_installed() {  # fails when the inventory does not show an installed p
   for side in iran abroad; do
     printf '%s\n' "$out" | grep -q "LAB_INVENTORY side=$side units=.*installed=yes agent_user=yes " ||
       { echo "inventory does not show an installed host for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*ca_cert_end=[A-Za-z]{3} [A-Za-z]{3} .*[0-9]{4}" ||
+    printf '%s\n' "$out" | grep -Eq "side=$side .*ca_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}" ||
       { echo "inventory does not show a CA certificate end date for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*node_cert_end=[A-Za-z]{3} [A-Za-z]{3} .*[0-9]{4}" ||
+    printf '%s\n' "$out" | grep -Eq "side=$side .*node_cert_end=[A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}" ||
       { echo "inventory does not show a node certificate end date for $side" >&2; return 1; }
-    printf '%s\n' "$out" | grep -Eq "side=$side .*crl=present crl_lastupdate=[A-Za-z]{3} .*crl_nextupdate=[A-Za-z]{3} .*crl_number=0x" ||
+    printf '%s\n' "$out" | grep -Eq "side=$side .*crl=present crl_lastupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_nextupdate=[A-Za-z]{3} +[0-9]{1,2} .*crl_number=0x" ||
       { echo "inventory does not show a CRL lastUpdate/nextUpdate/number for $side" >&2; return 1; }
   done
 }
