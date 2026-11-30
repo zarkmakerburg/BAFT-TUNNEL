@@ -35,6 +35,14 @@ test('every key the merged slices rely on exists exactly once per language', () 
     'crl.next.renew_soon',
     'crl.next.renew_now',
     'crl.next.expired',
+    'cert.state.ok',
+    'cert.state.renew_soon',
+    'cert.state.renew_now',
+    'cert.state.expired',
+    'cert.state.unknown',
+    'cert.next.renew_soon',
+    'cert.next.renew_now',
+    'cert.next.expired',
   ];
   for (const key of required) {
     assert.equal(keys(faBlock).filter((k) => k === key).length, 1, `fa must define ${key} once`);

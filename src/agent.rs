@@ -3411,12 +3411,14 @@ fn security(config: &RuntimeConfig) -> Value {
         return json!({"engine": config.engine_name(), "tls": false});
     };
     let crl_remaining = crate::tls::crl_seconds_remaining(crl).ok();
+    let cert_remaining = crate::tls::certificate_seconds_remaining(cert).ok();
     json!({
         "engine": config.engine_name(),
         "tls": true,
         "crl_seconds_remaining": crl_remaining,
         "crl_state": crl_state(crl_remaining),
-        "certificate_seconds_remaining": crate::tls::certificate_seconds_remaining(cert).ok(),
+        "certificate_seconds_remaining": cert_remaining,
+        "certificate_state": certificate_state(cert_remaining),
     })
 }
 
@@ -6326,6 +6328,11 @@ mod tests {
             "unreadable CRL is null, not invented"
         );
         assert_eq!(body["crl_state"], "unknown");
+        assert!(
+            body["certificate_seconds_remaining"].is_null(),
+            "unreadable certificate is null, not invented"
+        );
+        assert_eq!(body["certificate_state"], "unknown");
         let (_, st) = get_json(&ctx, "/v1/status").await;
         assert_eq!(st["warnings"][0]["id"], "crl", "{st}");
         assert_eq!(st["warnings"][0]["state"], "unknown");
