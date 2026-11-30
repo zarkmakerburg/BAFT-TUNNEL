@@ -267,19 +267,17 @@ if [[ "$MODE" == diagnose ]]; then
         \"\$(ss -lntH 2>/dev/null | awk '{print \$4}' | grep -cE ':($TUNNEL_PORT|$LOCAL_PORT)\$' || true)\"
     " || echo "DIAG_SUMMARY side=$side unreachable"
   done
-  for side in iran abroad; do
+  # The failing side first: a healthy side's journal is chatty enough to push the reason out of the window.
+  for side in abroad iran; do
     echo "--- diagnose side=$side (read-only) ---"
     ssh_host "$side" "set -u
-      echo 'UNITS_RUNNING'; systemctl list-units --no-legend --type=service 'baft-tunnel*' 2>/dev/null | awk '{print \$1, \$3, \$4}' | head -n 8
-      echo 'STATE'; for u in '$tunnel_unit' '$agent_unit'; do printf '%s=%s enabled=%s\n' \"\$u\" \"\$(systemctl is-active \$u 2>/dev/null)\" \"\$(systemctl is-enabled \$u 2>/dev/null)\"; done
-      echo 'ACCOUNTS'; id baft-tunnel 2>&1 | head -n 2; id baft-tunnel-agent 2>&1 | head -n 2
-      echo 'CONFIG_DIR'; ls -ld /etc/baft-tunnel /etc/baft-tunnel/pki /etc/baft-tunnel/credentials/$INSTANCE 2>&1
-      echo 'FILES'; ls -l /etc/baft-tunnel/pki 2>&1 | head -n 8; ls -l /etc/baft-tunnel/$INSTANCE.json 2>&1
+      echo 'FILES'; ls -l /etc/baft-tunnel/pki 2>&1 | tail -n 3; ls -l /etc/baft-tunnel/$INSTANCE.json 2>&1
       echo 'CONFIG_KEYS'; tr ',' '\n' < /etc/baft-tunnel/$INSTANCE.json 2>&1 | head -n 18
-      echo 'JOURNAL_APP'; journalctl -n 300 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | grep -v 'systemd\[' | tail -n 12
-      echo 'UNIT_RESULT'; systemctl show -p Result -p ExecMainStatus '$tunnel_unit' '$agent_unit' 2>&1 | head -n 6
-      echo 'BINARY'; ls -l /usr/local/bin/baft-tunnel /usr/local/bin/baft-tunnel-agent 2>&1 | head -n 4; /usr/local/bin/baft-tunnel --version 2>&1 | head -n 2
-      echo 'STATE_DIR'; ls -ld /var/lib/baft-tunnel* /run/baft-tunnel* 2>&1 | head -n 6
+      echo 'UNIT_RESULT'; systemctl show -p Result -p ExecMainStatus '$tunnel_unit' 2>&1 | head -n 3; systemctl show -p Result -p ExecMainStatus '$agent_unit' 2>&1 | head -n 3
+      echo 'EXEC'; systemctl show -p ExecStart '$tunnel_unit' 2>&1 | tr ';' '\n' | grep -E 'path=|argv' | head -n 4
+      echo 'JOURNAL_APP'; journalctl -n 300 --no-pager -u '$tunnel_unit' -u '$agent_unit' 2>&1 | grep -v 'systemd\[' | tail -n 10
+      echo 'BINARY'; ls -l /usr/local/bin/baft-tunnel 2>&1 | head -n 2; /usr/local/bin/baft-tunnel --version 2>&1 | head -n 2
+      echo 'STATE_DIR'; ls -ld /var/lib/baft-tunnel /run/baft-tunnel 2>&1 | head -n 4
       echo 'SOCKETS'; ss -ltnH 2>/dev/null | awk '{print \$4}' | grep -E ':($TUNNEL_PORT|$LOCAL_PORT|$AGENT_PORT)\$' || true
     " || { echo "diagnose failed for $side" >&2; exit 1; }
   done
