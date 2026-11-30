@@ -30,6 +30,28 @@ Never put private keys, host-key material, or host addresses in repository files
 
 The workflow is `.github/workflows/phase0-two-host-lab.yml`. It uses strict host-key verification and temporary runner credentials, removed in an `always()` cleanup step.
 
+## Current host state — read-only inventory (2026-11-30)
+
+The preflight answers only "can we reach the pair?". To answer "what is installed on it?" without installing anything, `lab/real-hosts/inventory-install-crl.sh` (workflow **LAB install inventory (manual, read-only)**, `.github/workflows/lab-install-inventory.yml`, confirmation token `READ_ONLY_INVENTORY`) reads unit files, service users, the names in the config directory, the CA/node certificate end dates and the CRL's `lastUpdate`/`nextUpdate`/`number` on each host. It writes nothing and never prints key material.
+
+Run [46402920091](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46402920091) on `main` `d1fdfc480159b30ab9fac59ad7488add0d561334` (job `two-host-inventory`, success) printed:
+
+```
+LAB_INVENTORY side=iran   units=none installed=no agent_user=no conf=none ca_cert_end=absent node_cert_end=absent crl=absent crl_lastupdate=- crl_nextupdate=- crl_number=- now=2026-11-30T10:45:29Z
+LAB_INVENTORY side=abroad units=none installed=no agent_user=no conf=none ca_cert_end=absent node_cert_end=absent crl=absent crl_lastupdate=- crl_nextupdate=- crl_number=- now=2026-11-30T10:45:30Z
+LAB_INVENTORY_VERDICT both_hosts=reachable
+```
+
+Read it literally, and do not read more into it:
+
+- **Reachability and identity hold.** Both hosts answered over SSH as `root` with `BatchMode` and the pinned `known_hosts`, so the pair is usable for LAB work.
+- **Both hosts are bare.** There is no `baft-tunnel*.service` unit, no `baft-tunnel` or `baft-tunnel-agent` user, and no `/etc/baft-tunnel` directory, therefore no CA certificate, node certificate or CRL on either side. The hosts were reimaged or cleaned out after the earlier LAB campaigns.
+- **This, and not "no such user", is why the read-only Doctor run [46400114379](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46400114379) stopped at `lab/trusted/phase1-doctor.sh:159`.** The Doctor inspects an installed pair, and there is no installed pair on these hosts today.
+- **Consequences for claims.** Earlier LAB evidence that depended on installed units (U1 CRL push, U7 acceptance, soak, update/rollback) stays valid only as evidence about the hosts **as they were then**; it cannot be re-observed on the current pair without a fresh install. No CRL-expiry claim can be made now: there is no CRL, so the open CRL work is issuance and push after an install, not renewal of an existing one.
+- **The next LAB step is therefore an install runbook**, not another Doctor dispatch: a pinned build (release artifact or an exact `main` SHA) installed on both hosts through the documented package path, then the inventory and the Doctor re-run to show the state the runbook is supposed to produce.
+
+No host was modified by this inventory: the remote block only reads.
+
 ## Re-pin host keys after an address change
 
 `LAB_IRAN_HOST` / `LAB_ABROAD_HOST` and `LAB_SSH_KNOWN_HOSTS` are independent secrets. Changing only the addresses leaves the pinned `known_hosts` pointing at the old ones, and every real-host workflow then fails closed at the first SSH call with `No ED25519 host key is known for … and you have requested strict checking`. That is the intended behaviour; do not add `accept-new` or relax `StrictHostKeyChecking` to get past it.
