@@ -1056,4 +1056,210 @@ mod tests {
         let _ = fs::remove_dir_all(&da);
         let _ = fs::remove_dir_all(&db);
     }
+
+    /// The pairing half and the runtime half must be the same configuration. The tests above read
+    /// the two written `config.json` files as raw JSON and check their shape; nothing loaded them
+    /// through `config::load`, validated them, or started a tunnel from them, so a pairing write the
+    /// runtime cannot read (or a mode/port/pin the two sides disagree on) would pass every test and
+    /// only fail on a real host. This one closes that loop in a single process: real pairing, real
+    /// loader, real validator, both sides started from the loaded configs, and a byte-exact echo
+    /// through the tunnel.
+    ///
+    /// One harness substitution, because the two hosts of a real pair are two machines: the exit
+    /// side's local service (pairing's `target`) is this test's own echo peer, so its address is
+    /// replaced after load. Every other field, including the forwarder's `listen` and the tunnel
+    /// port it dials, is exactly what pairing wrote.
+    #[tokio::test]
+    async fn paired_configs_load_through_the_runtime_and_carry_a_byte_exact_echo() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        // As root the worker needs the service user, which exists only on installed hosts.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (da, db) = (tmp("la"), tmp("lb"));
+        let tunnel_port = free_port();
+        // Pairing writes this same port on both sides: the forwarder's user-facing listener and the
+        // service node's local target. On two hosts that is no conflict; here the target is
+        // substituted below.
+        let service_port = free_port();
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let offer_task = tokio::spawn({
+            let da = da.clone();
+            async move {
+                offer(
+                    OfferOptions {
+                        dir: da,
+                        instance: None,
+                        name: "loader loop".into(),
+                        service_port,
+                        tunnel_port,
+                        host: Some("127.0.0.1".into()),
+                        direction: Direction::Direct,
+                    },
+                    |_p| async { true },
+                    |code| {
+                        let _ = tx.send(code.to_string());
+                    },
+                )
+                .await
+            }
+        });
+        let code = rx.await.unwrap();
+        accept(&code, &db, None, None, |_| {})
+            .await
+            .expect("pairing accepted");
+        offer_task.await.unwrap().expect("pairing offered");
+
+        // The files pairing wrote, read by the loader the runtime itself uses.
+        let mut serve = crate::config::load(&da.join("config.json"))
+            .expect("the service node's paired config loads through config::load");
+        let forward = crate::config::load(&db.join("config.json"))
+            .expect("the forwarder's paired config loads through config::load");
+
+        // Loaded values are what pairing emitted, not fields the loader silently defaulted.
+        match (&serve, &forward) {
+            (
+                crate::config::RuntimeConfig::Serve {
+                    listen,
+                    target,
+                    local_id,
+                    peer_id,
+                    tunnel_id,
+                    protocol_version,
+                    peer_fingerprint,
+                    ca,
+                    crl,
+                    cert,
+                    key,
+                    ..
+                },
+                crate::config::RuntimeConfig::Forward {
+                    listen: forward_listen,
+                    remote,
+                    server_name,
+                    local_id: forward_local,
+                    peer_id: forward_peer,
+                    tunnel_id: forward_tunnel,
+                    protocol_version: forward_protocol,
+                    peer_fingerprint: forward_pin,
+                    ..
+                },
+            ) => {
+                assert_eq!(listen, &format!("0.0.0.0:{tunnel_port}"), "serve listen");
+                assert_eq!(target, &format!("127.0.0.1:{service_port}"), "serve target");
+                assert_eq!(
+                    forward_listen,
+                    &format!("127.0.0.1:{service_port}"),
+                    "forward listen"
+                );
+                assert_eq!(
+                    remote,
+                    &format!("127.0.0.1:{tunnel_port}"),
+                    "forward remote"
+                );
+                assert_eq!(local_id, forward_peer, "ids are mirrored");
+                assert_eq!(peer_id, forward_local, "ids are mirrored");
+                assert_eq!(tunnel_id, forward_tunnel, "one tunnel");
+                assert_eq!(protocol_version, forward_protocol, "one protocol");
+                assert_eq!(*protocol_version, crate::authorization::PROTOCOL_V2);
+                assert!(!server_name.is_empty(), "forward pins a server name");
+                // Each side pins the other's leaf, so both are 64-char digests but not equal.
+                assert_eq!(peer_fingerprint.len(), 64);
+                assert_eq!(forward_pin.len(), 64);
+                assert_ne!(peer_fingerprint, forward_pin);
+                let key = key.as_ref().expect("pairing wrote a key path");
+                for path in [ca, crl, cert, key] {
+                    assert!(
+                        path.is_absolute(),
+                        "{} is absolute as written",
+                        path.display()
+                    );
+                    assert!(path.exists(), "{} exists as written", path.display());
+                }
+            }
+            _ => panic!("pairing wrote modes other than serve/forward"),
+        }
+
+        // The runtime validates before it starts; a pairing write the validator rejects is a bug.
+        serve
+            .validate()
+            .expect("the paired service config passes the runtime validator");
+        forward
+            .validate()
+            .expect("the paired forward config passes the runtime validator");
+
+        // One-process substitution: the exit side's local service is this echo peer.
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            while let Ok((mut conn, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if conn.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let crate::config::RuntimeConfig::Serve { target, .. } = &mut serve {
+            *target = echo_addr.to_string();
+        }
+        serve
+            .validate()
+            .expect("retargeted service config still validates");
+
+        // Start both sides exactly the way the units do: `apply` on the loaded config.
+        let serve_task = tokio::spawn(serve.apply());
+        let forward_task = tokio::spawn(forward.apply());
+
+        // Connect to the address pairing gave clients, retrying while the pair comes up.
+        let mut client = None;
+        for _ in 0..200 {
+            match TcpStream::connect(("127.0.0.1", service_port)).await {
+                Ok(stream) => {
+                    client = Some(stream);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        let mut client = client.expect("the paired forwarder did not accept on its listen address");
+
+        let payload: Vec<u8> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
+        let exchange = async {
+            client.write_all(&payload).await?;
+            client.flush().await?;
+            client.shutdown().await?;
+            let mut echoed = Vec::new();
+            client.read_to_end(&mut echoed).await?;
+            Ok::<Vec<u8>, std::io::Error>(echoed)
+        };
+        let echoed = tokio::time::timeout(Duration::from_secs(30), exchange)
+            .await
+            .expect("the echo came back through the paired tunnel")
+            .expect("the tunnel carried the exchange");
+        assert_eq!(echoed.len(), payload.len(), "every byte came back");
+        assert_eq!(echoed, payload, "the echo is byte-exact");
+
+        serve_task.abort();
+        forward_task.abort();
+        echo_task.abort();
+        let _ = serve_task.await;
+        let _ = forward_task.await;
+        let _ = echo_task.await;
+        let _ = fs::remove_dir_all(&da);
+        let _ = fs::remove_dir_all(&db);
+    }
 }
