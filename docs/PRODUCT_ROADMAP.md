@@ -510,6 +510,11 @@ Nothing in this list authorizes a production deployment, and no item above is a 
 
 **Immediate dependency:** the last recorded LAB evidence warned that the two-host CRL expires around `2026-12-01`. The agent must first inspect status through the documented secret-safe process. If renewal is required, stop before any host mutation and obtain task-specific owner authorization. Continue safe non-host work while waiting.
 
+**Blocked-gate rule (identical to `docs/DEVELOPMENT_PRIORITY_PLAN.md`):** an ordered gate below may be deferred by a documented,
+owner-visible blocker, but never marked complete. While M3 is deferred no path, loss, jitter, per-tuple or datagram-performance
+claim may be made, `v0.6.0` cannot be released as meeting M3, and the mission stays open for that gate. Preview and experimental
+surfaces are unaffected by the deferral and keep their own limits.
+
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
