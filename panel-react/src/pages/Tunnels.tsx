@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../app';
 import { useData } from '../feed-context';
 import { newKey } from '../api';
+import { lifecycleOutcome } from '../lifecycle-view.mjs';
 import { ago, conf, fmtNum, listenState, roleLabel, stats, tunnelState } from '../derive';
 import { Card, Confirm, KV, Ltr, Pill } from '../components/ui';
 import { HostTunnels, TierPill } from './parts';
@@ -41,8 +42,10 @@ function Lifecycle({ tn }: { tn: any }) {
     hold(true);
     try {
       const r = await call('POST', '/v1/tunnel/lifecycle', { action, confirm: true, idempotency_key: newKey('ui-life-') });
-      setOut(r.body?.result ? { receipt: r.body } : { error: r.body?.detail ?? r.body?.error ?? t('fail') });
-      toast(t('life.done'), 'ok');
+      const outcome = lifecycleOutcome(r);
+      setOut(outcome.receipt ? { receipt: outcome.receipt } : { error: outcome.reason || t('fail') });
+      if (outcome.ok) toast(t('life.done'), 'ok');
+      else toast(outcome.reason || t('fail'), 'bad');
     } catch (e) {
       setOut({ error: e instanceof Error ? e.message : t('fail') });
     } finally {
