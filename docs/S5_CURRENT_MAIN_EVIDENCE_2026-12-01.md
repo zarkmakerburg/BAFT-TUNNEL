@@ -7,12 +7,13 @@
 ## Baseline and exact-SHA CI
 
 - Repository: `zarkmakerburg/BAFT-TUNNEL`
-- Reviewed baseline: `main` = `ea8bd09c1fa105355b494a716c5fc9f9eca1baf2`
-- Exact-main workflow: [phase1-rust run 46592863741](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46592863741), push event on that exact SHA.
-- Required main checks: **12/12 completed SUCCESS** at the time of this refresh.
-- Rust job: [142454738760](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46592863741/job/142454738760). Steps included `cargo audit -D warnings`, `cargo deny check licenses sources`, formatting, `cargo test --locked --all-targets`, Clippy, release build and systemd/installer/PKI integration scripts.
-- Test totals in the job log: **512 passed, 0 failed, 8 ignored**, plus **6 protocol tests passed, 0 failed**.
-- Ubuntu 22.04 / systemd 249 job: [142454738423](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46592863741/job/142454738423) SUCCESS. It exercised real systemd on the GitHub-hosted runner, including control-directory migration, baseline service lifecycle, Agent lifecycle, panel pairing, and Pebble ACME validation/rollback. This is hosted-runner evidence, not the registered Iran/abroad two-host LAB.
+- Reviewed baseline: `main` = `ed9561ac2c7fa787a51ad0ac2fba4d4d69a36601`. This is a docs-only evidence commit on top of code SHA `ea8bd09c1fa105355b494a716c5fc9f9eca1baf2`; no production source changed between those two commits.
+- Exact-main workflow: [phase1-rust run 46605787375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375), push event on the exact `ed9561` SHA.
+- Required main checks: **20/20 completed SUCCESS** on the exact current `main` SHA.
+- Rust job: [142498098745](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375/job/142498098745). Steps included dependency audit/license checks, formatting, `cargo test --locked --all-targets`, Clippy, release build, installer/credential/rollback checks, and systemd/PKI integration scripts.
+- Test totals in the exact-SHA job log: **512 passed, 0 failed, 8 ignored**, plus **6 protocol tests passed, 0 failed**.
+- The eight ignored tests were: Agent nginx differential (requires a real nginx binary), GeoIP real-file, five policy-baseline measurement experiments, and live CheckHost TLS. Ignored tests are not PASS evidence.
+- Ubuntu 22.04 / systemd 249 job: [142498098847](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375/job/142498098847) SUCCESS. It exercised real systemd 249 on the GitHub-hosted runner, including control-directory migration, baseline service lifecycle, Agent lifecycle, panel pairing, and Pebble ACME validation/rollback. This is hosted-runner evidence, not the registered Iran/abroad two-host LAB.
 
 ## Static source-review scope
 
@@ -90,11 +91,14 @@ PR #596 proposes a shared resolver with root-outer precedence and propagates bot
 
 3. **Non-UTF-8 `.conf` names are silently skipped.** Both current main and PR #596 convert a drop-in `file_name()` to UTF-8 with `to_str()` and continue when conversion fails. systemd v249's `src/basic/conf-files.c` filters by raw `dirent.d_name` suffix bytes (`endswith(de->d_name, suffix)`) and de-duplicates raw names; it does not require UTF-8. Therefore a valid Linux filename with arbitrary bytes followed by `.conf` can be loaded by systemd but omitted by the helper/status resolver. This is a **candidate Low/Medium input-coverage and policy-ownership issue**, source-confirmed but not dynamically reproduced. Reference: [systemd v249 conf-files.c](https://raw.githubusercontent.com/systemd/systemd/v249/src/basic/conf-files.c). The S5 regression branch now includes a raw-byte filename test.
 
-## Pending S5 test-only PRs (not counted as evidence yet)
+## Pending S5 PRs (not counted as evidence yet)
 
-- [PR #599](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/599), head `6331ea95db3ecdfc72392e8105982e1f853760e1`: adds Agent 16-connection saturation coverage and enables the real-nginx HTTP framing differential in `phase1-rust`. Exact-head CI is pending; the earlier head had a formatting-only failure, which was corrected before this head. Count neither test until the current head's CI passes.
-- [PR #600](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/600), head `f09a5366e446c9f8a3a7d36fda9084ad20251fa3`: adds a valid-but-stale CRL-number replay test to the disposable systemd activation script. Exact-head CI is pending; count it only after the current head's Rust/systemd test passes.
-- Both PRs are test/CI changes only and are not part of the current `main` code baseline. They remain draft and unmerged.
+- [PR #596](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/596), head `ced69c48b520cc81bacf26310cba23ec053cb980`: shared systemd resolver reference patch, 17/17 checks SUCCESS. It is based on `ea8bd09`, not current `main`; it remains open/unmerged, lacks direct error-path tests, and still scans unconditionally before Select/Reset.
+- [PR #598](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/598), head `49ddaaf72f6bad686286ff1ccc2b5d3cef13b0e6`: Draft S5 status/evidence refresh and closure plan; 0/13 checks completed at this poll. Docs only.
+- [PR #599](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/599), head `6331ea95db3ecdfc72392e8105982e1f853760e1`: Agent 16-connection saturation coverage and real-nginx HTTP framing differential in `phase1-rust`; 3/15 checks SUCCESS, 12 pending at this poll. Count neither test until exact-head CI passes.
+- [PR #600](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/600), head `f09a5366e446c9f8a3a7d36fda9084ad20251fa3`: valid-but-stale CRL-number replay test in the disposable systemd activation script; 10/14 checks SUCCESS, 4 pending at this poll.
+- [PR #602](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/602), head `ffe786a144c52deb2201b3861e6d08c770c1d0ae`: test-only RED candidate for unreadable systemd drop-in directory, cross-root same-name precedence, and non-UTF-8 `.conf` filename handling; 0/15 checks completed/queued at this poll. No production code changed in this PR.
+- All listed PRs are open/unmerged. PR-head CI is not evidence on current `main` and none is a fix on current `main` until merged and reviewed on the resulting exact SHA.
 
 ## Remaining S5 gates
 
