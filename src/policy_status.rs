@@ -610,6 +610,7 @@ fn collect_switch(path: &Path, scan: &mut SwitchScan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use serde_json::json;
 
     fn config(policy: &str) -> RuntimeConfig {
