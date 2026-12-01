@@ -56,6 +56,7 @@ mod resume_wire;
 mod runtime_host;
 mod security_cli;
 mod session_status;
+mod systemd_units;
 mod setup;
 mod setup_helper;
 mod target_guard;
