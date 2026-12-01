@@ -48,7 +48,7 @@ that SHA, but the tests were **not** re-executed locally in this pass.
 | Whole-`main` audit Info items (manage-group invariant, unauthenticated health/assets, TLS reload metadata, live sessions after a CRL change) | Accepted / documented, no Critical or High finding | [SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md](SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md) §5 |
 | Earlier P0/P1 assessment SA-01..SA-10 | Fixed or accepted as recorded | [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) |
 
-No Critical or High finding is open from the earlier reviews. This statement is limited to their reviewed source and does not certify the current code SHA. The #595 status-scan delta has a candidate Low status-integrity issue described in the evidence refresh; PR #596 is not merged and is not a fix on `main`. The prior whole-main source audit was partial, not a full audit; its explicit scope exclusions are listed in the current evidence refresh.
+No Critical or High finding is open from the earlier reviews. This statement is limited to their reviewed source and does not certify the current code SHA. Current-main #594/#595 systemd policy scanning has candidate Medium policy-ownership and enumeration findings described in the evidence refresh; PR #596 is not merged and is not a fix on `main`. The prior whole-main source audit was partial, not a full audit; its explicit scope exclusions are listed in the current evidence refresh.
 
 ## 3. What remains, and who must do it
 
