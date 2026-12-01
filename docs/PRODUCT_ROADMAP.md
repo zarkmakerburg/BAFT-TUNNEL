@@ -518,3 +518,19 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+
+
+## 9.14 Future-dated transport health is not current evidence (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #609, #608, #607, #606, #605, #601 and #597 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `health_view` computed `age_s` with `now.saturating_sub(sampled_unix)`. If the clock moved backwards after the unit wrote health evidence, `sampled_unix > now` produced `age_s = 0`, so an old `healthy` sample was reported as current instead of Unknown. The same rollback also hid that the evidence was ahead of the clock.
+
+**Fix:** `health_view` now returns `unknown` with `reason = "health evidence is from the future"` and the offending `sampled_unix` whenever the sample is ahead of `now`. Evidence exactly at `now` remains current; stale evidence keeps its existing `unknown/stale` result.
+
+**Evidence:** a new test failed on the parent by returning `state=healthy`, `age_s=0` for a sample 60 seconds in the future, and passes with the fix; it also checks the exact-now and stale boundaries. Local focused test, fmt, Clippy and the full Rust suites are reported in the PR body on the exact final head, with hosted run/job IDs.
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; no divergent current-window predicate was added. The diagnostics future-run truth was delivered as #609 and is not repeated here. Panel lifecycle candidates overlap merged #604 and open #605. Open PRs #597/#601/#596 keep their own file/topic ownership.
+
+**Limits:** test-level only. No real clock change, Agent/systemd restart, LAB, browser or host execution. No merge, release, deploy or host action is part of this checkpoint.
+
