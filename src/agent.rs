@@ -44,8 +44,14 @@ const TRAFFIC_LEN: usize = 720;
 const DATA_WINDOW_S: u64 = 60;
 const MAX_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// Whole-request bound. Must exceed the Apply `start` wait (20 s) plus settle.
-const HANDLER_TIMEOUT: Duration = Duration::from_secs(45);
+/// Bound on the route phase of one request (reading and writing have their own `IO_TIMEOUT`).
+///
+/// It must exceed every bounded wait a route performs, or the route's own refusal is replaced by
+/// a closed connection: the root setup helper is waited on for up to 60 s
+/// (`setup_helper::WAIT`), the root PKI helper for up to 65 s (`pki_helper::HELPER_WAIT`), and
+/// Apply `start` waits about 20 s for systemd. A route that exceeds this bound is answered with a
+/// `503` refusal (`handle`), never by dropping the socket.
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(80);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const PEER_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -135,6 +141,9 @@ pub struct Ctx {
     pair_dir: PathBuf,
     /// Root tunnel helper (ADR-0055) for remove and edit of the bound instance. Tests use a fake.
     manage: Arc<dyn crate::tunnel_helper::ManageHelper + Send + Sync>,
+    /// How long one route may run before it is answered with a refusal. Production uses
+    /// `HANDLER_TIMEOUT`; tests shorten it so the refusal path is reachable without a long wait.
+    reply_budget: Duration,
 }
 
 const SAMPLE_SECONDS: u64 = 5;
@@ -184,7 +193,14 @@ impl Ctx {
             pki: Arc::new(crate::pki_helper::SystemPkiClient::default()),
             pair_dir: PathBuf::from(crate::apply::CONTROL_DIR),
             manage: Arc::new(crate::tunnel_helper::SystemManageHelper::default()),
+            reply_budget: HANDLER_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    fn with_reply_budget(mut self, budget: Duration) -> Self {
+        self.reply_budget = budget;
+        self
     }
 
     #[cfg(test)]
@@ -425,7 +441,7 @@ pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>) -> Result<()> {
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let _ = timeout(HANDLER_TIMEOUT, handle(stream, &ctx)).await;
+            let _ = handle(stream, &ctx).await;
             drop(permit);
         });
     }
@@ -504,7 +520,24 @@ async fn handle(mut stream: TcpStream, ctx: &Ctx) -> Result<()> {
     if let Some((kind, bytes)) = static_asset(&head) {
         return respond_static(&mut stream, kind, bytes).await;
     }
-    let (status, out) = route(&head, body, ctx).await;
+    // A route that cannot finish within its budget is answered with a refusal. Dropping the
+    // future instead (what a plain `timeout` around the whole handler did before issue #588)
+    // closes the socket with no HTTP response at all: the client then reports "empty reply",
+    // cannot tell "the helper refused" from "the agent never answered", and every other refusal
+    // in this API is structured. The stage is not confirmed either way, so the refusal says to
+    // read the operation's receipt before retrying.
+    let (status, out) = match timeout(ctx.reply_budget, route(&head, body, ctx)).await {
+        Ok(answer) => answer,
+        Err(_) => (
+            503,
+            json!({
+                "error": format!(
+                    "the agent did not finish this request within {} s; the operation is not confirmed — read its receipt before retrying",
+                    ctx.reply_budget.as_secs()
+                )
+            }),
+        ),
+    };
     respond(&mut stream, status, &out).await
 }
 
@@ -7460,6 +7493,95 @@ mod tests {
             .with_units(fake, conf.clone())
             .with_setup_helper(helper);
         (ctx, conf)
+    }
+
+    /// Issue #588: the route budget must outlive every bounded helper wait it wraps. The shipped
+    /// agent waited 60 s (`setup_helper::WAIT`) for the root setup helper and 65 s
+    /// (`pki_helper::HELPER_WAIT`) for the PKI helper inside a 45 s whole-request bound, so those
+    /// helpers' own refusals could never reach a client: the socket was closed first. A helper
+    /// wait added later without raising this bound must fail here, not in CI as a dropped request.
+    #[test]
+    fn the_route_budget_outlives_the_root_helper_waits() {
+        for (what, wait) in [
+            ("setup", crate::setup_helper::WAIT),
+            ("pki", crate::pki_helper::HELPER_WAIT),
+        ] {
+            assert!(
+                HANDLER_TIMEOUT > wait + Duration::from_secs(5),
+                "the {what} helper waits {} s but the route budget is {} s",
+                wait.as_secs(),
+                HANDLER_TIMEOUT.as_secs()
+            );
+        }
+    }
+
+    /// Issue #588: a route that overruns its budget must be answered with a refusal. The shipped
+    /// agent dropped the future instead, which closes the socket with no HTTP response at all; CI
+    /// saw exactly that from `POST /v1/setup/apply` after 45 s (`curl: (52) Empty reply from
+    /// server`) while the agent unit was healthy, and the panel could not tell "the helper
+    /// refused" from "the agent never answered". The fake helper blocks like a root setup helper
+    /// whose path unit does not fire; the client must still get a 503 with the JSON refusal, and
+    /// it must arrive at the budget rather than when the helper finally returns.
+    #[tokio::test]
+    async fn setup_apply_over_its_budget_is_answered_with_a_refusal() {
+        struct StalledHelper(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+        impl crate::setup_helper::SetupHelper for StalledHelper {
+            fn available(&self, _: &str) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn submit(&self, _: &str, _: &Value) -> std::result::Result<Value, String> {
+                let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(2));
+                Err("the helper never answered".into())
+            }
+        }
+
+        let base = state_dir("slow-setup-helper");
+        let (ctx, conf) = setup_mode_ctx(&base);
+        let (release, blocked) = std::sync::mpsc::channel();
+        let ctx = Arc::new(
+            ctx.with_setup_helper(Arc::new(StalledHelper(std::sync::Mutex::new(blocked))))
+                .with_reply_budget(Duration::from_millis(150)),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(serve(listener, ctx));
+        let plan = json!({"engine": "noise-tcp", "role": "serve", "direction": "direct",
+            "node_id": "abroad", "peer_id": "iran", "tunnel_id": "pairdemo",
+            "service_port": 18140, "tunnel_port": 18141, "dir": conf, "instance": "pair1"});
+        let body = json!({"stage": "join", "confirm": true, "idempotency_key": "pair-join-slow",
+            "plan": plan, "bundle": "{}", "checksum": "00000000-00000000-00000000-00000000"})
+        .to_string();
+        let request = format!(
+            "POST /v1/setup/apply HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let started = std::time::Instant::now();
+        s.write_all(request.as_bytes()).await.unwrap();
+        // Reading to EOF is what curl does; EOF without any bytes is its exit 52.
+        let mut bytes = Vec::new();
+        timeout(Duration::from_secs(3), s.read_to_end(&mut bytes))
+            .await
+            .expect("the agent left the request unanswered")
+            .unwrap();
+        let elapsed = started.elapsed();
+        let _ = release.send(());
+        task.abort();
+        let out = String::from_utf8_lossy(&bytes);
+        assert!(out.starts_with("HTTP/1.1 503 "), "no refusal: {out:?}");
+        let payload: Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(
+            payload["error"]
+                .as_str()
+                .unwrap()
+                .contains("is not confirmed"),
+            "{payload}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "the refusal must come from the budget, not when the helper finishes: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
