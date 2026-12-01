@@ -518,3 +518,18 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+
+
+## 9.14 Diagnostics future-run truth after a clock step back (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. PRs #608, #607, #606, #605, #601 and #597 are open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `LongHistory::diagnostics_runs(now)` returned persisted runs stamped ahead of the current clock. `read_diag` applied only `at_unix + RETENTION_SECONDS > now` and never `at_unix <= now`, so after a backward clock step a future-dated troubleshooting run was presented as current history. `record_diagnostics` preserved that run in the file because the retention expression is true for a future timestamp; the defect was in the read/display result, not in storage.
+
+**Fix:** `diagnostics_runs(now)` filters out runs whose `at_unix` is ahead of `now`, while leaving `read_diag` unchanged so `record_diagnostics` cannot discard them. A run exactly at `now` is current; a retained future run becomes current when `now` reaches it and remains subject to `MAX_DIAG_RUNS` and retention.
+
+**Evidence:** a new regression test covers an empty file, a current run, a run one hour ahead, the exact-`now` boundary, reload persistence and final retention expiry. It failed on the parent at `now = T0` with `[T0, T0+3600]` instead of `[T0]`, and passes with the fix. Focused tests, formatting, Clippy and the full Rust suites are reported in the PR body on the exact final head; hosted check run/job IDs are there too.
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; `main` still rejects the whole file for any bucket with `b.t > now`, and #607's current-window predicate is not on `main`. It must be built on the merged predicate, so no divergent copy was added. Tag normalization is delivered in #608. No other recorded candidate is both unblocked and independent of the open PRs.
+
+**Limits:** test-level only. No real clock change, Agent restart, systemd, LAB, browser or host execution. This does not change the separate persisted bucket/load behavior. No merge, release, deploy or host action is part of this checkpoint.
