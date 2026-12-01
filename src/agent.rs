@@ -5303,7 +5303,39 @@ mod tests {
             "the 17th connection must be closed immediately, not admitted or queued: {excess_result:?}"
         );
 
-        // Releasing the incomplete headers proves the first 16 slots were held by live requests.
+        // Releasing one request must return exactly one permit to the accept loop.
+        let mut released = held.remove(0);
+        released.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
+        let mut released_response = Vec::new();
+        timeout(
+            Duration::from_secs(1),
+            released.read_to_end(&mut released_response),
+        )
+        .await
+        .expect("the released request did not finish")
+        .unwrap();
+        assert!(released_response.starts_with(b"HTTP/1.1 200 "));
+
+        let mut replacement = TcpStream::connect(addr).await.unwrap();
+        replacement
+            .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut replacement_response = Vec::new();
+        timeout(
+            Duration::from_secs(1),
+            replacement.read_to_end(&mut replacement_response),
+        )
+        .await
+        .expect("a replacement connection was not admitted after a permit was released")
+        .unwrap();
+        assert!(
+            replacement_response.starts_with(b"HTTP/1.1 200 "),
+            "a replacement connection should be served: {}",
+            String::from_utf8_lossy(&replacement_response)
+        );
+
+        // The remaining 15 requests were still occupying their permits while the replacement ran.
         for stream in &mut held {
             stream.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
             let mut response = Vec::new();
