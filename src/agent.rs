@@ -4214,6 +4214,17 @@ fn integrity_tier(last_probe: Option<Value>, now: u64) -> Value {
     })
 }
 
+/// Whether the bound unit is running. An explicit systemd `inactive` (or any non-active state)
+/// wins over fallbacks: a port that answers or a still-live counters file must not call a stopped
+/// unit running. Fallbacks are used only while the unit state is genuinely `unknown`.
+fn unit_is_running(unit: &Value, counters_live: bool, listening: bool) -> bool {
+    match unit["result"].as_str() {
+        Some("active") => true,
+        Some("inactive") => false,
+        _ => counters_live || listening,
+    }
+}
+
 /// End-to-end tunnel state as separate evidence tiers (ADR-0024). The summary `state` is the
 /// highest tier actually observed; it never says "ready" and never implies integrity.
 async fn tunnel_status(
@@ -4235,9 +4246,11 @@ async fn tunnel_status(
         .map(|t| now.saturating_sub(t));
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
-    let running = unit["result"] == "active"
-        || counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS)
-        || (has_listener && listening);
+    let running = unit_is_running(
+        unit,
+        counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS),
+        has_listener && listening,
+    );
     let state = if session && traffic_recent {
         "carrying_traffic"
     } else if session {
@@ -4812,7 +4825,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         };
         tiers.push(t);
     }
-    let running = unit["result"] == "active" || ev.counters.is_some();
+    let running = unit_is_running(&unit, ev.counters.is_some(), false);
     tiers.push(match session {
         Some(s) => tier_with_params(
             "session", "pass", "unit_session",
@@ -6929,6 +6942,80 @@ mod tests {
         assert_eq!(d["tiers"][0]["result"], "not_applicable");
         assert_eq!(d["tiers"][4]["result"], "unknown");
         assert_eq!(d["verified"], false);
+    }
+
+    #[tokio::test]
+    async fn an_explicitly_inactive_unit_is_not_running_because_a_port_answers() {
+        let state = state_dir("status-inactive");
+        let run = state_dir("status-inactive-run");
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let (unit, pid) = unit_view(&ctx).await;
+        assert_eq!(unit["result"], "inactive", "{unit}");
+        let tunnel = tunnel_status(&ctx, &serve_config(), true, &unit, pid).await;
+        assert_eq!(
+            tunnel["state"], "down",
+            "an inactive unit must not be called running just because the port answers: {tunnel}"
+        );
+        assert_eq!(tunnel["tiers"]["unit"]["result"], "inactive");
+        assert_eq!(tunnel["tiers"]["listener"]["result"], "pass");
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
+    #[tokio::test]
+    async fn diagnostics_do_not_call_an_inactive_unit_running_from_live_counters() {
+        let state = state_dir("diag-inactive");
+        let run = state_dir("diag-inactive-run");
+        let me = std::process::id();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": unix_now(),
+                   "sampled_unix": unix_now(), "bytes_from_peer": 0, "bytes_to_peer": 0,
+                   "streams_total": 0, "sessions_total": 0})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let report = run_diagnostics(&ctx, &serve_config()).await;
+        let session = report["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tier| tier["id"] == "session")
+            .expect("session tier");
+        assert_eq!(
+            session["result"], "unknown",
+            "a counters file does not make an inactive unit run: {report}"
+        );
+        assert!(
+            !session["evidence"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unit runs"),
+            "{report}"
+        );
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 
     #[test]
