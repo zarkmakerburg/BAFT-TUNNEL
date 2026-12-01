@@ -3079,4 +3079,23 @@ pub(crate) mod tests {
             "a conflicted restore does not restart the unit"
         );
     }
+
+    #[test]
+    fn policy_enable_refuses_when_external_drop_in_directory_cannot_be_enumerated() {
+        let e = Env::new("pol-unreadable-dropin-dir");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // A regular file at the directory path makes read_dir fail with ENOTDIR.
+        std::fs::write(&dir, b"not a directory").unwrap();
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0099");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "an incomplete external scan must not authorize a managed switch write"
+        );
+    }
 }
