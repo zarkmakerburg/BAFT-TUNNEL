@@ -76,13 +76,17 @@ Read literally: both hosts were reachable, but the pair was uninstalled and no C
 
 No current two-host S5 test of key ownership/modes/backup handling, CRL propagation, or active-session behavior after revocation is recorded. A new install and revocation run would change the registered LAB hosts and remains a separately gated operation.
 
-## New current-main review item — #595 policy status scan
+## New current-main review items — #594/#595 systemd policy scan
 
-The current-main delta after the previous S5 disposition includes commit `ea8bd09` / PR #595, which expanded `src/policy_status.rs` to scan ordered systemd roots and drop-ins.
+The current-main delta after the previous S5 disposition includes PR #594 (systemd unit/drop-in resolution in `src/tunnel_helper.rs`) and PR #595 (the matching read-only status scan in `src/policy_status.rs`).
 
-Source-level follow-up: the current implementation uses `entries.flatten()` on a `ReadDir` iterator. An iterator error after opening a drop-in directory can be silently discarded without setting the scan's unreadable flag, potentially omitting a source from the status view. This is a **candidate Low status-integrity finding**, not a reproduced exploit or proven runtime defect. The existing `an_unreadable_source_is_unknown_not_absent` test covers an unreadable file, not a `ReadDir` iterator error.
+Two source-level behaviors need correction and exact-SHA regression evidence:
 
-PR #596 proposes a shared resolver that propagates enumeration errors, but it is OPEN / unmerged and is not part of the reviewed `main` SHA. Its own review still needs to address action-specific scan scope (Select/Reset) and regression tests. Do not count PR #596 as a fix on `main` until merged and re-reviewed on the resulting exact SHA.
+1. **Cross-root same-name precedence can hide an effective operator switch.** Both current-main scans iterate instance drop-ins across all roots before template drop-ins, and de-duplicate by filename. systemd.unit(5) specifies that an instantiated unit reads instance drop-ins followed by template drop-ins, while higher-priority roots (`/etc`, then `/run`, then `/usr/lib`) take precedence for same-named files; different names are merged lexicographically. With `/etc/systemd/system/baft-tunnel@.service.d/20-shared.conf` and `/usr/lib/systemd/system/baft-tunnel@edge.service.d/20-shared.conf`, the current instance-outer scan can mark the lower-priority vendor filename as seen first and skip the higher-priority `/etc` template file. If the higher-priority template file sets the switch and the lower vendor instance file does not, the helper can miss the effective switch and write its managed override. The inverse content arrangement can cause a false refusal. This is a **candidate Medium policy-ownership finding**, source-confirmed but not yet dynamically reproduced. Reference: [systemd 249 unit precedence](https://www.freedesktop.org/software/systemd/man/249/systemd.unit.html).
+
+2. **Enumeration failures are not fail-closed on current main.** `src/tunnel_helper.rs::switch_in_drop_ins` skips a failed `read_dir` and uses `entries.flatten()`; `src/policy_status.rs` also uses `entries.flatten()`. A directory-open error can be treated as absence by the write helper, and an individual iterator error can be silently dropped by either scan. The status path may therefore omit a source without marking the scan unknown. These are **source-level findings**, not reproduced runtime exploits. The existing unreadable-file test does not cover directory-open or iterator errors.
+
+PR #596 proposes a shared resolver with root-outer precedence and propagates both `read_dir` and iterator errors, but it is OPEN / unmerged and is not part of current `main`. Its unconditional pre-dispatch scan also makes Select/Reset fail when unrelated systemd enumeration fails; those profile-only actions should not require switch discovery. PR #596 has no direct regression test for directory/iterator errors. Do not count it as a main fix until an updated PR passes exact-head CI and is reviewed on the resulting SHA.
 
 ## Remaining S5 gates
 
