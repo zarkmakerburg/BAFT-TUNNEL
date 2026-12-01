@@ -1173,7 +1173,7 @@ mod tests {
         let name = OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
         std::fs::write(
             drop_dir.join(name),
-            format!("[Service]\\nEnvironment={SWITCH}=sched\\n"),
+            format!("[Service]\nEnvironment={SWITCH}=sched\n"),
         )
         .unwrap();
 
