@@ -3098,4 +3098,27 @@ pub(crate) mod tests {
             "an incomplete external scan must not authorize a managed switch write"
         );
     }
+
+    #[test]
+    fn policy_enable_refuses_when_higher_priority_template_drop_in_sets_switch() {
+        let e = Env::new("pol-cross-root-hidden-switch");
+        e.forward("edge");
+        let etc_template = e
+            .unit_root("/etc/systemd/system")
+            .join("baft-tunnel@.service.d/20-shared.conf");
+        let vendor_instance = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        // systemd 249 resolves the higher-priority /etc copy first for a shared filename.
+        put_unit(&etc_template, true);
+        put_unit(&vendor_instance, false);
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0098");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "the helper must not shadow the effective /etc template switch"
+        );
+    }
 }
