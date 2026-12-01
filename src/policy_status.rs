@@ -1094,17 +1094,17 @@ mod tests {
         let etc = root_for(&roots, "/etc/systemd/system");
         let runtime = dir("system-control-precedence-r");
         write_unit(
-            &control.join("baft-tunnel@edge.service.d/10-control.conf"),
+            &control.join("baft-tunnel@edge.service.d/20-shared.conf"),
             Some("sched"),
         );
         write_unit(
-            &etc.join("baft-tunnel@edge.service.d/20-persistent.conf"),
+            &etc.join("baft-tunnel@edge.service.d/20-shared.conf"),
             Some("off"),
         );
 
         let value = compose_roots(&roots, &runtime, 1_700_000_000);
-        assert_eq!(value["switch"]["state"], "unknown", "{value}");
-        assert_eq!(value["switch"]["scan"], "set_in_multiple_sources");
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert_eq!(value["switch"]["sources"].as_array().unwrap().len(), 1);
         assert!(
             value["switch"]["sources"][0]
                 .as_str()
