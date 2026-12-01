@@ -34,6 +34,13 @@ The following tests were actually executed by the exact-SHA hosted CI job. These
 - Handshake identity tests passed: `certificate_uri_san_must_match_enrolled_node_identity`, `certificate_without_node_uri_san_is_rejected`, and `certificate_with_multiple_node_uri_sans_is_rejected`.
 - Revocation path tests passed, including `tunnel::tests::revoked_service_node_certificate_is_refused_end_to_end` and the Doctor's revoked-leaf checks. These use test PKI and local test networking, not the two registered hosts.
 
+### PKI receipt recovery — operational residual
+
+- The root PKI helper stores durable per-instance receipts keyed by `request_id` and request digest. Re-submitting the **same** request ID and identical payload replays the stored receipt; reusing that ID with different content is refused.
+- `SystemPkiClient` waits up to 65 s. If that wait expires, `pki_csr_action` returns its PKI-specific 503 (`root PKI helper failed`). The generic Agent 80 s handler timeout has a different 503 message that advises reading an operation receipt; it is not the normal PKI helper-timeout path.
+- The Agent exposes no separate receipt lookup route, and the React wizard generates a fresh request ID for each attempt. Thus the UI does not currently use the helper's same-ID idempotent replay after an ambiguous timeout/disconnect.
+- This is a **workflow recovery/observability residual**, not evidence of private-key export, installed-key loss or a privilege-boundary bypass. Recommended follow-up: retain the same request ID and identical payload for retries, or expose a narrowly scoped authenticated receipt lookup bound to the Agent instance. This item is not a current-main security exploit and should be dispositioned explicitly in the reviewer handoff.
+
 ### Agent HTTP abuse / framing
 
 The Agent tests use a real loopback TCP listener running `serve()`, not only a pure parser helper. Passed tests include:
