@@ -1,0 +1,120 @@
+# S5 status and closure checklist
+
+**Status as of 2026-12-01: OPEN — no independent human sign-off is recorded.**
+
+This document is the disposition record for S5. It is not a security review, not an approval and
+not a production-readiness claim. It closes no finding and changes no code. The only thing it
+settles is where S5 stands and what must happen before it can move.
+
+| | |
+|---|---|
+| Repository | `zarkmakerburg/BAFT-TUNNEL` |
+| `main` at this disposition | `880effe846e97d48e961915640eafd7e782cb7ff` (squash of PR #589) |
+| Exact-SHA CI on `main` | `rust`, `ubuntu-2204-baseline`, `lab-config` SUCCESS (phase1-rust run 46568545949; check runs for the SHA all completed `success`) |
+| Prepared by | Codebuff agent — a contributor to the code under review, therefore **not independent** |
+| Two-host LAB | Not used for this disposition; no host, CRL, certificate or SSH action was taken |
+| Evidence level | Source/doc reconciliation + hosted-CI record. No local build, test run or dynamic security test in this pass |
+| S5 status after this document | **OPEN** |
+
+## 1. Why S5 cannot be closed here
+
+S5 is the project's independent security-review gate. The repository's own rules make the closing
+act human-only:
+
+- [S5_EVIDENCE_PACKAGE_6c83e4e.md](S5_EVIDENCE_PACKAGE_6c83e4e.md) §1 and §7: only a reviewer
+  outside the authors and implementers may sign off; an agent must not fill the form in.
+- [Issue #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543) M5: the agent may prepare
+  materials and remediate findings but cannot self-approve, invent a reviewer or declare
+  Production readiness; S5 stays OPEN until evidence is recorded.
+- [DEVELOPMENT_PRIORITY_PLAN.md](DEVELOPMENT_PRIORITY_PLAN.md): a real, independent reviewer and a
+  signed report are the completion criterion.
+
+A green CI run is not a security review. This disposition therefore does not mark S5 complete.
+
+## 2. Agent-actionable findings: fixed or explicitly accepted
+
+Every finding with a code fix available has been fixed on `main` with regression coverage. The
+commit and test names below were verified in the tree at `880effe`; the suite is green in CI on
+that SHA, but the tests were **not** re-executed locally in this pass.
+
+| Finding | Disposition | Fix / evidence |
+|---|---|---|
+| Agent HTTP request framing: transfer coding, duplicate or malformed `Content-Length`, missing/ambiguous `Host` | Fixed | PR #433, commit `6c83e4e`; tests `agent::tests::ambiguous_body_framing_is_refused`, `agent::tests::host_is_required_and_unambiguous`; package [S5_EVIDENCE_PACKAGE_6c83e4e.md](S5_EVIDENCE_PACKAGE_6c83e4e.md) |
+| Fleet hub framing residual: lenient `Content-Length`, whitespace between header name and colon, head-cap overshoot, duplicate `Host` | Fixed | PR #439, commit `ffbc367`; tests `fleet_hub::tests::content_length_must_be_plain_digits_without_header_whitespace`, `fleet_hub::tests::host_must_appear_exactly_once_without_control_bytes`, `fleet_hub::tests::head_cap_is_enforced_at_the_boundary_without_overshoot` |
+| Whitespace between a header field name and the colon (S5-AUD-01) | Fixed | PR #446, commit `4de83dd`; plus a `read_request` fuzz target and seed corpus |
+| Instance isolation (shared account; group + exact systemd cgroup; PID-based cgroup read) | Accepted by design | [SECURITY_AUDIT_INSTANCE_ISOLATION_ADDENDUM.md](SECURITY_AUDIT_INSTANCE_ISOLATION_ADDENDUM.md) S5-D1/D2 |
+| Whole-`main` audit Info items (manage-group invariant, unauthenticated health/assets, TLS reload metadata, live sessions after a CRL change) | Accepted / documented, no Critical or High finding | [SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md](SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md) §5 |
+| Earlier P0/P1 assessment SA-01..SA-10 | Fixed or accepted as recorded | [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) |
+
+No Critical or High finding is open from these reviews. That statement is about the reviewed
+source, not about exploitability: the negative cases were not executed dynamically.
+
+## 3. What remains, and who must do it
+
+| # | Item | Owner | Why an agent cannot finish it |
+|---|---|---|---|
+| 1 | **Independent human reviewer**: named person, independence statement, reviewed SHA, scope, date, signed result | Owner | The rules require someone outside the authors/implementers; an agent cannot be that person or invent one |
+| 2 | Dynamic evidence on the reviewed SHA: negative TLS/mTLS cases (wrong CA/SAN/pin, expired, revoked, stale CRL), Agent abuse cases, bounded-load/queue tests | Can be agent work if separately scoped | Not run in any S5 pass so far; would need an explicit task and environment |
+| 3 | LAB evidence (owner-authorized): key ownership/modes and backup handling on both hosts; CRL propagation and active-session behaviour after revocation | Owner authorization + agent execution | Host access, CRL push and two-host windows are gated |
+| 4 | Dedicated UDP datagram-plane security review | Owner / independent reviewer | Separate Preview gate; the plane has no independent review ([UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md](UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md)) |
+| 5 | Reverse two-host acceptance and security tests | Owner authorization | Reverse stays Preview until its own acceptance is recorded ([REVERSE_ACCEPTANCE.md](REVERSE_ACCEPTANCE.md)) |
+| 6 | **Owner decisions**: node-key custody model (plaintext PEM accepted with controls, or a key store/HSM); CRL propagation SLA and active-session policy; preflight probe target scope; OpenSSL stderr minimisation | Owner | These are product/risk-acceptance decisions, not code-only fixes |
+
+The assessments that raised items 6 are recorded in
+[SECURITY_GUIDE.md](SECURITY_GUIDE.md) and the review inputs below. They remain residual risks
+until an owner decision or fix is recorded.
+
+## 4. Disposition of PR #576
+
+PR #576 (`docs(security): add S5 independent source review`, head `1890d3e`, base `9f522c0`) was
+**closed as superseded** on 2026-12-01. Reasons, in order:
+
+1. It is an **AI-assisted static review**, explicitly "not an external human security
+   certification"; its own verdict is **INCONCLUSIVE — static review only; security acceptance
+   remains open**.
+2. It reviewed `9f522c0`, which is not current `main` (`880effe` at closure); merging a review of a
+   stale SHA as if it were current would be misleading.
+3. Every actionable point it raises is already tracked: plaintext node-key custody and
+   operator-controlled CRL propagation are the existing residual risks in
+   [SECURITY_GUIDE.md](SECURITY_GUIDE.md); the Agent preflight probe is the accepted
+   token-holder capability (SA-07); the OpenSSL stderr item is a hardening opportunity under item
+   6 above.
+4. Its re-evaluation of five preliminary claims is useful and is preserved in the PR: the alleged
+   unbounded Reverse ingress queue, Noise-IK forward secrecy, "UDP authorization means UDP is
+   absent", unauthenticated preflight SSRF and OpenSSL command injection were **not substantiated
+   as filed**. None becomes a finding on the strength of the pattern name or inference alone.
+
+The PR remains readable at <https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/576>. Closing it did
+not discard code or a finding; it removed a stale draft that could not close S5.
+
+## 5. Closure checklist
+
+S5 may move to CLOSED only when every box has linked evidence:
+
+- [ ] A reviewer outside the authors and implementers is named, with the independence basis stated.
+- [ ] The exact reviewed SHA is recorded, and it is the final post-fix SHA (not an ancestor).
+- [ ] All Critical/High findings are fixed; every Medium/Low/Info item is fixed or explicitly
+      accepted by the owner with a written rationale.
+- [ ] Dynamic negative tests were executed on the reviewed SHA and their results recorded (TLS/mTLS,
+      Agent API, bounded load/queue).
+- [ ] The owner has recorded the node-key custody decision and the CRL propagation/active-session
+      decision.
+- [ ] LAB evidence for key custody and revocation is recorded, or the absence is explicitly
+      accepted with its risk.
+- [ ] UDP and Reverse keep their separate gates; neither is silently folded into S5.
+- [ ] The signed reviewer statement is appended to the S5 record (the form in
+      [S5_EVIDENCE_PACKAGE_6c83e4e.md](S5_EVIDENCE_PACKAGE_6c83e4e.md) §7 or a successor).
+- [ ] Issue #2 and Issue #543 carry the closure entry with the reviewer, SHA, date and evidence
+      links.
+
+## 6. What this document does not claim
+
+- It does not claim S5 is closed, passed or independently reviewed.
+- It does not claim the product is secure or production-ready.
+- It does not claim dynamic tests, LAB runs, exploit attempts or a two-host acceptance were
+  performed.
+- It does not promote Reverse, the UDP datagram plane or the BAFT engine out of Preview.
+- It does not change code, configuration, certificates, CRLs, workflows or hosts.
+
+**Current answer to "is S5 settled?":** the agent-side work is settled and recorded; the gate
+itself remains **OPEN** until an independent human reviewer signs off on the final SHA.
