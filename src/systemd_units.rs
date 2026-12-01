@@ -100,9 +100,9 @@ mod tests {
     fn fixture(tag: &str) -> (PathBuf, Vec<PathBuf>) {
         let base = std::env::temp_dir().join(format!("baft-systemd-units-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = ["etc/systemd/system", "run/systemd/system", "usr/lib/systemd/system"]
-            .into_iter()
-            .map(|root| base.join(root))
+        let roots = crate::tunnel_helper::SYSTEMD_UNIT_ROOTS
+            .iter()
+            .map(|root| base.join(root.trim_start_matches('/')))
             .collect::<Vec<_>>();
         for root in &roots {
             std::fs::create_dir_all(root).unwrap();
@@ -110,11 +110,21 @@ mod tests {
         (base, roots)
     }
 
+    fn root_for(roots: &[PathBuf], real: &str) -> PathBuf {
+        roots
+            .iter()
+            .find(|path| path.ends_with(real.trim_start_matches('/')))
+            .unwrap()
+            .clone()
+    }
+
     #[test]
     fn higher_root_template_drop_in_shadows_lower_root_instance_copy() {
         let (_base, roots) = fixture("cross-root");
-        let high = roots[0].join("baft-tunnel@.service.d/20-shared.conf");
-        let low = roots[2].join("baft-tunnel@edge.service.d/20-shared.conf");
+        let high = root_for(&roots, "/etc/systemd/system")
+            .join("baft-tunnel@.service.d/20-shared.conf");
+        let low = root_for(&roots, "/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
         std::fs::create_dir_all(high.parent().unwrap()).unwrap();
         std::fs::create_dir_all(low.parent().unwrap()).unwrap();
         std::fs::write(&high, b"high").unwrap();
@@ -125,9 +135,26 @@ mod tests {
     }
 
     #[test]
+    fn system_control_root_shadows_persistent_system_root() {
+        let (_base, roots) = fixture("system-control");
+        let control = root_for(&roots, "/etc/systemd/system.control")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        let persistent = root_for(&roots, "/etc/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        std::fs::create_dir_all(control.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(persistent.parent().unwrap()).unwrap();
+        std::fs::write(&control, b"control").unwrap();
+        std::fs::write(&persistent, b"persistent").unwrap();
+
+        let files = drop_in_files(&roots, "edge", Path::new("/managed")).unwrap();
+        assert_eq!(files, vec![control]);
+    }
+
+    #[test]
     fn non_utf8_conf_filename_is_preserved_and_selected() {
         let (_base, roots) = fixture("non-utf8");
-        let dir = roots[2].join("baft-tunnel@edge.service.d");
+        let dir = root_for(&roots, "/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
         std::fs::create_dir_all(&dir).unwrap();
         let name = OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
         let path = dir.join(name);
@@ -149,7 +176,8 @@ mod tests {
     #[test]
     fn directory_open_errors_are_not_silently_ignored() {
         let (_base, roots) = fixture("not-directory");
-        let path = roots[1].join("baft-tunnel@edge.service.d");
+        let path = root_for(&roots, "/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
         std::fs::write(&path, b"not a directory").unwrap();
         assert!(drop_in_files(&roots, "edge", Path::new("/managed")).is_err());
     }
