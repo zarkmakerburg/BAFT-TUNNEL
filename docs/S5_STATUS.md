@@ -2,6 +2,8 @@
 
 **Status as of 2026-12-01: OPEN — no independent human sign-off is recorded.**
 
+Current evidence refresh: [S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
+
 This document is the disposition record for S5. It is not a security review, not an approval and
 not a production-readiness claim. It closes no finding and changes no code. The only thing it
 settles is where S5 stands and what must happen before it can move.
@@ -9,11 +11,11 @@ settles is where S5 stands and what must happen before it can move.
 | | |
 |---|---|
 | Repository | `zarkmakerburg/BAFT-TUNNEL` |
-| `main` at this disposition | `880effe846e97d48e961915640eafd7e782cb7ff` (squash of PR #589) |
-| Exact-SHA CI on `main` | `rust`, `ubuntu-2204-baseline`, `lab-config` SUCCESS (phase1-rust run 46568545949; check runs for the SHA all completed `success`) |
+| `main` at this disposition | `ea8bd09c1fa105355b494a716c5fc9f9eca1baf2` (current exact SHA; includes #595) |
+| Exact-SHA CI on `main` | 12/12 check-runs SUCCESS; phase1-rust run 46592863741 on `ea8bd09` (rust job: 512 passed, 0 failed, 8 ignored; 6 protocol passed) |
 | Prepared by | Codebuff agent — a contributor to the code under review, therefore **not independent** |
-| Two-host LAB | Not used for this disposition; no host, CRL, certificate or SSH action was taken |
-| Evidence level | Source/doc reconciliation + hosted-CI record. No local build, test run or dynamic security test in this pass |
+| Two-host LAB | Latest read-only inventory run 46481847206 (SHA `ef97e96`) found both hosts reachable but uninstalled, with no CA/cert/CRL; no current-SHA S5 key-custody or revocation run |
+| Evidence level | Source/doc reconciliation + exact-SHA hosted CI. Some dynamic loopback/in-process TLS and Agent tests ran; full S5 matrix and two-host S5 LAB remain incomplete |
 | S5 status after this document | **OPEN** |
 
 ## 1. Why S5 cannot be closed here
@@ -46,16 +48,15 @@ that SHA, but the tests were **not** re-executed locally in this pass.
 | Whole-`main` audit Info items (manage-group invariant, unauthenticated health/assets, TLS reload metadata, live sessions after a CRL change) | Accepted / documented, no Critical or High finding | [SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md](SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md) §5 |
 | Earlier P0/P1 assessment SA-01..SA-10 | Fixed or accepted as recorded | [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) |
 
-No Critical or High finding is open from these reviews. That statement is about the reviewed
-source, not about exploitability: the negative cases were not executed dynamically.
+No Critical or High finding is open from the earlier reviews. This statement is limited to their reviewed source and does not certify the current SHA. The current-main #595 status-scan delta has a candidate Low status-integrity issue described in the evidence refresh; PR #596 is not merged and is not a fix on `main`.
 
 ## 3. What remains, and who must do it
 
 | # | Item | Owner | Why an agent cannot finish it |
 |---|---|---|---|
 | 1 | **Independent human reviewer**: named person, independence statement, reviewed SHA, scope, date, signed result | Owner | The rules require someone outside the authors/implementers; an agent cannot be that person or invent one |
-| 2 | Dynamic evidence on the reviewed SHA: negative TLS/mTLS cases (wrong CA/SAN/pin, expired, revoked, stale CRL), Agent abuse cases, bounded-load/queue tests | Can be agent work if separately scoped | Not run in any S5 pass so far; would need an explicit task and environment |
-| 3 | LAB evidence (owner-authorized): key ownership/modes and backup handling on both hosts; CRL propagation and active-session behaviour after revocation | Owner authorization + agent execution | Host access, CRL push and two-host windows are gated |
+| 2 | Complete dynamic evidence on the reviewed SHA: negative TLS/mTLS, Agent abuse, bounded-load/queue tests and fuzz | Can be agent work if separately scoped | Exact-main CI now covers many TLS/mTLS, PKI, Agent loopback and queue cases; Agent connection-limit saturation and current-SHA fuzz remain missing. See the evidence refresh |
+| 3 | LAB evidence (owner-authorized): key ownership/modes and backup handling on both hosts; CRL propagation and active-session behaviour after revocation | Owner authorization + agent execution | Latest inventory found both hosts bare; a new install/revocation run is required and remains separately gated |
 | 4 | Dedicated UDP datagram-plane security review | Owner / independent reviewer | Separate Preview gate; the plane has no independent review ([UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md](UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md)) |
 | 5 | Reverse two-host acceptance and security tests | Owner authorization | Reverse stays Preview until its own acceptance is recorded ([REVERSE_ACCEPTANCE.md](REVERSE_ACCEPTANCE.md)) |
 | 6 | **Owner decisions**: node-key custody model (plaintext PEM accepted with controls, or a key store/HSM); CRL propagation SLA and active-session policy; preflight probe target scope; OpenSSL stderr minimisation | Owner | These are product/risk-acceptance decisions, not code-only fixes |
@@ -95,8 +96,7 @@ S5 may move to CLOSED only when every box has linked evidence:
 - [ ] The exact reviewed SHA is recorded, and it is the final post-fix SHA (not an ancestor).
 - [ ] All Critical/High findings are fixed; every Medium/Low/Info item is fixed or explicitly
       accepted by the owner with a written rationale.
-- [ ] Dynamic negative tests were executed on the reviewed SHA and their results recorded (TLS/mTLS,
-      Agent API, bounded load/queue).
+- [ ] Complete dynamic negative-test matrix on the final reviewed SHA. Exact-main CI has partial dynamic coverage (TLS/mTLS, Agent API and queue cases); Agent 16-connection saturation and current-SHA fuzz remain outstanding. See [current-main evidence](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
 - [ ] The owner has recorded the node-key custody decision and the CRL propagation/active-session
       decision.
 - [ ] LAB evidence for key custody and revocation is recorded, or the absence is explicitly
@@ -111,8 +111,7 @@ S5 may move to CLOSED only when every box has linked evidence:
 
 - It does not claim S5 is closed, passed or independently reviewed.
 - It does not claim the product is secure or production-ready.
-- It does not claim dynamic tests, LAB runs, exploit attempts or a two-host acceptance were
-  performed.
+- It does not claim the full dynamic S5 matrix or current-SHA two-host S5 acceptance was performed. Some exact-SHA hosted CI integration tests did execute; their scope and limits are recorded in [current-main evidence](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
 - It does not promote Reverse, the UDP datagram plane or the BAFT engine out of Preview.
 - It does not change code, configuration, certificates, CRLs, workflows or hosts.
 
