@@ -45,10 +45,9 @@ pub const BACKUP_ROOT: &str = "/var/lib/baft-tunnel-control/tunnel-backups";
 pub const RUN_ROOT: &str = "/run/baft-tunnel";
 pub const UNIT_ROOT: &str = "/etc/systemd/system";
 /// systemd's system unit search path, highest precedence first (systemd.unit(5)). The helper
-/// writes only below [`UNIT_ROOT`], but it must read every root to find a switch systemd would
-/// actually load. Generator, control and transient directories are deliberately absent: they hold
-/// generated or ephemeral state, and generated units are commonly symlinks this surface refuses
-/// to follow rather than operator or vendor configuration.
+/// writes only below [`UNIT_ROOT`], but it must read every root to find a switch the manager
+/// would actually load, including system.control, transient and generator roots. An unreadable or
+/// non-regular effective source is a refusal/unknown, never evidence that the switch is absent.
 pub const SYSTEMD_UNIT_ROOTS: &[&str] = &[
     // systemd v249 system-unit search order (systemd.unit(5)); control/transient/generator
     // roots are included because their effective drop-ins can override persistent unit files.
