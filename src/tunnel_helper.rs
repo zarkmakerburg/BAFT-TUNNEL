@@ -22,7 +22,7 @@
 //! The agent never sends file contents or paths. A failure part-way restores what was moved. The
 //! socket receipt lists file names only, never contents.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 #[cfg(target_os = "linux")]
@@ -661,27 +661,40 @@ fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
 /// replaces the same name lower down; different names all apply (systemd.unit(5)).
 fn switch_in_drop_ins(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     let managed = drop_in_dir(d, name).join(DROP_IN);
-    let mut seen = std::collections::BTreeSet::new();
-    for unit in [
-        format!("baft-tunnel@{name}.service"),
-        "baft-tunnel@.service".to_string(),
-    ] {
-        for root in d.unit_roots {
+    let mut seen = std::collections::BTreeSet::<OsString>::new();
+
+    // systemd walks search roots in precedence order, then checks the instance and template
+    // directories within each root. A filename is shadowed only by a higher-priority copy.
+    for root in d.unit_roots {
+        for unit in [
+            format!("baft-tunnel@{name}.service"),
+            "baft-tunnel@.service".to_string(),
+        ] {
             let dir = root.join(format!("{unit}.d"));
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("read {}", dir.display()));
+                }
             };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            let mut paths: Vec<PathBuf> = entries
+                .collect::<std::io::Result<Vec<_>>>()
+                .with_context(|| format!("read {}", dir.display()))?
+                .into_iter()
+                .map(|entry| entry.path())
+                .collect();
             paths.sort();
+
             for path in paths {
-                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
+                // Compare the extension as raw OsStr bytes: systemd accepts non-UTF-8 names.
+                if path.extension() != Some(OsStr::new("conf")) || path == managed {
                     continue;
                 }
-                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
+                let Some(file) = path.file_name().map(OsStr::to_os_string) else {
                     continue;
                 };
-                // Only the highest-priority copy of a given drop-in name is loaded.
+                // Only the highest-priority copy of a given raw filename is loaded.
                 if !seen.insert(file) {
                     continue;
                 }
@@ -812,7 +825,13 @@ fn apply_policy(name: &str, req: &Request, d: &Dirs<'_>) -> Result<PolicyOutcome
         None => None,
     };
     let managed = drop_old.as_deref() == Some(MANAGED_DROP_IN);
-    let elsewhere = switch_elsewhere(d, name)?;
+    // Only enable/disable change the systemd switch. Profile-only actions must not be
+    // coupled to unrelated systemd drop-in discovery or fail because that scan is unavailable.
+    let elsewhere = if matches!(action, PolicyAction::Enable | PolicyAction::Disable) {
+        switch_elsewhere(d, name)?
+    } else {
+        None
+    };
     let mut previous = json!({
         "switch": if managed { json!(PACK_MODE) } else { Value::Null },
         "profile": profile_before, "adaptive": adaptive_before,
@@ -3078,6 +3097,23 @@ pub(crate) mod tests {
             e.service.restarts.lock().unwrap().is_empty(),
             "a conflicted restore does not restart the unit"
         );
+    }
+
+    #[test]
+    fn policy_select_and_reset_do_not_depend_on_external_drop_in_scan() {
+        let e = Env::new("pol-profile-no-external-scan");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // Profile-only actions do not inspect this unrelated switch source.
+        std::fs::write(&dir, b"not a directory").unwrap();
+
+        let selected = policy(&e, "edge", "select", Some("gaming/1"), "po-key-0100");
+        assert_eq!(selected["result"], "configured", "{selected}");
+        let reset = policy(&e, "edge", "reset", None, "po-key-0101");
+        assert_eq!(reset["result"], "configured", "{reset}");
     }
 
     #[test]
