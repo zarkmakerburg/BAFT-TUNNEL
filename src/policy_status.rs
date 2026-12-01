@@ -1088,6 +1088,33 @@ mod tests {
     }
 
     #[test]
+    fn system_control_drop_in_precedes_persistent_unit_roots() {
+        let (_base, roots) = fixture("system-control-precedence");
+        let control = root_for(&roots, "/etc/systemd/system.control");
+        let etc = root_for(&roots, "/etc/systemd/system");
+        let runtime = dir("system-control-precedence-r");
+        write_unit(
+            &control.join("baft-tunnel@edge.service.d/10-control.conf"),
+            Some("sched"),
+        );
+        write_unit(
+            &etc.join("baft-tunnel@edge.service.d/20-persistent.conf"),
+            Some("off"),
+        );
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "unknown", "{value}");
+        assert_eq!(value["switch"]["scan"], "set_in_multiple_sources");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system.control/"),
+            "{value}"
+        );
+    }
+
+    #[test]
     fn a_higher_priority_template_drop_in_shadows_a_vendor_instance_drop_in() {
         let (_base, roots) = fixture("cross-root-template");
         let etc = root_for(&roots, "/etc/systemd/system");
