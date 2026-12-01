@@ -805,6 +805,10 @@ async fn run() -> Result<()> {
             if unsafe { libc::geteuid() } != 0 {
                 bail!("the tunnel helper runs as root from its systemd unit only");
             }
+            let unit_roots: Vec<std::path::PathBuf> = tunnel_helper::SYSTEMD_UNIT_ROOTS
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect();
             let receipt = tunnel_helper::serve(
                 &instance,
                 &tunnel_helper::Dirs {
@@ -813,6 +817,7 @@ async fn run() -> Result<()> {
                     backups: std::path::Path::new(tunnel_helper::BACKUP_ROOT),
                     run: std::path::Path::new(tunnel_helper::RUN_ROOT),
                     units: std::path::Path::new(tunnel_helper::UNIT_ROOT),
+                    unit_roots: &unit_roots,
                     service: &tunnel_helper::SystemService,
                 },
             )?;
