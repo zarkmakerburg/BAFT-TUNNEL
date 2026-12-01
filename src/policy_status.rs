@@ -1061,6 +1061,31 @@ mod tests {
     }
 
     #[test]
+    fn a_higher_priority_template_drop_in_shadows_a_vendor_instance_drop_in() {
+        let (_base, roots) = fixture("parity-cross-root-template-switch");
+        let etc = root_for(&roots, "/etc/systemd/system");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("parity-cross-root-template-switch-r");
+        write_unit(&etc.join("baft-tunnel@.service.d/20-shared.conf"), Some("sched"));
+        write_unit(
+            &vendor.join("baft-tunnel@edge.service.d/20-shared.conf"),
+            None,
+        );
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        let sources = value["switch"]["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{value}");
+        assert!(
+            sources[0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system/baft-tunnel@.service.d/20-shared.conf"),
+            "{value}"
+        );
+    }
+
+    #[test]
     fn an_instance_unit_shadows_the_template_across_the_search_path() {
         let (_base, roots) = fixture("parity-instance");
         let units = root_for(&roots, "/etc/systemd/system");
