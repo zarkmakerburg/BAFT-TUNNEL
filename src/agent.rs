@@ -5305,10 +5305,7 @@ mod tests {
 
         // Releasing the incomplete headers proves the first 16 slots were held by live requests.
         for stream in &mut held {
-            stream
-                .write_all(b"Host: localhost\r\n\r\n")
-                .await
-                .unwrap();
+            stream.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
             let mut response = Vec::new();
             timeout(Duration::from_secs(1), stream.read_to_end(&mut response))
                 .await
