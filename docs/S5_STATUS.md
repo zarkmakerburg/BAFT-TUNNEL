@@ -54,6 +54,8 @@ findings listed immediately below; those remain open candidates.
 
 No Critical or High finding is open from the earlier reviews. This statement is limited to their reviewed source and does not certify the current code SHA. Current-main #594/#595 systemd policy scanning has candidate policy-ownership, precedence, enumeration, and non-UTF-8 filename findings described in the evidence refresh. It also omits higher-priority `system.control`, transient and generator roots listed by systemd v249's system-unit search path. PR #596 is not merged and is not a fix on `main`; PR #602 stages the expanded shared resolver and tests but remains unverified by exact-head CI. The prior whole-main source audit was partial, not a full audit; its explicit scope exclusions are listed in the current evidence refresh.
 
+A separate **PKI workflow-recovery residual** is also recorded in the evidence refresh: the root helper can replay a durable receipt for the same request ID and identical digest, but the React wizard creates a new ID on each attempt and the Agent has no standalone receipt lookup route. The PKI helper's 65 s timeout maps to its own 503; the generic 80 s route-timeout message about reading a receipt is not the normal PKI timeout path. This is an observability/recovery gap, not evidence of private-key export or a privilege-boundary bypass; it should be explicitly dispositioned by the reviewer.
+
 ## 3. What remains, and who must do it
 
 | # | Item | Owner | Why an agent cannot finish it |
