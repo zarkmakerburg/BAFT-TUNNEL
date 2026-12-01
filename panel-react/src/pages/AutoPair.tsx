@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app';
 import { newKey } from '../api';
+import { lifecycleSucceeded } from '../lifecycle-view.mjs';
 import { Banner, Card, CopyButton, Field } from '../components/ui';
 
 type Phase = 'form' | 'running' | 'starting' | 'started' | 'startfail';
@@ -35,7 +36,7 @@ export function AutoPair() {
     hold(false); setPhase('starting');
     try {
       const r = await call('POST', '/v1/tunnel/lifecycle', { action: 'start', confirm: true, idempotency_key: newKey('ui-auto-') });
-      if (alive.current) setPhase(r.status === 200 ? 'started' : 'startfail');
+      if (alive.current) setPhase(lifecycleSucceeded(r) ? 'started' : 'startfail');
     } catch { if (alive.current) setPhase('startfail'); }
   }
 
