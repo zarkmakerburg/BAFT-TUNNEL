@@ -50,13 +50,21 @@ pub const UNIT_ROOT: &str = "/etc/systemd/system";
 /// generated or ephemeral state, and generated units are commonly symlinks this surface refuses
 /// to follow rather than operator or vendor configuration.
 pub const SYSTEMD_UNIT_ROOTS: &[&str] = &[
+    // systemd v249 system-unit search order (systemd.unit(5)); control/transient/generator
+    // roots are included because their effective drop-ins can override persistent unit files.
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
     "/etc/systemd/system",
     "/etc/systemd/system.attached",
     "/run/systemd/system",
     "/run/systemd/system.attached",
+    "/run/systemd/generator",
     "/usr/local/lib/systemd/system",
     "/usr/lib/systemd/system",
     "/lib/systemd/system",
+    "/run/systemd/generator.late",
 ];
 /// The runtime switch the data path reads (ADR-0031). `sched` selects the configured profile's
 /// scheduler pair; the operator surface never writes `window-cap` (ADR-0057 decision 2).
