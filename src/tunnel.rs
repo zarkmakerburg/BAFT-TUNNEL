@@ -1243,7 +1243,7 @@ async fn run_forward_session_core(
 ) -> Result<()> {
     let _probe_guard_and_rx = probe_control.begin_session();
     let (_probe_guard, mut probe_rx) = _probe_guard_and_rx;
-    let _mark = crate::session_status::SessionMark::open(tunnel, peer, direction);
+    let mark = crate::session_status::SessionMark::open(tunnel, peer, direction);
     let mut control = session.control();
     let mut stream_tasks = JoinSet::new();
     let policy = policy_session(profile, adaptive);
@@ -1351,6 +1351,9 @@ async fn run_forward_session_core(
                             let _ = driver.await;
                         }
                     }
+                    // No session can serve local connections from here on; the surface must not
+                    // keep describing this link as up while the last streams are cleaned up.
+                    drop(mark);
                     drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                     return Ok(());
                 };
@@ -1423,6 +1426,8 @@ async fn run_forward_session_core(
                         driver.abort();
                         let _ = driver.await;
                     }
+                    // The unit is stopping: publish the link as gone before the drain.
+                    drop(mark);
                     drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                     return Ok(());
                 }
@@ -1434,6 +1439,12 @@ async fn run_forward_session_core(
                     Err(error) => Err(anyhow::anyhow!("yamux driver task failed: {error}")),
                 };
                 control.close().await;
+                // The carrier is gone. Streams left over from it are cleaned up below, but their
+                // cleanup is not a live session: release the mark first so the health surface
+                // (`health.json`, ADR-0041) reports the link down instead of advertising the state
+                // it had while the carrier was alive. This is the difference between "a session
+                // existed" and "a session exists".
+                drop(mark);
                 drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                 return outcome;
             }
