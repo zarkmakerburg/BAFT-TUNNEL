@@ -32,7 +32,6 @@
 //! * `queueing_delay_estimate_ms` is `signal_blind` while the arbiter's rendezvous cannot expose
 //!   the write-side wait (TP-4.1's record), which is "not observable", not "no delay".
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -536,20 +535,19 @@ impl SwitchScan {
     }
 }
 
-/// The same read-only scan the root helper performs before writing (ADR-0057 decision 2): systemd's
-/// complete system unit search path, an instance unit before the template, and the `.conf` drop-ins
-/// of both across every root with the higher root winning a shared file name. The helper's own
-/// drop-in is excluded by exact path, so a same-named operator file in a lower root stays visible;
-/// it is then read separately because it is still the effective switch when BAFT enabled the pack.
-/// Only `Environment=` lines are read; `EnvironmentFile=` cannot be resolved without root, so its
-/// presence makes the switch `unknown`, as does any source that exists but cannot be read.
+/// The same read-only scan the root helper performs before writing (ADR-0057 decision 2), using the
+/// shared [`crate::systemd_units`] resolver for roots, instance-before-template unit selection and
+/// cross-root drop-in precedence. The helper's own drop-in is excluded by exact path, so a
+/// same-named operator file in a lower root stays visible; it is then read separately because it is
+/// still the effective switch when BAFT enabled the pack. Only `Environment=` lines are read;
+/// `EnvironmentFile=` cannot be resolved without root, so its presence makes the switch `unknown`,
+/// as does any source that exists but cannot be read.
 fn scan_switch_in(roots: &[PathBuf], instance: &str) -> SwitchScan {
     let mut scan = SwitchScan::default();
-    let instance_unit = format!("baft-tunnel@{instance}.service");
-    if let Some(path) = first_unit(roots, &instance_unit, &mut scan) {
-        collect_file(&path, &mut scan);
-    } else if let Some(path) = first_unit(roots, "baft-tunnel@.service", &mut scan) {
-        collect_file(&path, &mut scan);
+    match crate::systemd_units::effective_unit(roots, instance) {
+        Ok(Some(path)) => collect_file(&path, &mut scan),
+        Ok(None) => {}
+        Err(_) => scan.unreadable = true,
     }
 
     let units = roots
@@ -557,57 +555,21 @@ fn scan_switch_in(roots: &[PathBuf], instance: &str) -> SwitchScan {
         .map(PathBuf::as_path)
         .unwrap_or(Path::new(UNITS_DIR));
     let managed = units
-        .join(format!("{instance_unit}.d"))
+        .join(format!(
+            "{}.d",
+            crate::systemd_units::instance_unit(instance)
+        ))
         .join(crate::tunnel_helper::DROP_IN);
-    let mut seen = BTreeSet::new();
-    for unit in [instance_unit.as_str(), "baft-tunnel@.service"] {
-        for root in roots {
-            let dir = root.join(format!("{unit}.d"));
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    scan.unreadable = true;
-                    continue;
-                }
-            };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-            paths.sort();
+    match crate::systemd_units::drop_in_files(roots, instance, &managed) {
+        Ok(paths) => {
             for path in paths {
-                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given drop-in name is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
                 collect_file(&path, &mut scan);
             }
         }
+        Err(_) => scan.unreadable = true,
     }
     collect_file(&managed, &mut scan);
     scan
-}
-
-/// The first regular unit file named `file` in the ordered roots: the one systemd loads.
-fn first_unit(roots: &[PathBuf], file: &str, scan: &mut SwitchScan) -> Option<PathBuf> {
-    for root in roots {
-        let path = root.join(file);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => return Some(path),
-            Ok(_) => {
-                scan.unreadable = true;
-                return None;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => scan.unreadable = true,
-        }
-    }
-    None
 }
 
 fn collect_file(path: &Path, scan: &mut SwitchScan) {
@@ -1056,6 +1018,33 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("/etc/systemd/system/"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn a_higher_root_template_drop_in_shadows_a_vendor_instance_drop_in() {
+        let (_base, roots) = fixture("parity-cross-root");
+        let units = root_for(&roots, "/etc/systemd/system");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("parity-cross-root-r");
+        write_unit(&units.join("baft-tunnel@.service.d/20-shared.conf"), None);
+        write_unit(
+            &vendor.join("baft-tunnel@edge.service.d/20-shared.conf"),
+            Some("sched"),
+        );
+        // The higher-root template copy wins the shared name; the vendor instance copy is not loaded.
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "absent", "{value}");
+        // With the higher copy gone, the vendor instance drop-in is effective and sets the switch.
+        std::fs::remove_file(units.join("baft-tunnel@.service.d/20-shared.conf")).unwrap();
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/usr/lib/systemd/system/baft-tunnel@edge.service.d/20-shared.conf"),
             "{value}"
         );
     }

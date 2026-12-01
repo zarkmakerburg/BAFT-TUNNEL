@@ -629,66 +629,18 @@ fn mentions_switch(bytes: &[u8]) -> bool {
         .any(|line| !line.starts_with('#') && line.contains(&prefix))
 }
 
-/// The first regular unit file named `file` in systemd's search path: the one systemd loads.
-fn first_unit(d: &Dirs<'_>, file: &str) -> Result<Option<PathBuf>> {
-    for root in d.unit_roots {
-        let path = root.join(file);
-        if regular(&path)?.is_some() {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
-
 /// A unit file or another drop-in that already sets the switch: this surface leaves it alone.
+/// Resolution is shared with the read-only status scan in [`crate::systemd_units`].
 fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
-    // An instance unit, wherever it lives, is the effective unit file; the template is consulted
-    // only when no instance unit exists in any root. The first root with the file wins.
-    if let Some(unit) = first_unit(d, &format!("baft-tunnel@{name}.service"))? {
-        if mentions_switch(&read_bounded(&unit)?) {
-            return Ok(Some(unit.to_string_lossy().into_owned()));
-        }
-    } else if let Some(unit) = first_unit(d, "baft-tunnel@.service")? {
+    if let Some(unit) = crate::systemd_units::effective_unit(d.unit_roots, name)? {
         if mentions_switch(&read_bounded(&unit)?) {
             return Ok(Some(unit.to_string_lossy().into_owned()));
         }
     }
-    switch_in_drop_ins(d, name)
-}
-
-/// A drop-in that sets the switch, other than this surface's own file. Drop-ins for the instance
-/// and the template are merged from every search root. A file name found in a higher-priority root
-/// replaces the same name lower down; different names all apply (systemd.unit(5)).
-fn switch_in_drop_ins(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     let managed = drop_in_dir(d, name).join(DROP_IN);
-    let mut seen = std::collections::BTreeSet::new();
-    for unit in [
-        format!("baft-tunnel@{name}.service"),
-        "baft-tunnel@.service".to_string(),
-    ] {
-        for root in d.unit_roots {
-            let dir = root.join(format!("{unit}.d"));
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            paths.sort();
-            for path in paths {
-                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given drop-in name is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
-                if regular(&path)?.is_some() && mentions_switch(&read_bounded(&path)?) {
-                    return Ok(Some(path.to_string_lossy().into_owned()));
-                }
-            }
+    for path in crate::systemd_units::drop_in_files(d.unit_roots, name, &managed)? {
+        if mentions_switch(&read_bounded(&path)?) {
+            return Ok(Some(path.to_string_lossy().into_owned()));
         }
     }
     Ok(None)
@@ -2949,6 +2901,23 @@ pub(crate) mod tests {
         put_unit(&etc.join("20-operator.conf"), false);
         let out = policy(&e, "edge", "enable", None, "po-key-0076");
         assert_eq!(out["result"], "configured", "{out}");
+    }
+
+    #[test]
+    fn a_higher_root_template_drop_in_shadows_a_vendor_instance_drop_in() {
+        let e = Env::new("pol-cross-root-dropin");
+        e.forward("edge");
+        // The same filename exists in /etc (template) and /usr/lib (instance). systemd gives the
+        // higher root priority, so the /etc copy is loaded and the vendor instance copy is not.
+        let etc_template = e.units.join("baft-tunnel@.service.d/20-shared.conf");
+        let vendor_instance = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        put_unit(&etc_template, false);
+        put_unit(&vendor_instance, true);
+        let out = policy(&e, "edge", "enable", None, "po-key-0079");
+        assert_eq!(out["result"], "configured", "{out}");
+        assert_eq!(std::fs::read(e.drop_in("edge")).unwrap(), MANAGED_DROP_IN);
     }
 
     #[test]

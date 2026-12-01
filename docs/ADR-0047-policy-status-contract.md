@@ -79,8 +79,11 @@ assumptions:
      feature is not compiled" is an observed fact rather than an inference.
    - **Configured intent — the operator's files, read-only.** `profile.configured` and
      `adaptive.configured` come from the tunnel config the agent already loads. The switch comes
-     from the same read-only filesystem scan the helper performs (the instance unit, the template
-     unit, `/etc/systemd/system/{NAME.service.d,baft-tunnel@NAME.service.d}`), reported per source.
+     from the same read-only filesystem scan the helper performs, over systemd's ordered system
+     search path (highest precedence first, `/etc` through `/lib`): the instance unit before the
+     template, then both `.d/` directories with a higher root winning a shared filename and
+     different names applied lexicographically. One resolver (`src/systemd_units.rs`) serves both
+     the write check and this read, reported per source.
      A source that cannot be read makes the configured switch `unknown`; two sources that both set
      it make it `unknown` too, with `reason:"switch_set_in_multiple_sources"`, because which
      assignment systemd applied is not the agent's to guess. No helper op and no new privilege is
