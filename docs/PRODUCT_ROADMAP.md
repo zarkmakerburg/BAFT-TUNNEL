@@ -517,4 +517,10 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
+### 2026-12-01 history clock-rollback checkpoint
+
+The `fix/history-clock-rollback` branch (PR opened against `main`) makes future-dated history buckets non-current evidence: `LongHistory::view` and `alerts` now share `counts_as_current(bucket, now, window)` (`bucket.t <= now && now - bucket.t < window`). A bucket left in the future by a backward clock step stays stored but cannot appear in samples/totals or drive the 1 h/24 h availability alerts until `now` reaches it; a bucket at `now` still counts and a current-minute bucket keeps counting. Scope is `src/history_store.rs` only; no Agent, API or panel change.
+
+Local evidence on the branch: history suite 8/8 (both new tests fail on the parent — the stepped-back view counted 2 future probes and 120/30 bytes, and the future bucket raised `availability_1h`), full Rust 514 passed/8 ignored plus 6 protocol tests, `cargo fmt --check` and Clippy pass. This is test-level evidence only: no real clock change, Agent, browser, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed by this checkpoint.
+
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.

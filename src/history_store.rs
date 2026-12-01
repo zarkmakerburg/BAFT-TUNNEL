@@ -155,13 +155,22 @@ impl LongHistory {
         &self.buckets
     }
 
+    /// A bucket is current only when it is stamped at or before `now` and lies inside `window`.
+    /// A backward clock step can leave a bucket in the future; it remains stored so it can count
+    /// once `now` reaches it, but it is not current evidence in the meantime. The subtraction is
+    /// safe because the first condition proves `b.t <= now`.
+    fn counts_as_current(b: &Bucket, now: u64, window: u64) -> bool {
+        b.t <= now && now - b.t < window
+    }
+
+    /// Current buckets only: a future-dated bucket left by a clock step back is not exposed as a
+    /// sample or counted in the totals until `now` reaches it.
     pub fn view(&self, now: u64) -> Value {
-        let cutoff = now.saturating_sub(RETENTION_SECONDS);
         let (mut probes, mut up, mut from, mut to) = (0u64, 0u64, 0u64, 0u64);
         let samples: Vec<Value> = self
             .buckets
             .iter()
-            .filter(|b| b.t > cutoff)
+            .filter(|b| Self::counts_as_current(b, now, RETENTION_SECONDS))
             .map(|b| {
                 probes += u64::from(b.probes);
                 up += u64::from(b.up);
@@ -189,7 +198,8 @@ impl LongHistory {
         })
     }
 
-    /// Alerts derived only from stored probes; each carries its evidence.
+    /// Alerts derived only from stored probes; each carries its evidence. A bucket in the future
+    /// is not current evidence and cannot contribute to an alert window.
     pub fn alerts(&self, now: u64) -> Vec<Value> {
         let mut out = Vec::new();
         for (id, window, min, threshold) in [
@@ -202,7 +212,11 @@ impl LongHistory {
             ),
         ] {
             let (mut probes, mut up) = (0u32, 0u32);
-            for b in self.buckets.iter().filter(|b| b.t + window > now) {
+            for b in self
+                .buckets
+                .iter()
+                .filter(|b| Self::counts_as_current(b, now, window))
+            {
                 probes += b.probes;
                 up += b.up;
             }
@@ -451,6 +465,64 @@ mod tests {
         assert_eq!(runs[0].at_unix, T0 + 5, "oldest runs are dropped first");
         assert!(h.diagnostics_runs(T0 + RETENTION_SECONDS + 500).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bucket_in_the_future_is_not_current_after_a_clock_step_back() {
+        let mut h = LongHistory::open(None, T0);
+        let empty = h.view(T0);
+        assert_eq!(empty["totals"]["probes"], 0, "{empty}");
+        assert!(empty["samples"].as_array().unwrap().is_empty(), "{empty}");
+
+        // A bucket recorded at 3600 s is left in the future when the clock steps back to 3540 s.
+        h.record(T0 + 3600, true, Some(4.0), Some((7, 0, 0)));
+        h.record(T0 + 3605, true, Some(4.0), Some((7, 120, 30)));
+
+        let stepped_back = h.view(T0 + 3540);
+        assert_eq!(stepped_back["totals"]["probes"], 0, "{stepped_back}");
+        assert_eq!(
+            stepped_back["totals"]["from_peer_bytes"], 0,
+            "{stepped_back}"
+        );
+        assert_eq!(stepped_back["totals"]["to_peer_bytes"], 0, "{stepped_back}");
+        assert!(
+            stepped_back["samples"].as_array().unwrap().is_empty(),
+            "{stepped_back}"
+        );
+
+        // Exactly at the bucket's minute it is current, and it stays current while it spans now.
+        let at_now = h.view(T0 + 3600);
+        assert_eq!(at_now["totals"]["probes"], 2, "{at_now}");
+        assert_eq!(at_now["totals"]["from_peer_bytes"], 120, "{at_now}");
+        assert_eq!(at_now["totals"]["to_peer_bytes"], 30, "{at_now}");
+        assert_eq!(at_now["samples"][0]["t"], T0 + 3600);
+
+        let spans_now = h.view(T0 + 3630);
+        assert_eq!(spans_now["totals"]["probes"], 2, "{spans_now}");
+    }
+
+    #[test]
+    fn a_future_bucket_cannot_raise_an_availability_alert() {
+        let mut h = LongHistory::open(None, T0);
+        assert!(h.alerts(T0).is_empty(), "no probes, no alert");
+        for _ in 0..MIN_PROBES_1H {
+            h.record(T0 + 3600, false, None, None);
+        }
+        assert!(
+            h.alerts(T0).is_empty(),
+            "a future bucket must not drive an alert: {:?}",
+            h.alerts(T0)
+        );
+
+        // The same evidence becomes current only when now reaches the bucket.
+        let alerts = h.alerts(T0 + 3600);
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0]["id"], "availability_1h");
+        assert_eq!(
+            alerts[0]["evidence"]["probes"],
+            json!(MIN_PROBES_1H),
+            "{alerts:?}"
+        );
     }
 
     #[test]
