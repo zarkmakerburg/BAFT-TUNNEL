@@ -52,6 +52,8 @@ test('the page classifies approval, disables both decisions in flight, and shows
   assert.match(handler, /auto\.appr\.timeout/, 'the timeout must be explained, not silently re-enable retry');
   assert.match(page, /\}, \[ps\?\.nonce\]\)/, 'a new pending join must invalidate the old guard and feedback');
   assert.match(page, /if \(ps\?\.nonce\) setErr\(''\)/, 'a terminal status without a nonce must keep its failure reason');
+  assert.match(page, /const invalidateDecision = \(\) => \{[\s\S]*?decideSeq\.current\+\+;[\s\S]*?\};/, 'a terminal status must invalidate the pending decision');
+  assert.match(page, /if \(st === 'failed'\) \{ invalidateDecision\(\);/, 'failure must invalidate before recording its reason');
 
   assert.equal(
     page.match(/disabled=\{deciding\}/g)?.length,

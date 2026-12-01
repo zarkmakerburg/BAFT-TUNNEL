@@ -99,7 +99,8 @@ async fn approved(control_dir: &Path, name: &str, nonce: &str) -> bool {
     let started = Instant::now();
     while started.elapsed() < APPROVAL_WAIT {
         if let Ok(bytes) = read_bounded(&path) {
-            let _ = std::fs::remove_file(&path);
+            // Keep the consumed decision until the status leaves `approval`: a competing decision
+            // must not replace it, and `run()` removes it before a later approval starts.
             return serde_json::from_slice::<Value>(&bytes)
                 .is_ok_and(|v| v["decision"] == "approve" && v["nonce"] == nonce);
         }
@@ -239,8 +240,8 @@ pub fn approve(control_dir: &Path, name: &str, approve: bool, nonce: &str) -> Re
     }
     let path = control_dir.join(format!("{name}.{APPROVE_SUFFIX}"));
     // One decision per nonce: never replace a decision that is already recorded. The helper removes
-    // the file when it starts a run and when it consumes the decision, so a stale file cannot block
-    // a later approval; a competing decision must not silently become the one the helper reads.
+    // the file when it starts a run, so a consumed or stale decision cannot block a later approval;
+    // a competing decision must not silently become the one the helper reads.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -352,6 +353,22 @@ mod tests {
         let kept: Value =
             serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
         assert_eq!(kept["decision"], "approve", "the first decision must stand");
+    }
+
+    #[tokio::test]
+    async fn a_consumed_decision_cannot_be_replaced_while_status_is_approval() {
+        let ctl = tmp("consumed-decision");
+        write_status(&ctl, "t1", &json!({"state": "approval", "nonce": "n1"})).unwrap();
+        approve(&ctl, "t1", true, "n1").unwrap();
+        assert!(approved(&ctl, "t1", "n1").await);
+        let e = approve(&ctl, "t1", false, "n1").unwrap_err();
+        assert!(
+            e.contains("already"),
+            "the consumed decision must stand: {e}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
+        assert_eq!(kept["decision"], "approve");
     }
 
     #[tokio::test]

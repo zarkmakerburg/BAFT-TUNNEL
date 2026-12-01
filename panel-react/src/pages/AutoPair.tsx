@@ -39,6 +39,12 @@ export function AutoPair() {
     if (ps?.nonce) setErr('');
   }, [ps?.nonce]);
 
+  const invalidateDecision = () => {
+    decideSeq.current++;
+    decidingRef.current = false;
+    setDeciding(false);
+  };
+
   const plainFail = (r: string): string => {
     if (/cannot reach the other server/.test(r)) return t('auto.fail.reach');
     if (/expected pairing certificate/.test(r)) return t('auto.fail.pin');
@@ -65,8 +71,8 @@ export function AutoPair() {
           setPs(r.body);
           const st = r.body.state;
           if (st === 'idle' && Date.now() - t0.current > 20000) { hold(false); setPhase('form'); setErr(t('auto.fail.nohelper')); return; }
-          if (st === 'failed') { hold(false); setPhase('form'); setErr(plainFail(String(r.body.reason ?? ''))); return; }
-          if (st === 'done') { await afterDone(); return; }
+          if (st === 'failed') { invalidateDecision(); hold(false); setPhase('form'); setErr(plainFail(String(r.body.reason ?? ''))); return; }
+          if (st === 'done') { invalidateDecision(); await afterDone(); return; }
         } else {
           // The agent restarts with the new configuration once pairing has written it.
           const q = await call('GET', '/v1/status');
@@ -78,6 +84,7 @@ export function AutoPair() {
   }
 
   async function submit(path: string, body: unknown) {
+    invalidateDecision();
     setBusy(true); setErr(''); t0.current = Date.now();
     try {
       const r = await call('POST', path, body);
