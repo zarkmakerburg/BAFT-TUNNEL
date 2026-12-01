@@ -518,3 +518,16 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+## 9.16 Fleet report ingestion survives a backward clock step (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #611, #610, #609, #608, #607, #606, #605, #601 and #597 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `fleet::Hub::accept` enforced `MIN_REPORT_INTERVAL_S` with `now.saturating_sub(p.last_report_unix)`. When the hub clock moved behind the last accepted report's `last_report_unix`, that subtraction saturated to zero for every subsequent report. The hub therefore returned `Reject::TooFast` (HTTP 429 in the listener) until the wall clock caught up, freezing node status, instances and events even though the node was reporting normally with a higher `seq`.
+
+**Fix:** when `last_report_unix > now`, the hub now accepts one report and records it at the new `now`, allowing its timestamp to catch up; normal minimum spacing is enforced again from that point. The `seq` replay rule is unchanged and still runs first. No protocol, route or stored-field change.
+
+**Evidence:** the new test `a_clock_step_back_does_not_freeze_report_ingestion` failed on the parent: after accepting `seq=1` at `now=100`, it sent `seq=2` at `now=50` and got `Err(TooFast)` instead of `Ok(())`. With the fix the report is accepted, `freshness("n", 50)` is `Live`, and a following `seq=3` at `now=51` is still `TooFast`. On the code head, the full Rust suite passed 513 with 8 ignored, protocol-v2 passed 6, and fmt, check, Clippy and diff-check passed.
+
+**Candidate list / runners-up:** persisted-history `LongHistory::load` remains **blocked on #607**. Diagnostics (#609), transport health (#610), Policy Pack snapshots (#611), tag normalization (#608), panel lifecycle (#604/#605) and the shared systemd resolver (#596/#602) are owned by their PRs. The already-identified P3 docs reconciliation remains available but is lower priority than this Fleet ingestion recovery defect.
+
+**Limits:** test-level only; no real clock change, Fleet hub process, LAB, browser or host execution. Freshness for a report that is already future-dated is unchanged until a new report is accepted; this slice fixes ingestion/recovery, not the display of that pre-existing record. No merge, release, deploy or host action is part of this checkpoint.
