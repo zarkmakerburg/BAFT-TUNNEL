@@ -131,6 +131,9 @@ pub fn last_bidirectional(samples: &[TrafficSample]) -> Option<u64> {
                 }
             }
         }
+        // Counter samples carry wall-clock timestamps, which can step backward, so `to` is not
+        // necessarily in sample order. The pairing below assumes it is ordered.
+        to.sort_unstable();
         // Pair every growth in one direction with the nearest growth of the other direction. The
         // newest sample of each direction alone is not enough: a later one-way burst would hide an
         // earlier in-slack exchange, so the strongest data-path signal would be lost. `to` is in
@@ -196,6 +199,18 @@ mod tests {
         // A one-way series is still no evidence, however long it runs.
         let one_way = [s(10, 1, 0, 0), s(15, 1, 0, 100), s(60, 1, 0, 200)];
         assert_eq!(last_bidirectional(&one_way), None);
+    }
+
+    #[test]
+    fn wall_clock_steps_do_not_hide_an_exchange() {
+        // The publisher timestamps samples from the wall clock, which can move backward.
+        let stepped = [
+            s(100, 1, 0, 0),
+            s(120, 1, 100, 100),
+            s(100, 1, 100, 200),
+            s(105, 1, 100, 300),
+        ];
+        assert_eq!(last_bidirectional(&stepped), Some(120));
     }
 
     #[test]
