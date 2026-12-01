@@ -113,6 +113,17 @@ PR #596 proposes a shared resolver with root-outer precedence and propagates bot
 5. **Separate gates:** UDP datagram-plane independent review and Reverse acceptance remain separate; neither is closed by this evidence refresh.
 6. **Documentation and final SHA:** this refresh is based on `ea8bd09`. Any later merge/fix changes the final SHA and requires the relevant checks and reviewer scope to be refreshed.
 
+## Owner decision recommendations (NOT accepted on the owner's behalf)
+
+The following are technical recommendations to make the remaining decisions concrete. They do not record owner acceptance; each remains PENDING until the owner confirms or changes it.
+
+| Decision | Source facts verified | Recommended disposition |
+|---|---|---|
+| Node-key custody | The Security Guide documents unencrypted node PEM at rest with root:service-group ownership and mode 0640; systemd credential delivery narrows runtime access. The systemd 255 test warns that `/var/lib/systemd/credential.secret` is not on encrypted media; the registered LAB hosts' disk-encryption and backup state are unknown. | Do not describe this as encrypted-at-rest custody. Accept only as a documented Preview/LAB baseline with explicit residual risk; require verified encrypted disks/backups or a stronger custody mechanism before Production. Owner must choose. |
+| CRL propagation and active sessions | `apply-crl.sh apply` defaults to restarting the selected service and rolls back on failed activation. `--no-restart` leaves existing sessions alive; new connections/reconnects use the updated CRL. Distribution to both peers remains operator-controlled with no distributed transaction. | For a revocation requiring immediate cutoff, use the default restart on both peers. Define an owner-selected maximum propagation SLA and verify both peers' CRL number/validity. Do not treat `--no-restart` as immediate revocation. |
+| Agent preflight probe scope | `probe_peer` accepts only a literal IP, makes one TCP connect to the requested tunnel port, sends no payload, and has a 3-second timeout. The Agent API is loopback-bound and token-authenticated; the token-holder is the local administrator. SA-07 was previously accepted on that basis. | Retain SA-07 as accepted-by-design with the exact scope above, unless the owner wants an explicit egress allowlist. No DNS resolution or arbitrary payload is performed. |
+| OpenSSL stderr minimisation | `pki_helper::run_openssl` includes stdout/stderr text in returned errors. Source inspection found diagnostics/path details, not a path that intentionally returns private-key bytes; the receipt/API is available only to the local Agent token-holder. | Track as Low/Info hardening: return a generic public error and keep bounded diagnostics in a root-restricted log if needed. Not a gate blocker unless a reviewer identifies sensitive output in the actual command set. |
+
 ## Verdict
 
 - Exact-main hosted CI: **PASS** for the checks and tests listed above.
