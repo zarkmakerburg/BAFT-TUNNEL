@@ -22,7 +22,7 @@
 //! The agent never sends file contents or paths. A failure part-way restores what was moved. The
 //! socket receipt lists file names only, never contents.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::CString;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 #[cfg(target_os = "linux")]
@@ -34,6 +34,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+
+use crate::systemd_units::{drop_in_files, effective_unit};
 
 pub const SOCKET_DIR: &str = "/run/baft-tunnel/manage";
 pub const SOCKET_SUFFIX: &str = "manage.sock";
@@ -629,26 +631,9 @@ fn mentions_switch(bytes: &[u8]) -> bool {
         .any(|line| !line.starts_with('#') && line.contains(&prefix))
 }
 
-/// The first regular unit file named `file` in systemd's search path: the one systemd loads.
-fn first_unit(d: &Dirs<'_>, file: &str) -> Result<Option<PathBuf>> {
-    for root in d.unit_roots {
-        let path = root.join(file);
-        if regular(&path)?.is_some() {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
-
 /// A unit file or another drop-in that already sets the switch: this surface leaves it alone.
 fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
-    // An instance unit, wherever it lives, is the effective unit file; the template is consulted
-    // only when no instance unit exists in any root. The first root with the file wins.
-    if let Some(unit) = first_unit(d, &format!("baft-tunnel@{name}.service"))? {
-        if mentions_switch(&read_bounded(&unit)?) {
-            return Ok(Some(unit.to_string_lossy().into_owned()));
-        }
-    } else if let Some(unit) = first_unit(d, "baft-tunnel@.service")? {
+    if let Some(unit) = effective_unit(d.unit_roots, name)? {
         if mentions_switch(&read_bounded(&unit)?) {
             return Ok(Some(unit.to_string_lossy().into_owned()));
         }
@@ -656,52 +641,12 @@ fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     switch_in_drop_ins(d, name)
 }
 
-/// A drop-in that sets the switch, other than this surface's own file. Drop-ins for the instance
-/// and the template are merged from every search root. A file name found in a higher-priority root
-/// replaces the same name lower down; different names all apply (systemd.unit(5)).
+/// Search the same effective drop-in set that the read-only policy status surface reports.
 fn switch_in_drop_ins(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     let managed = drop_in_dir(d, name).join(DROP_IN);
-    let mut seen = std::collections::BTreeSet::<OsString>::new();
-
-    // systemd walks search roots in precedence order, then checks the instance and template
-    // directories within each root. A filename is shadowed only by a higher-priority copy.
-    for root in d.unit_roots {
-        for unit in [
-            format!("baft-tunnel@{name}.service"),
-            "baft-tunnel@.service".to_string(),
-        ] {
-            let dir = root.join(format!("{unit}.d"));
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(error).with_context(|| format!("read {}", dir.display()));
-                }
-            };
-            let mut paths: Vec<PathBuf> = entries
-                .collect::<std::io::Result<Vec<_>>>()
-                .with_context(|| format!("read {}", dir.display()))?
-                .into_iter()
-                .map(|entry| entry.path())
-                .collect();
-            paths.sort();
-
-            for path in paths {
-                // Compare the extension as raw OsStr bytes: systemd accepts non-UTF-8 names.
-                if path.extension() != Some(OsStr::new("conf")) || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().map(OsStr::to_os_string) else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given raw filename is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
-                if regular(&path)?.is_some() && mentions_switch(&read_bounded(&path)?) {
-                    return Ok(Some(path.to_string_lossy().into_owned()));
-                }
-            }
+    for path in drop_in_files(d.unit_roots, name, &managed)? {
+        if mentions_switch(&read_bounded(&path)?) {
+            return Ok(Some(path.to_string_lossy().into_owned()));
         }
     }
     Ok(None)
