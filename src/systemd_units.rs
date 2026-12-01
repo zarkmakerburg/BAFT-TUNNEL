@@ -48,13 +48,8 @@ pub(crate) fn drop_in_files(
                     return Err(error).with_context(|| format!("read {}", dir.display()));
                 }
             };
-            let mut paths: Vec<PathBuf> = entries
-                .collect::<std::io::Result<Vec<_>>>()
-                .with_context(|| format!("read {}", dir.display()))?
-                .into_iter()
-                .map(|entry| entry.path())
-                .collect();
-            paths.sort();
+            let paths = collect_paths(entries, |entry| entry.path())
+                .with_context(|| format!("read {}", dir.display()))?;
 
             for path in paths {
                 if path.extension() != Some(OsStr::new("conf")) || path == managed {
@@ -73,6 +68,19 @@ pub(crate) fn drop_in_files(
         }
     }
     Ok(selected.into_values().collect())
+}
+
+fn collect_paths<T, I, F>(entries: I, to_path: F) -> std::io::Result<Vec<PathBuf>>
+where
+    I: IntoIterator<Item = std::io::Result<T>>,
+    F: Fn(T) -> PathBuf,
+{
+    let mut paths = entries
+        .into_iter()
+        .map(|entry| entry.map(&to_path))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
 }
 
 fn regular(path: &Path) -> Result<bool> {
@@ -130,7 +138,16 @@ mod tests {
     }
 
     #[test]
-    fn directory_and_iterator_errors_are_not_silently_ignored() {
+    fn iterator_errors_are_not_silently_ignored() {
+        let entries = vec![
+            Ok(PathBuf::from("/first.conf")),
+            Err(std::io::Error::other("injected read_dir iterator failure")),
+        ];
+        assert!(collect_paths(entries, |path| path).is_err());
+    }
+
+    #[test]
+    fn directory_open_errors_are_not_silently_ignored() {
         let (_base, roots) = fixture("not-directory");
         let path = roots[1].join("baft-tunnel@edge.service.d");
         std::fs::write(&path, b"not a directory").unwrap();
