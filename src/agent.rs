@@ -4362,6 +4362,18 @@ fn parse_release(v: &str) -> Option<(u64, u64, u64)> {
     Some(t)
 }
 
+/// ADR-0035 accepts only a stable `vMAJOR.MINOR.PATCH` tag. Re-render the parsed numbers so the
+/// displayed tag and the installer URL never carry a noncanonical spelling such as leading zeros
+/// or a `+` sign from a hand-edited file. Missing `v`, prerelease and malformed tags stay rejected.
+fn canonical_release_tag(v: &str) -> Option<String> {
+    let core = v.strip_prefix('v')?;
+    if core.starts_with('v') {
+        return None;
+    }
+    let (major, minor, patch) = parse_release(core)?;
+    Some(format!("v{major}.{minor}.{patch}"))
+}
+
 /// ADR-0035: compare the running version with the tag `update-check.sh` recorded. The agent
 /// never goes online. Releases up to v0.2.1 report 0.1.0, which is "unknown", never a guess.
 fn update_state(installed: &str, latest: Option<&str>) -> &'static str {
@@ -4388,15 +4400,15 @@ fn update_notice(ctx: &Ctx) -> Value {
     let latest = file
         .as_ref()
         .and_then(|f| f["latest_tag"].as_str())
-        .filter(|t| parse_release(t).is_some() && t.starts_with('v'));
-    let state = update_state(installed, latest);
+        .and_then(canonical_release_tag);
+    let state = update_state(installed, latest.as_deref());
     let shown = matches!(state, "update_available" | "unknown_installed");
     json!({
         "state": state,
         "installed": installed,
-        "latest_tag": latest,
+        "latest_tag": latest.as_deref(),
         "checked_unix": file.as_ref().and_then(|f| f["checked_unix"].as_u64()),
-        "command": latest.filter(|_| shown).map(|t| format!(
+        "command": latest.as_deref().filter(|_| shown).map(|t| format!(
             "curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/{t}/scripts/quick-install.sh | sudo bash -s -- --register NAME"
         )),
     })
@@ -6265,6 +6277,20 @@ mod tests {
     }
 
     #[test]
+    fn release_tags_are_canonicalized_before_use() {
+        assert_eq!(canonical_release_tag("v1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(
+            canonical_release_tag("v01.02.003").as_deref(),
+            Some("v1.2.3")
+        );
+        assert_eq!(canonical_release_tag("v+1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(canonical_release_tag("1.2.3"), None);
+        assert_eq!(canonical_release_tag("vv1.2.3"), None);
+        assert_eq!(canonical_release_tag("v1.2.3-rc.1"), None);
+        assert_eq!(canonical_release_tag("v1.2.3; rm -rf /"), None);
+    }
+
+    #[test]
     fn update_state_never_guesses() {
         assert_eq!(update_state("0.2.2", None), "unchecked");
         assert_eq!(update_state("0.2.2", Some("junk")), "unchecked");
@@ -6310,6 +6336,26 @@ mod tests {
         let (_, body) = get_json(&ctx, "/v1/update").await;
         assert_eq!(body["state"], "unchecked");
         assert!(body["latest_tag"].is_null());
+    }
+
+    #[tokio::test]
+    async fn update_notice_normalizes_the_release_tag_before_the_command() {
+        let dir = state_dir("update-tag-normalization");
+        let ctx = Ctx::new(sample(), TOKEN.into(), Some(dir.clone()));
+        std::fs::write(
+            dir.join(UPDATE_FILE),
+            r#"{"latest_tag":"v01.02.003","checked_unix":1700000000}"#,
+        )
+        .unwrap();
+        let (_, body) = get_json(&ctx, "/v1/update").await;
+        assert_eq!(body["state"], "update_available", "{body}");
+        assert_eq!(body["latest_tag"], "v1.2.3", "{body}");
+        let command = body["command"].as_str().unwrap();
+        assert!(
+            command.contains("/v1.2.3/scripts/quick-install.sh"),
+            "{body}"
+        );
+        assert!(!command.contains("01.02.003"), "{body}");
     }
 
     #[tokio::test]

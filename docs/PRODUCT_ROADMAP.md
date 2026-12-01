@@ -517,4 +517,12 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
+### 2026-12-01 update-command tag-normalization checkpoint
+
+The persisted-history restart candidate remains **blocked on #607**: on `main`, `LongHistory::load` rejects the whole file for a bucket with `b.t > now`, while `view`/`alerts` still lack #607's current-window predicate; accepting the future bucket before #607 lands would expose it as current evidence. No divergent predicate was added.
+
+The independent `fix/update-tag-normalization` branch (PR opened against `main`) canonicalizes the accepted `latest_tag` to exactly `vMAJOR.MINOR.PATCH` before the `/v1/update` display and installer command. The previous code accepted any parseable tag beginning with `v` and interpolated the raw text, so a hand-edited `v01.02.003` produced a noncanonical tag and URL. Missing `v`, double-`v`, prerelease and malformed tags remain rejected.
+
+Local evidence: the endpoint test is red on the parent (`latest_tag` and command both carried `v01.02.003`) and green after the fix; boundary assertions cover canonical, leading-zero, `+`, missing-`v`, double-`v`, prerelease and injection forms. Full Rust 514 passed/8 ignored plus 6 protocol tests; `cargo fmt --check` and Clippy pass. This is test-level evidence only: no network, GitHub API, `update-check.sh`, Agent, panel, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed.
+
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
