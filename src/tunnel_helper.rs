@@ -42,6 +42,20 @@ const REQUEST_SUFFIX: &str = "manage";
 pub const BACKUP_ROOT: &str = "/var/lib/baft-tunnel-control/tunnel-backups";
 pub const RUN_ROOT: &str = "/run/baft-tunnel";
 pub const UNIT_ROOT: &str = "/etc/systemd/system";
+/// systemd's system unit search path, highest precedence first (systemd.unit(5)). The helper
+/// writes only below [`UNIT_ROOT`], but it must read every root to find a switch systemd would
+/// actually load. Generator, control and transient directories are deliberately absent: they hold
+/// generated or ephemeral state, and generated units are commonly symlinks this surface refuses
+/// to follow rather than operator or vendor configuration.
+pub const SYSTEMD_UNIT_ROOTS: &[&str] = &[
+    "/etc/systemd/system",
+    "/etc/systemd/system.attached",
+    "/run/systemd/system",
+    "/run/systemd/system.attached",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+];
 /// The runtime switch the data path reads (ADR-0031). `sched` selects the configured profile's
 /// scheduler pair; the operator surface never writes `window-cap` (ADR-0057 decision 2).
 pub const PACK_SWITCH: &str = "BAFT_TUNNEL_POLICY_PACK";
@@ -133,6 +147,8 @@ pub struct Dirs<'a> {
     pub run: &'a Path,
     /// systemd unit directory (`/etc/systemd/system`); the managed drop-in lives below it.
     pub units: &'a Path,
+    /// systemd's complete system unit search path in precedence order, including `units`.
+    pub unit_roots: &'a [PathBuf],
     /// What the helper may do to the unit after a policy write. Tests substitute a fake.
     pub service: &'a dyn ServiceControl,
 }
@@ -613,42 +629,66 @@ fn mentions_switch(bytes: &[u8]) -> bool {
         .any(|line| !line.starts_with('#') && line.contains(&prefix))
 }
 
-/// A unit file or another drop-in that already sets the switch: this surface leaves it alone.
-fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
-    for unit in [
-        d.units.join(format!("baft-tunnel@{name}.service")),
-        // The template applies to every instance, so a switch set there is just as much someone
-        // else's configuration as one in this instance's own unit file.
-        d.units.join("baft-tunnel@.service"),
-    ] {
-        if regular(&unit)?.is_some() && mentions_switch(&read_bounded(&unit)?) {
-            return Ok(Some(unit.to_string_lossy().into_owned()));
-        }
-    }
-    // Drop-ins for this instance and for the template, each searched for `.conf` files only.
-    for dir in [drop_in_dir(d, name), d.units.join("baft-tunnel@.service.d")] {
-        if let Some(path) = switch_in_dir(&dir)? {
+/// The first regular unit file named `file` in systemd's search path: the one systemd loads.
+fn first_unit(d: &Dirs<'_>, file: &str) -> Result<Option<PathBuf>> {
+    for root in d.unit_roots {
+        let path = root.join(file);
+        if regular(&path)?.is_some() {
             return Ok(Some(path));
         }
     }
     Ok(None)
 }
 
-/// A `.conf` drop-in in `dir` that sets the switch, other than this surface's own file.
-fn switch_in_dir(dir: &Path) -> Result<Option<String>> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(None);
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        let is_conf = path.extension().and_then(|e| e.to_str()) == Some("conf");
-        let is_managed = path.file_name().and_then(|n| n.to_str()) == Some(DROP_IN);
-        if !is_conf || is_managed {
-            continue;
+/// A unit file or another drop-in that already sets the switch: this surface leaves it alone.
+fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
+    // An instance unit, wherever it lives, is the effective unit file; the template is consulted
+    // only when no instance unit exists in any root. The first root with the file wins.
+    if let Some(unit) = first_unit(d, &format!("baft-tunnel@{name}.service"))? {
+        if mentions_switch(&read_bounded(&unit)?) {
+            return Ok(Some(unit.to_string_lossy().into_owned()));
         }
-        if regular(&path)?.is_some() && mentions_switch(&read_bounded(&path)?) {
-            return Ok(Some(path.to_string_lossy().into_owned()));
+    } else if let Some(unit) = first_unit(d, "baft-tunnel@.service")? {
+        if mentions_switch(&read_bounded(&unit)?) {
+            return Ok(Some(unit.to_string_lossy().into_owned()));
+        }
+    }
+    switch_in_drop_ins(d, name)
+}
+
+/// A drop-in that sets the switch, other than this surface's own file. Drop-ins for the instance
+/// and the template are merged from every search root. A file name found in a higher-priority root
+/// replaces the same name lower down; different names all apply (systemd.unit(5)).
+fn switch_in_drop_ins(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
+    let managed = drop_in_dir(d, name).join(DROP_IN);
+    let mut seen = std::collections::BTreeSet::new();
+    for unit in [
+        format!("baft-tunnel@{name}.service"),
+        "baft-tunnel@.service".to_string(),
+    ] {
+        for root in d.unit_roots {
+            let dir = root.join(format!("{unit}.d"));
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
+                    continue;
+                }
+                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                // Only the highest-priority copy of a given drop-in name is loaded.
+                if !seen.insert(file) {
+                    continue;
+                }
+                if regular(&path)?.is_some() && mentions_switch(&read_bounded(&path)?) {
+                    return Ok(Some(path.to_string_lossy().into_owned()));
+                }
+            }
         }
     }
     Ok(None)
@@ -1994,7 +2034,12 @@ pub(crate) mod tests {
         pub backups: PathBuf,
         pub run: PathBuf,
         pub units: PathBuf,
+        pub unit_roots: Vec<PathBuf>,
         pub service: FakeService,
+    }
+
+    fn fixture_unit_root(root: &Path, real: &str) -> PathBuf {
+        root.join(real.trim_start_matches('/'))
     }
 
     /// Unit operations without systemd: the running unit's environment is derived from the drop-in
@@ -2097,13 +2142,19 @@ pub(crate) mod tests {
             let root =
                 std::env::temp_dir().join(format!("baft-manage-{tag}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
+            let units = fixture_unit_root(&root, UNIT_ROOT);
+            let unit_roots = SYSTEMD_UNIT_ROOTS
+                .iter()
+                .map(|real| fixture_unit_root(&root, real))
+                .collect();
             let e = Self {
                 control: root.join("control"),
                 config: root.join("etc"),
                 backups: root.join("backups"),
                 run: root.join("run"),
-                units: root.join("units"),
-                service: FakeService::new(root.join("units")),
+                units: units.clone(),
+                unit_roots,
+                service: FakeService::new(units),
                 root,
             };
             for p in [&e.control, &e.config, &e.run, &e.units] {
@@ -2118,8 +2169,13 @@ pub(crate) mod tests {
                 backups: &self.backups,
                 run: &self.run,
                 units: &self.units,
+                unit_roots: &self.unit_roots,
                 service: &self.service,
             }
+        }
+        /// A fixture path matching a real systemd root (e.g. `/usr/lib/systemd/system`).
+        pub(crate) fn unit_root(&self, real: &str) -> PathBuf {
+            fixture_unit_root(&self.root, real)
         }
         /// The unit is running: the runtime marker exists and its environment already has the
         /// switch the fake would have loaded at start.
@@ -2806,6 +2862,118 @@ pub(crate) mod tests {
         assert!(out["reason"].as_str().unwrap().contains("10-operator.conf"));
         assert!(!e.drop_in("edge").exists());
         assert!(!e.backups.join("edge").exists(), "nothing was written");
+    }
+
+    fn put_unit(path: &Path, switch: bool) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = if switch {
+            "[Service]\nEnvironment=BAFT_TUNNEL_POLICY_PACK=sched\n"
+        } else {
+            "[Service]\nExecStart=/bin/true\n"
+        };
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn a_vendor_unit_switch_is_resolved_with_systemd_precedence() {
+        let e = Env::new("pol-vendor-unit");
+        e.forward("edge");
+        let vendor = e.unit_root("/usr/lib/systemd/system");
+        put_unit(&vendor.join("baft-tunnel@edge.service"), true);
+        let out = policy(&e, "edge", "enable", None, "po-key-0071");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("/usr/lib/systemd/system"),
+            "{out}"
+        );
+        assert!(!e.drop_in("edge").exists());
+        // A unit file in /etc replaces the vendor copy entirely; systemd loads only the first.
+        put_unit(&e.units.join("baft-tunnel@edge.service"), false);
+        let out = policy(&e, "edge", "enable", None, "po-key-0072");
+        assert_eq!(out["result"], "configured", "{out}");
+        assert_eq!(std::fs::read(e.drop_in("edge")).unwrap(), MANAGED_DROP_IN);
+    }
+
+    #[test]
+    fn an_instance_unit_shadows_the_template_across_the_search_path() {
+        let e = Env::new("pol-instance-template");
+        e.forward("edge");
+        put_unit(&e.units.join("baft-tunnel@.service"), true);
+        let instance = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service");
+        put_unit(&instance, false);
+        // The instance unit, even in the vendor root, is effective; the template is not loaded.
+        let out = policy(&e, "edge", "enable", None, "po-key-0073");
+        assert_eq!(out["result"], "configured", "{out}");
+        std::fs::remove_file(&instance).unwrap();
+        // With no instance unit left, the template is effective and its switch is refused.
+        let out = policy(&e, "edge", "enable", None, "po-key-0074");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("baft-tunnel@.service"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn runtime_drop_ins_accumulate_and_a_higher_root_wins_a_shared_name() {
+        let e = Env::new("pol-runtime-dropins");
+        e.forward("edge");
+        let etc = e.units.join("baft-tunnel@edge.service.d");
+        let run = e
+            .unit_root("/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        put_unit(&etc.join("10-base.conf"), false);
+        put_unit(&run.join("20-operator.conf"), true);
+        let out = policy(&e, "edge", "enable", None, "po-key-0075");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("/run/systemd/system/"),
+            "{out}"
+        );
+        assert!(!e.drop_in("edge").exists());
+        // The /etc copy of the same drop-in name replaces the runtime one, so its switch is gone.
+        put_unit(&etc.join("20-operator.conf"), false);
+        let out = policy(&e, "edge", "enable", None, "po-key-0076");
+        assert_eq!(out["result"], "configured", "{out}");
+    }
+
+    #[test]
+    fn the_managed_drop_in_is_excluded_by_path_not_by_file_name() {
+        let e = Env::new("pol-managed-path");
+        e.forward("edge");
+        std::fs::create_dir_all(e.drop_in("edge").parent().unwrap()).unwrap();
+        std::fs::write(e.drop_in("edge"), MANAGED_DROP_IN).unwrap();
+        // Our own file is not "elsewhere": enabling converges without a write.
+        let out = policy(&e, "edge", "enable", None, "po-key-0077");
+        assert_eq!(out["result"], "unchanged", "{out}");
+        // A same-named file under the template is operator-owned and must be seen.
+        let template = e.units.join("baft-tunnel@.service.d").join(DROP_IN);
+        put_unit(&template, true);
+        let out = policy(&e, "edge", "enable", None, "po-key-0078");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("baft-tunnel@.service.d/50-policy-pack.conf"),
+            "{out}"
+        );
+        assert_eq!(std::fs::read(e.drop_in("edge")).unwrap(), MANAGED_DROP_IN);
     }
 
     #[test]
