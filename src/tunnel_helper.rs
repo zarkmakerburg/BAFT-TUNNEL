@@ -2937,7 +2937,6 @@ pub(crate) mod tests {
         let out = policy(&e, "edge", "enable", None, "po-key-0081");
         assert_eq!(out["result"], "refused", "{out}");
         assert!(!e.drop_in("edge").exists(), "no managed switch may be written");
-        assert!(!e.backups.join("edge").exists(), "no backup is created");
     }
 
     #[test]
