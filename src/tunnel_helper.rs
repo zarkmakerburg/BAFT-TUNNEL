@@ -3121,4 +3121,31 @@ pub(crate) mod tests {
             "the helper must not shadow the effective /etc template switch"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_enable_refuses_non_utf8_drop_in_filename_that_sets_switch() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let e = Env::new("pol-non-utf8-dropin-name");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = std::ffi::OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
+        std::fs::write(
+            dir.join(name),
+            b"[Service]\nEnvironment=BAFT_TUNNEL_POLICY_PACK=sched\n",
+        )
+        .unwrap();
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0097");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "a valid systemd drop-in must not be skipped because its filename is not UTF-8"
+        );
+    }
 }
