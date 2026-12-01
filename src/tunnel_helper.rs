@@ -3070,6 +3070,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn policy_enable_refuses_when_system_control_drop_in_sets_switch() {
+        let e = Env::new("pol-system-control-dropin");
+        e.forward("edge");
+        let control = e
+            .unit_root("/etc/systemd/system.control")
+            .join("baft-tunnel@edge.service.d/20-control.conf");
+        put_unit(&control, true);
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0102");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "a higher-priority system.control switch must not be shadowed"
+        );
+    }
+
+    #[test]
     fn policy_enable_refuses_when_external_drop_in_directory_cannot_be_enumerated() {
         let e = Env::new("pol-unreadable-dropin-dir");
         e.forward("edge");
