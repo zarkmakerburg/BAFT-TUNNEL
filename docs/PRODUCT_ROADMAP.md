@@ -518,3 +518,16 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+## 9.15 Policy Pack future snapshot is not current evidence (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #610, #609, #608, #607, #606, #605, #601, #597 and #596 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `policy_status::read_running` judged freshness only with `at.saturating_sub(sampled) > interval * FRESH_INTERVALS`. After a backward clock step, a `policy.json` snapshot stamped ahead of `at` produced an age of zero and was classified `Running::Fresh`. `compose` could then report `state = active`, expose the future snapshot's `resolved_profile` as `profile.running`, publish its metrics, and show `evidence.running.age_s = 0` with `fresh: true` — presenting a snapshot from the future as the freshest possible running evidence.
+
+**Fix:** `read_running` now rejects a snapshot whose `sampled_unix` is ahead of the reader's clock as `Running::Future`; `state_of` maps that to `unknown` / `no_running_evidence`, with `profile.running` and `evidence.running` left `null`. Exact-now and current samples remain fresh; the existing stale boundary and reason are unchanged. This uses the ADR-0047 closed reason set and adds no new reason code.
+
+**Evidence:** the new test `a_snapshot_from_the_future_is_not_fresh_evidence` failed on the parent at `now = T0` with a snapshot stamped `T0 + 3600`: the composed object returned `state = active`, `profile.running = gaming/1`, `evidence.running.age_s = 0`, `fresh = true`. With the fix it returns `state = unknown`, `reason = no_running_evidence`, and null running/evidence. On the code head, `cargo test --features policy-pack` passed 597 with 18 ignored, the protocol-v2 suite passed 6, and fmt, check, Clippy and diff-check passed.
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; it must reuse the merged `counts_as_current` predicate when it lands, with no duplicate predicate. The diagnostics future-run truth is #609 and the transport-health future evidence is #610; neither is repeated here. PR #596/#602 own the shared systemd resolver topic.
+
+**Limits:** test-level only; no real clock change, Agent/systemd restart, LAB, browser or host execution. Panel rendering of the unchanged `unknown` state was not exercised. The snapshot file is still retained and will become current once `now` reaches it. No merge, release, deploy or host action is part of this checkpoint.
