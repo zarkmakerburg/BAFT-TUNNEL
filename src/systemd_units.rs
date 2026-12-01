@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 
 pub(crate) const TEMPLATE_UNIT: &str = "baft-tunnel@.service";
 
@@ -98,7 +98,10 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     fn fixture(tag: &str) -> (PathBuf, Vec<PathBuf>) {
-        let base = std::env::temp_dir().join(format!("baft-systemd-units-{tag}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "baft-systemd-units-{tag}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&base);
         let roots = crate::tunnel_helper::SYSTEMD_UNIT_ROOTS
             .iter()
