@@ -14,6 +14,14 @@
 - Test totals in the job log: **512 passed, 0 failed, 8 ignored**, plus **6 protocol tests passed, 0 failed**.
 - Ubuntu 22.04 / systemd 249 job: [142454738423](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46592863741/job/142454738423) SUCCESS. It exercised real systemd on the GitHub-hosted runner, including control-directory migration, baseline service lifecycle, Agent lifecycle, panel pairing, and Pebble ACME validation/rollback. This is hosted-runner evidence, not the registered Iran/abroad two-host LAB.
 
+## Static source-review scope
+
+The previous `SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md` explicitly labels itself a **partial** audit, not a full source audit. Its §7 says these areas were not reviewed to audit depth: `src/tunnel.rs`, `src/handshake.rs`, `src/pki_helper.rs`, `src/setup.rs`, `src/pair_*.rs`, `src/fleet_*.rs`, `src/baft_engine.rs`, installer/update/backup/restore scripts, `panel/`, `panel-react/`, `lab/`, `fuzz/`, and the release workflow. The current continuation reviewed only the S5-relevant test/source paths described in this evidence file; it has not completed a whole-repository security audit.
+
+The original `S5_EVIDENCE_PACKAGE_6c83e4e.md` is scoped to the `6c83e4e` Agent parser change and its fleet-listener residual, not the current whole repository. PR #576 was an AI-assisted static review of stale SHA `9f522c0`, with verdict INCONCLUSIVE; it is not independent human review and does not cover current `main`.
+
+The final independent reviewer must review the exact final SHA and either inspect the above areas or explicitly document justified scope exclusions. Do not describe the previous audit or this continuation as a complete whole-main security audit.
+
 ## Dynamic evidence present on this SHA
 
 The following tests were actually executed by the exact-SHA hosted CI job. These are local/in-process or loopback integration tests; they are not a substitute for the two-host LAB or an independent review.
