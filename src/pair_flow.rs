@@ -1453,9 +1453,11 @@ mod tests {
         let back = tokio::time::timeout(Duration::from_secs(10), after_cut)
             .await
             .expect("the dead stream ends instead of hanging the client");
+        // Not one byte: a partial echo is as much a post-cut delivery as a complete one.
         assert!(
-            !back.ends_with(marker),
-            "a stream cut mid-flight must not be resumed or echo traffic written after the cut"
+            back.is_empty(),
+            "a stream cut mid-flight must not be resumed or echo traffic written after the cut: \
+             {back:?}"
         );
 
         // Start the exit side again from the very same file, through the same loader, with only the
