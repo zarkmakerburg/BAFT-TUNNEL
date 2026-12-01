@@ -51,6 +51,13 @@ The nginx differential test `nginx_differential_on_a_whitespace_te_header` was *
 - Direct queue wait/recovery tests passed, including `a_connection_queued_behind_a_lost_session_is_closed_not_left_waiting`, `a_queued_direct_connection_is_closed_once_the_wait_bound_passes`, and `a_queued_direct_connection_is_served_when_a_session_attaches_in_time`.
 - The Agent has `MAX_CONNECTIONS = 16` and rejects excess accepts when no semaphore permit is available. No explicit saturation test for the 16-connection Agent limit was found in the current test suite. Therefore bounded queue behavior is partially covered; a concurrent load/saturation test remains outstanding.
 
+### Systemd key custody and CRL activation
+
+- The exact-SHA Rust job also ran `scripts/pki/test-systemd-credential-runtime.sh` on systemd 255. It reported `BAFT_SYSTEMD_CREDENTIAL_RUNTIME=PASS`: encrypted credential delivery, service-scoped read-only credential mode 0400/0440, runtime TLS-key parsing, restart redelivery, and fail-closed behavior outside service context.
+- **Important limit:** the same log warns: `/var/lib/systemd/credential.secret` is not located on encrypted media, “using anyway.” Therefore the test proves systemd credential delivery and service scoping, not encryption-at-rest of the host's credential-encryption key. The registered LAB hosts' disk-encryption state has not been inspected.
+- The exact-SHA job also ran `scripts/pki/test-crl-activation-systemd.sh` on systemd 255 and reported `BAFT_CRL_SYSTEMD_ACTIVATION=PASS`: successful restart, one-shot restart failure, atomic rollback/service recovery, root-only lock/backup, and `--no-restart` activation. This is a single-host disposable systemd test, not two-host CRL distribution.
+- That script did not yet test a lower-number, still-valid CRL replay. Draft PR #600 adds that test and is awaiting exact-head CI; it is not part of the reviewed code SHA.
+
 ## Fuzz evidence
 
 The latest observed `fuzz-smoke` scheduled run before this refresh was [46458759324](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46458759324) on SHA `c8611e08453f50ec9be3319e578ea3dd86a2065e`, not the current `ea8bd09` SHA. It is historical context only and does not count as exact-SHA fuzz evidence for this review. No current-SHA fuzz run was found in the main check set.
@@ -83,10 +90,10 @@ PR #596 proposes a shared resolver that propagates enumeration errors, but it is
 2. **Complete dynamic matrix:** exact-SHA hosted CI covers substantial TLS/mTLS, PKI, Agent loopback HTTP and queue behavior, but Agent 16-connection saturation and current-SHA fuzz are missing. Any additional test must run against the final reviewed SHA.
 3. **Two-host S5 LAB:** key custody/permissions/backup handling and CRL propagation/active-session revocation remain untested on the registered pair. The last inventory showed both hosts bare.
 4. **Owner risk decisions remain open:**
-   - node-key custody: restricted plaintext PEM or a key store/HSM model;
-   - CRL propagation SLA and active-session policy;
-   - Agent preflight probe target scope;
-   - OpenSSL stderr minimisation.
+   - Node-key custody: the guide documents an unencrypted node PEM plus systemd encrypted-credential delivery and strict service permissions. CI's credential test warns that the host's `/var/lib/systemd/credential.secret` is not on encrypted media; the actual LAB disk-encryption state is unknown. Decide whether this baseline is accepted or encrypted storage/HSM is required.
+   - CRL propagation SLA and active-session policy: `apply-crl.sh` defaults to restarting the service (cutting existing sessions); `--no-restart` leaves the process/session alive while new connections use the new CRL. The prior security assessment calls this Info/accepted-by-design, but final owner confirmation is still required.
+   - Agent preflight probe target scope: `probe_peer` makes one no-payload TCP connect to any literal IP and selected tunnel port; prior `SECURITY_ASSESSMENT.md` marks the token-holder/admin scope as SA-07 accepted. Reconfirm that acceptance for the final threat model.
+   - OpenSSL stderr minimisation: `pki_helper::run_openssl` includes full stderr and stdout in returned errors; decide whether this diagnostic detail is acceptable or should be redacted.
 5. **Separate gates:** UDP datagram-plane independent review and Reverse acceptance remain separate; neither is closed by this evidence refresh.
 6. **Documentation and final SHA:** this refresh is based on `ea8bd09`. Any later merge/fix changes the final SHA and requires the relevant checks and reviewer scope to be refreshed.
 
