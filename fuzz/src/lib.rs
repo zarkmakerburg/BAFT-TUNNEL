@@ -112,6 +112,8 @@ pub mod session_status;
 pub mod setup;
 #[path = "../../src/setup_helper.rs"]
 pub mod setup_helper;
+#[path = "../../src/systemd_units.rs"]
+pub mod systemd_units;
 #[path = "../../src/tunnel_helper.rs"]
 #[allow(dead_code)]
 pub mod tunnel_helper;
