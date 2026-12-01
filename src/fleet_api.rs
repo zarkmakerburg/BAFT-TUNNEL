@@ -150,6 +150,56 @@ mod tests {
     }
 
     #[test]
+    fn list_shows_the_normalized_fingerprint_and_blank_is_refused() {
+        let mut e = Enroller::default();
+        let (_, v) = offer(&mut e, br#"{"node_id":"edge-1"}"#, 10);
+        let (id, token, nonce) = (
+            v["id"].as_str().unwrap().to_string(),
+            v["token"].as_str().unwrap().to_string(),
+            v["nonce"].as_str().unwrap().to_string(),
+        );
+        let printed = " AB12-CD34-EF56\t";
+        e.submit(
+            &id,
+            "edge-1",
+            &token,
+            "CSR",
+            printed,
+            &proof(&nonce, printed),
+            11,
+        )
+        .unwrap();
+        assert_eq!(
+            list(&mut e, 12).1["offers"][0]["fingerprint"],
+            "ab12-cd34-ef56"
+        );
+        let signer = |_: &str, csr: &str| Ok(format!("CERT({csr})"));
+        let body = format!(r#"{{"id":"{id}","fingerprint":"ab12-cd34-ef56"}}"#);
+        assert_eq!(confirm(&mut e, body.as_bytes(), 13, Some(&signer)).0, 200);
+
+        let (_, v) = offer(&mut e, br#"{"node_id":"edge-2"}"#, 14);
+        let (id, token, nonce) = (
+            v["id"].as_str().unwrap().to_string(),
+            v["token"].as_str().unwrap().to_string(),
+            v["nonce"].as_str().unwrap().to_string(),
+        );
+        assert_eq!(
+            e.submit(&id, "edge-2", &token, "CSR", "  ", &proof(&nonce, "  "), 15),
+            Err(Error::BadCsr)
+        );
+        let offers = list(&mut e, 16).1;
+        let blank = offers["offers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(blank["state"], "closed");
+        let body = format!(r#"{{"id":"{id}","fingerprint":""}}"#);
+        assert_eq!(confirm(&mut e, body.as_bytes(), 17, Some(&signer)).0, 409);
+    }
+
+    #[test]
     fn bad_input_maps_to_clean_errors() {
         let mut e = Enroller::default();
         assert_eq!(offer(&mut e, b"{", 0).0, 400);
