@@ -31,6 +31,8 @@ act human-only:
 - [DEVELOPMENT_PRIORITY_PLAN.md](DEVELOPMENT_PRIORITY_PLAN.md): a real, independent reviewer and a
   signed report are the completion criterion.
 
+An earlier owner waiver for independent review at **Phase 1 acceptance** is scoped to that milestone; it does not waive the separate Issue #543 M5 S5 human-review/sign-off requirement.
+
 A green CI run is not a security review. This disposition therefore does not mark S5 complete.
 
 ## 2. Earlier agent-actionable findings: fixed or explicitly accepted
