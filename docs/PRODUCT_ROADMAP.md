@@ -518,3 +518,9 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+
+## 9.14 Operator-truth checkpoint (2026-12-01)
+
+**PR [#606](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/606)** (`fix/status-unit-inactive-truth`) makes an explicit systemd `inactive` state authoritative in `GET /v1/status` and `POST /v1/diagnostics`: a port that answers or a live `counters.json` can no longer describe a stopped bound unit as `running_no_session` or say "the unit runs but has no authorized session". The listener/counter fallbacks remain only while the unit state is genuinely `unknown`. Scope is `src/agent.rs`; no route, response shape or panel change.
+
+Local evidence on the branch: `cargo test inactive` 2/2 (both fail on the parent commit), `cargo test agent::` 75 passed/1 ignored, full `cargo test` 514 passed/8 ignored plus 6 protocol-v2 contract tests, `cargo fmt --all -- --check`, and panel `typecheck`/`build`/`check:dist`/`check:i18n`/`npm test` (73 passed). This is test-level evidence only: no real systemd stop, Agent, browser or LAB execution. Exact-head CI run/job IDs are recorded on PR #606 and Issue #2 when all required checks complete. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed by this checkpoint.
