@@ -35,7 +35,8 @@ export function AutoPair() {
     decideSeq.current++;
     decidingRef.current = false;
     setDeciding(false);
-    setErr('');
+    // A terminal status has no nonce; keep the failure reason that poll() just recorded.
+    if (ps?.nonce) setErr('');
   }, [ps?.nonce]);
 
   const plainFail = (r: string): string => {

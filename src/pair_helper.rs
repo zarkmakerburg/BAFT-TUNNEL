@@ -238,13 +238,21 @@ pub fn approve(control_dir: &Path, name: &str, approve: bool, nonce: &str) -> Re
         return Err("no matching approval is pending".into());
     }
     let path = control_dir.join(format!("{name}.{APPROVE_SUFFIX}"));
-    let _ = std::fs::remove_file(&path);
+    // One decision per nonce: never replace a decision that is already recorded. The helper removes
+    // the file when it starts a run and when it consumes the decision, so a stale file cannot block
+    // a later approval; a competing decision must not silently become the one the helper reads.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o660)
         .open(&path)
-        .map_err(|e| format!("cannot write the approval: {e}"))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "a decision is already recorded for this approval".to_string()
+            } else {
+                format!("cannot write the approval: {e}")
+            }
+        })?;
     file.write_all(
         json!({"decision": if approve { "approve" } else { "deny" }, "nonce": nonce})
             .to_string()
@@ -329,6 +337,21 @@ mod tests {
         // the status file never carries key material
         let text = std::fs::read_to_string(ctl.join("ta.pair-status")).unwrap();
         assert!(!text.contains("PRIVATE") && !text.contains("token"));
+    }
+
+    #[test]
+    fn only_the_first_decision_for_a_nonce_is_accepted() {
+        let ctl = tmp("one-decision");
+        write_status(&ctl, "t1", &json!({"state": "approval", "nonce": "n1"})).unwrap();
+        approve(&ctl, "t1", true, "n1").unwrap();
+        let e = approve(&ctl, "t1", false, "n1").unwrap_err();
+        assert!(
+            e.contains("already"),
+            "a competing decision must be refused: {e}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
+        assert_eq!(kept["decision"], "approve", "the first decision must stand");
     }
 
     #[tokio::test]
