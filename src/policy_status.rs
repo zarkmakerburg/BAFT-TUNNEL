@@ -32,6 +32,7 @@
 //! * `queueing_delay_estimate_ms` is `signal_blind` while the arbiter's rendezvous cannot expose
 //!   the write-side wait (TP-4.1's record), which is "not observable", not "no delay".
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -240,14 +241,24 @@ pub struct Inputs<'a> {
 
 /// Compose the `policy` member. Reads only: no file is written and no command is run.
 pub fn compose(inputs: Inputs<'_>) -> Value {
-    compose_at(Path::new(UNITS_DIR), &inputs, now())
+    let roots: Vec<PathBuf> = crate::tunnel_helper::SYSTEMD_UNIT_ROOTS
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    compose_at_roots(&roots, &inputs, now())
 }
 
+/// Test wrapper for the original single-root fixture shape; production always uses the full path.
+#[cfg(test)]
 fn compose_at(units: &Path, inputs: &Inputs<'_>, at: u64) -> Value {
+    compose_at_roots(&[units.to_path_buf()], inputs, at)
+}
+
+fn compose_at_roots(roots: &[PathBuf], inputs: &Inputs<'_>, at: u64) -> Value {
     let policy = inputs.config.policy_settings();
     let engine = inputs.config.engine_name();
     let scan = match inputs.instance {
-        Some(instance) => scan_switch_in(units, instance),
+        Some(instance) => scan_switch_in(roots, instance),
         None => SwitchScan::default(),
     };
     let running = read_running(inputs.runtime_dir, inputs.main_pid, at);
@@ -525,40 +536,87 @@ impl SwitchScan {
     }
 }
 
-/// The same read-only scan the root helper performs before writing (ADR-0057 decision 2): the
-/// instance unit, the template unit that applies to every instance, and the `.conf` drop-ins of
-/// both. Only `Environment=` lines are read; `EnvironmentFile=` cannot be resolved without root,
-/// so its presence makes the switch `unknown`.
-fn scan_switch_in(units: &Path, instance: &str) -> SwitchScan {
+/// The same read-only scan the root helper performs before writing (ADR-0057 decision 2): systemd's
+/// complete system unit search path, an instance unit before the template, and the `.conf` drop-ins
+/// of both across every root with the higher root winning a shared file name. The helper's own
+/// drop-in is excluded by exact path, so a same-named operator file in a lower root stays visible;
+/// it is then read separately because it is still the effective switch when BAFT enabled the pack.
+/// Only `Environment=` lines are read; `EnvironmentFile=` cannot be resolved without root, so its
+/// presence makes the switch `unknown`, as does any source that exists but cannot be read.
+fn scan_switch_in(roots: &[PathBuf], instance: &str) -> SwitchScan {
     let mut scan = SwitchScan::default();
-    for path in [
-        units.join(format!("baft-tunnel@{instance}.service")),
-        units.join("baft-tunnel@.service"),
-    ] {
-        if path.is_file() {
-            collect_switch(&path, &mut scan);
-        }
+    let instance_unit = format!("baft-tunnel@{instance}.service");
+    if let Some(path) = first_unit(roots, &instance_unit, &mut scan) {
+        collect_file(&path, &mut scan);
+    } else if let Some(path) = first_unit(roots, "baft-tunnel@.service", &mut scan) {
+        collect_file(&path, &mut scan);
     }
-    for dir in [
-        units.join(format!("baft-tunnel@{instance}.service.d")),
-        units.join("baft-tunnel@.service.d"),
-    ] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("conf"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            if path.is_file() {
-                collect_switch(&path, &mut scan);
+
+    let units = roots
+        .first()
+        .map(PathBuf::as_path)
+        .unwrap_or(Path::new(UNITS_DIR));
+    let managed = units
+        .join(format!("{instance_unit}.d"))
+        .join(crate::tunnel_helper::DROP_IN);
+    let mut seen = BTreeSet::new();
+    for unit in [instance_unit.as_str(), "baft-tunnel@.service"] {
+        for root in roots {
+            let dir = root.join(format!("{unit}.d"));
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    scan.unreadable = true;
+                    continue;
+                }
+            };
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
+                    continue;
+                }
+                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                // Only the highest-priority copy of a given drop-in name is loaded.
+                if !seen.insert(file) {
+                    continue;
+                }
+                collect_file(&path, &mut scan);
             }
         }
     }
+    collect_file(&managed, &mut scan);
     scan
+}
+
+/// The first regular unit file named `file` in the ordered roots: the one systemd loads.
+fn first_unit(roots: &[PathBuf], file: &str, scan: &mut SwitchScan) -> Option<PathBuf> {
+    for root in roots {
+        let path = root.join(file);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => return Some(path),
+            Ok(_) => {
+                scan.unreadable = true;
+                return None;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => scan.unreadable = true,
+        }
+    }
+    None
+}
+
+fn collect_file(path: &Path, scan: &mut SwitchScan) {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => collect_switch(path, scan),
+        Ok(_) => scan.unreadable = true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => scan.unreadable = true,
+    }
 }
 
 fn collect_switch(path: &Path, scan: &mut SwitchScan) {
@@ -612,9 +670,34 @@ mod tests {
     }
 
     fn write_switch(units: &Path, file: &str, value: &str) {
-        let path = units.join(file);
+        write_unit(&units.join(file), Some(value));
+    }
+
+    fn write_unit(path: &Path, value: Option<&str>) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("[Service]\nEnvironment={SWITCH}={value}\n")).unwrap();
+        let body = value
+            .map(|value| format!("[Service]\nEnvironment={SWITCH}={value}\n"))
+            .unwrap_or_else(|| "[Service]\nExecStart=/bin/true\n".to_string());
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// A real tree for every systemd root, rooted in a temporary directory.
+    fn fixture(tag: &str) -> (PathBuf, Vec<PathBuf>) {
+        let base = dir(tag);
+        let roots: Vec<PathBuf> = crate::tunnel_helper::SYSTEMD_UNIT_ROOTS
+            .iter()
+            .map(|real| base.join(real.trim_start_matches('/')))
+            .collect();
+        std::fs::create_dir_all(&roots[0]).unwrap();
+        (base, roots)
+    }
+
+    fn root_for(roots: &[PathBuf], real: &str) -> PathBuf {
+        roots
+            .iter()
+            .find(|path| path.ends_with(real.trim_start_matches('/')))
+            .unwrap()
+            .clone()
     }
 
     #[cfg(feature = "policy-pack")]
@@ -658,6 +741,20 @@ mod tests {
                 config: cfg,
                 unit_result: Some("active"),
                 main_pid: pid,
+            },
+            at,
+        )
+    }
+
+    fn compose_roots(roots: &[PathBuf], runtime: &Path, at: u64) -> Value {
+        compose_at_roots(
+            roots,
+            &Inputs {
+                instance: Some("edge"),
+                runtime_dir: Some(runtime),
+                config: &config(""),
+                unit_result: Some("active"),
+                main_pid: None,
             },
             at,
         )
@@ -901,5 +998,141 @@ mod tests {
         let value = compose_with(&units, &runtime, &cfg, None, 1_700_000_000);
         assert_eq!(value["adaptive"]["configured"], true);
         assert_eq!(value["adaptive"]["effective"], Value::Null);
+    }
+
+    #[test]
+    fn a_vendor_unit_switch_is_resolved_with_correct_precedence() {
+        let (_base, roots) = fixture("parity-vendor");
+        let units = root_for(&roots, "/etc/systemd/system");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("parity-vendor-r");
+        write_unit(&vendor.join("baft-tunnel@edge.service"), Some("sched"));
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/usr/lib/systemd/system"),
+            "{value}"
+        );
+        // A full instance unit in /etc replaces the vendor copy; systemd never loads both.
+        write_unit(&units.join("baft-tunnel@edge.service"), None);
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "absent", "{value}");
+        assert_eq!(value["switch"]["sources"], json!([]), "{value}");
+    }
+
+    #[test]
+    fn runtime_drop_ins_accumulate_and_a_higher_root_wins_a_shared_name() {
+        let (_base, roots) = fixture("parity-runtime");
+        let units = root_for(&roots, "/etc/systemd/system");
+        let run = root_for(&roots, "/run/systemd/system");
+        let runtime = dir("parity-runtime-r");
+        write_unit(&units.join("baft-tunnel@edge.service.d/10-base.conf"), None);
+        write_unit(
+            &run.join("baft-tunnel@edge.service.d/20-operator.conf"),
+            Some("sched"),
+        );
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/run/systemd/system/"),
+            "{value}"
+        );
+        // The /etc copy of the same drop-in name replaces the runtime one.
+        write_unit(
+            &units.join("baft-tunnel@edge.service.d/20-operator.conf"),
+            Some("off"),
+        );
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "off", "{value}");
+        assert_eq!(value["switch"]["sources"].as_array().unwrap().len(), 1);
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system/"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn an_instance_unit_shadows_the_template_across_the_search_path() {
+        let (_base, roots) = fixture("parity-instance");
+        let units = root_for(&roots, "/etc/systemd/system");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("parity-instance-r");
+        write_unit(&units.join("baft-tunnel@.service"), Some("sched"));
+        let instance = vendor.join("baft-tunnel@edge.service");
+        write_unit(&instance, None);
+        // The instance unit is effective even in the vendor root; the template is not loaded.
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "absent", "{value}");
+        std::fs::remove_file(&instance).unwrap();
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system/baft-tunnel@.service"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn the_managed_drop_in_is_excluded_by_exact_path_not_file_name() {
+        let (_base, roots) = fixture("parity-managed");
+        let units = root_for(&roots, "/etc/systemd/system");
+        let run = root_for(&roots, "/run/systemd/system");
+        let runtime = dir("parity-managed-r");
+        let managed = units.join("baft-tunnel@edge.service.d/50-policy-pack.conf");
+        write_unit(&managed, Some("sched"));
+        // Our own drop-in is still the effective switch when BAFT enabled the pack.
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .ends_with("50-policy-pack.conf"),
+            "{value}"
+        );
+        // A same-named operator file in a lower root must not be filtered out by file name.
+        let same_name = run.join("baft-tunnel@edge.service.d/50-policy-pack.conf");
+        write_unit(&same_name, Some("gaming/1"));
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "unknown", "{value}");
+        assert_eq!(value["switch"]["scan"], "set_in_multiple_sources");
+        let sources = value["switch"]["sources"].as_array().unwrap();
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.as_str().unwrap().contains("/run/systemd/system/")),
+            "{value}"
+        );
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.as_str().unwrap().ends_with("50-policy-pack.conf")),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_source_is_unknown_not_absent() {
+        let (_base, roots) = fixture("parity-unreadable");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("parity-unreadable-r");
+        let path = vendor.join("baft-tunnel@edge.service");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "unknown", "{value}");
+        assert_eq!(value["switch"]["scan"], "unreadable");
     }
 }
