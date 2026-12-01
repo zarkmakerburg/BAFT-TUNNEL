@@ -19,7 +19,7 @@ Rows marked *(reconciled)* were checked against `panel-react/src` on 2026-11-27 
 | 9 | Create-tunnel wizard: 3 steps (install node, connect, create tunnel) with Direct/Reverse-preview, engines, preflight, plan | Improve *(reconciled: condensed from the classic 6-step flow; same planner endpoints)* | engines, setup/preflight, setup/plan, setup/apply | browser-flows, wizard QA (earlier build) |
 | 10 | BAFT Direct guided setup (B4) | Partial *(reconciled: only `guided_setup.available` filtering and the engine row; the guided steps themselves are not rendered)* | engines (`guided_setup`) | wizard-baft: NOT RUN here (local host has no engine store; BAFT correctly shows not selectable) |
 | 11 | Panel pairing | Replaced *(reconciled: automatic pairing, ADR-0050; the classic bundle init/export/inspect/join flow is absent from the new panel and its own copy still sends applying/pairing to the classic panel)* | pair/offer, pair/accept, pair/status, pair/approve, setup/apply | pairing QA needs setup-mode root helper: NOT RUN |
-| 12 | tcp-tls CSR create/recover/download, PEM upload, install | Not migrated *(reconciled: no `pki/*` call exists in `panel-react/src`; classic panel only)* | pki/csr/*, pki/certificate/install | read from code 2026-11-27 |
+| 12 | tcp-tls/baft CSR create/recover/download, PEM upload, install | Migrate *(2026-12-01: the setup wizard calls the same `pki/*` routes through `PkiEnroll`; classic panel remains at `/classic`)* | pki/csr/*, pki/certificate/install | `panel-react` source + unit/source tests; not browser-run |
 | 13 | Activity (audit) table + result filter | Improve *(reconciled: also free-text search over op/target/receipt fields)* | `/v1/audit` | screenshots QA |
 | 14 | Agent health check + capabilities + ops guidance (read-only) | Preserve *(reconciled: the capability list shows only what the Agent reports — audit and desired state; plan/apply are wizard steps, not reported capabilities)* | `/v1/health` | p1-ops (mock) |
 | 15 | Settings: language, theme, version, sign-out | Preserve (+ sidebar mode, support bundle) | none, `GET /v1/support` | language-theme-unknown |
@@ -28,7 +28,7 @@ Rows marked *(reconciled)* were checked against `panel-react/src` on 2026-11-27 
 | New | Command palette, notifications, breadcrumb, drawer, icon rail, skeletons, partial/stale/error states; Fleet page; geo map; topology/crest dashboard; policy card; automatic pairing | New | `fleet`, `geo`; the policy card reads the ADR-0047 object inside `status` (no endpoint of its own) | screenshots QA |
 | Removed | none | | | |
 
-Deliberately not built: users/access management, tunnel editing, multi-tunnel list, per-peer observed health, historical audit search. GeoIP auto-detection (ADR-0052) is not built, but the map and its manual country pickers are, and the map loads no images from the network. Not migrated from the classic panel: CSR/certificate enrollment and the manual pairing bundle.
+Deliberately not built: users/access management, tunnel editing, multi-tunnel list, per-peer observed health, historical audit search. GeoIP auto-detection (ADR-0052) is not built, but the map and its manual country pickers are, and the map loads no images from the network. Not migrated from the classic panel: the manual pairing bundle.
 
 ## Independent review follow-up (commit after 1d6140e)
 
@@ -48,6 +48,12 @@ An independent read-only review of 1d6140e found 15 items. The fixes it received
 
 Each of the seven was reverse-mutated: the old code or rule was put back, its check failed (three unit assertions and four source/CSS assertions), and the fix was restored.
 
+### PKI enrollment migrated to React (2026-12-01)
+
+The React setup wizard now renders `PkiEnroll` only when the selected engine is `tcp-tls` or `baft`. It creates or recovers the CSR through `POST /v1/pki/csr/{create,read}` with a fresh request id, node id, certificate DNS/IP name and engine; validates `result`, `operation`, `request_id`, `node_id`, the Agent's `expected_server_san`, the public-key fingerprint, the single CSR block and `private_key_exported:false` before display; offers copy/download and the exact offline-CA command; accepts exactly one bounded leaf/CA/CRL PEM block after explicit confirmation; and validates the install receipt (`installed`, `node_id`, lowercase digests, certificate expiry, CRL remaining, `private_key_exported:false`, `service_restarted:false`). It never reads, displays or sends a private key, and it adds no API or privilege: the authenticated Agent and root helper remain the only authority.
+
+Evidence is source plus `node --test`/typecheck/i18n only. The browser was not run for this change, so the capability is **Migrate with CI-level evidence**, not browser or two-host acceptance. The reverse-mutation removed the CSR receipt's `private_key_exported` check, the new test failed on `private_key_exported:true`, and the original file was restored byte-identically (SHA-256 before and after `ae8f42b7…`).
+
 ### Still open
 
-Nothing from that list is actionable any more. The panel still has no automated browser/E2E pass of its own here: rows 7, 8, 10, 11 above stay **NOT VERIFIED** or **PARTIAL** for that reason, and screenshot/axe evidence in this document still refers to the earlier build (axe remains wired in CI via `scripts/panel-qa/a11y-axe.js` in `phase1-rust.yml`). Everything closed on 2026-11-27 is verified by the panel's typecheck and unit/source tests, not by looking at a rendered page.
+Nothing from that list is actionable any more. The panel still has no automated browser/E2E pass of its own here: rows 7, 8, 10 and 11 above stay **NOT VERIFIED** or **PARTIAL** for that reason, and screenshot/axe evidence in this document still refers to the earlier build (axe remains wired in CI via `scripts/panel-qa/a11y-axe.js` in `phase1-rust.yml`). Everything closed on 2026-11-27 is verified by the panel's typecheck and unit/source tests, not by looking at a rendered page. Row 12's 2026-12-01 migration is likewise source/unit tested, not browser-run.

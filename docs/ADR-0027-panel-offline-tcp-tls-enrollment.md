@@ -149,3 +149,10 @@ At the time this historical slice table was authored, D2 remained OPEN / NOT VER
 - PR #150 merged the panel-managed offline tcp-tls CSR/certificate lifecycle. Trusted repeat on immutable signed RC.7 candidate [run 42996224181](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42996224181) passed on both Ubuntu 22.04/systemd 249 LAB nodes: panel → local Agent → root helper → isolated offline CA → certificate/CA/CRL import → pairing → Start, 64 KiB and 2 MiB integrity, tampered checksum and revoked-peer refusal, listener-restart recovery and cleanup.
 - The Agent did not read the node private key; the CA private key remained isolated in the offline CA environment. `host_drift=none`, `baft_fw_rules=0`.
 - Scope: Direct only. This repeat does not prove Reverse, CA/pin rollover, long-duration operation or Stable readiness. `ready` remains Unknown by design.
+
+## 2026-12-01 React panel migration addendum
+
+- The React setup wizard now exposes the same pre-Init PKI lifecycle through `panel-react/src/pages/PkiEnroll.tsx`: create/recover CSR, inspect the validated public receipt, copy/download it, show the offline CA command, then install the signed leaf, CA and CRL with explicit confirmation. It applies to `tcp-tls` and `baft`, and is not rendered for `noise-tcp`.
+- The browser validates only public material and receipt shape before sending: one bounded PEM block, no private-key marker, matching node/SAN/request ids, a 64-hex public-key fingerprint, and an install receipt that says `installed`, `private_key_exported:false` and `service_restarted:false`. These checks do not replace the Agent's or root helper's validation; both remain authoritative.
+- No API, authentication, privilege, restart or key-custody behavior changed. The private key is still created and retained by the root PKI helper, and the panel never receives it.
+- Evidence at this addendum is source plus `node --test`, typecheck and i18n checks. No browser, LAB or two-host run was performed for this panel migration; the 2026-11-11 trusted two-host result above remains the only LAB evidence for the underlying lifecycle.
