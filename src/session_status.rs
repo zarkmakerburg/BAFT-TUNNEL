@@ -1,9 +1,11 @@
 //! Observable session indicator (ADR-0022, P0-2) and unit-side operational evidence (ADR-0024, P1).
 //!
 //! While at least one *authenticated and authorized* session exists, the running unit writes
-//! `$RUNTIME_DIRECTORY/session.json`; it is removed when the last session ends. The agent reads it
-//! to tell "listener is up" apart from "a peer session was authorized". It says nothing about data
-//! integrity: that stays Unknown until a data-path probe observes it.
+//! `$RUNTIME_DIRECTORY/session.json`; it is removed when the last session ends. The record names one
+//! of the sessions that are still held and counts exactly those, so it never names a session that
+//! has ended. The agent reads it to tell "listener is up" apart from "a peer session was
+//! authorized". It says nothing about data integrity: that stays Unknown until a data-path probe
+//! observes it.
 //!
 //! The unit also publishes `counters.json` (cumulative relayed payload bytes per direction, stream
 //! and session totals, sampled every [`COUNTER_SECONDS`]) and `last_failure.json` (the stage of
@@ -13,7 +15,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static ACTIVE: Mutex<u32> = Mutex::new(0);
+/// One authorized session that is still held. `session.json` reports the identity of a session from
+/// this set, never one that has already ended, so identity and `authorized_sessions` can never
+/// describe different sessions.
+struct LiveSession {
+    id: u64,
+    tunnel: String,
+    peer: String,
+    direction: String,
+}
+/// The live sessions of this unit process, in the order they were authorized.
+static ACTIVE: Mutex<Vec<LiveSession>> = Mutex::new(Vec::new());
+static NEXT_MARK: AtomicU64 = AtomicU64::new(1);
 static BYTES_FROM_PEER: AtomicU64 = AtomicU64::new(0);
 static BYTES_TO_PEER: AtomicU64 = AtomicU64::new(0);
 static STREAMS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -266,7 +279,7 @@ fn read_tcp_info(_: i32, _: std::net::SocketAddr) -> Option<crate::transport_hea
 /// Take one kernel sample of the current carrier and feed the health model. No carrier, no
 /// session or an unreadable socket feeds nothing, so quality stays Unknown.
 fn sample_link() {
-    let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) > 0;
+    let active = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
     let carrier = *CARRIER.lock().unwrap_or_else(|e| e.into_inner());
     let (true, Some((fd, peer))) = (active, carrier) else {
         return;
@@ -294,7 +307,7 @@ fn new_health() -> HealthState {
 /// Not Integrity.
 fn health_body(started: u64) -> serde_json::Value {
     use crate::transport_health::{HealthState as S, Phase};
-    let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) > 0;
+    let active = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
     let phase = if active {
         Phase::Authenticated
     } else if SESSIONS_TOTAL.load(Ordering::Relaxed) > 0 {
@@ -383,46 +396,66 @@ pub fn record_failure(error: &anyhow::Error) {
 
 /// Held for the lifetime of one authorized session.
 pub struct SessionMark {
-    tunnel: String,
-    peer: String,
-    direction: String,
+    id: u64,
 }
 
 impl SessionMark {
     pub fn open(tunnel: &str, peer: &str, direction: impl std::fmt::Debug) -> Self {
         let direction = format!("{direction:?}").to_lowercase();
+        let id = NEXT_MARK.fetch_add(1, Ordering::Relaxed);
         SESSIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
         {
-            let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-            *n += 1;
+            let mut live = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            live.push(LiveSession {
+                id,
+                tunnel: tunnel.to_owned(),
+                peer: peer.to_owned(),
+                direction: direction.clone(),
+            });
+            let count = count(&live);
             if let Some(d) = dir() {
-                write(&d, tunnel, peer, &direction, *n);
+                write(&d, tunnel, peer, &direction, count);
             }
         }
         // The link is authenticated from this moment; do not keep advertising the state that was
         // true before it existed (ADR-0041: the surface describes the link, not the last tick).
         publish_health_now();
-        Self {
-            tunnel: tunnel.to_owned(),
-            peer: peer.to_owned(),
-            direction,
-        }
+        Self { id }
     }
+}
+
+/// `authorized_sessions` is a `u32` in the published record; a unit cannot hold more sessions than
+/// this, so the conversion never truncates in practice.
+fn count(live: &[LiveSession]) -> u32 {
+    u32::try_from(live.len()).unwrap_or(u32::MAX)
 }
 
 impl Drop for SessionMark {
     fn drop(&mut self) {
         {
-            let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+            let mut live = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(position) = live.iter().position(|session| session.id == self.id) {
+                live.remove(position);
+            }
+            if live.is_empty() {
                 clear_carrier();
             }
             if let Some(d) = dir() {
-                if *n == 0 {
-                    let _ = std::fs::remove_file(d.join(FILE));
-                } else {
-                    write(&d, &self.tunnel, &self.peer, &self.direction, *n);
+                // The identity and the count come from the same set of sessions that are still held:
+                // this mark is gone, so the record may only describe a survivor, and if there is no
+                // survivor there is no record. Publishing this mark's own ids here would name a
+                // session that has ended next to a count that does not include it.
+                match live.first() {
+                    Some(survivor) => write(
+                        &d,
+                        &survivor.tunnel,
+                        &survivor.peer,
+                        &survivor.direction,
+                        count(&live),
+                    ),
+                    None => {
+                        let _ = std::fs::remove_file(d.join(FILE));
+                    }
                 }
             }
         }

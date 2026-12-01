@@ -827,6 +827,43 @@ mod tests {
             .port()
     }
 
+    /// `session.json` and `health.json` are one record per *unit process*, so a test that asserts on
+    /// them must own its process: `cargo test` runs the whole library in one process with many tests
+    /// holding authorized sessions. This re-runs the current test as an isolated child (`--exact`,
+    /// its own `RUNTIME_DIRECTORY`) and returns that directory in the child. In the parent it asserts
+    /// the child ran this exact test and passed, then returns `None`.
+    fn own_process(name: &str, tag: &str) -> Option<PathBuf> {
+        const ISOLATED: &str = "BAFT_PAIR_FLOW_OWN_PROCESS";
+        if std::env::var_os(ISOLATED).is_some() {
+            return Some(PathBuf::from(
+                std::env::var_os("RUNTIME_DIRECTORY").expect("the isolated run owns a runtime dir"),
+            ));
+        }
+        let dir = tmp(tag);
+        fs::create_dir_all(&dir).expect("the isolated run's runtime directory");
+        let exe = std::env::current_exe().expect("the test binary's own path");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .env("RUNTIME_DIRECTORY", &dir)
+            .output()
+            .expect("the isolated run of this test");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        print!("{stdout}{stderr}");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "the isolated run of this test failed (status {:?})",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "the isolated run did not execute this test; its name and the filter drifted: {name}"
+        );
+        None
+    }
+
     #[tokio::test]
     async fn offer_and_accept_produce_matching_working_configs() {
         // As root the worker needs the service user, which exists only on installed hosts.
@@ -1128,38 +1165,11 @@ mod tests {
             return;
         }
 
-        const ISOLATED: &str = "BAFT_PAIR_FLOW_OWN_PROCESS";
         const NAME: &str = "pair_flow::tests::paired_configs_load_through_the_runtime_carry_echoes_recover_and_report_honest_link_state";
-        if std::env::var_os(ISOLATED).is_none() {
-            let dir = tmp("health-own-process");
-            fs::create_dir_all(&dir).expect("the isolated run's runtime directory");
-            let exe = std::env::current_exe().expect("the test binary's own path");
-            let out = std::process::Command::new(exe)
-                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-                .env(ISOLATED, "1")
-                .env("RUNTIME_DIRECTORY", &dir)
-                .output()
-                .expect("the isolated run of this test");
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            print!("{stdout}{stderr}");
-            let _ = fs::remove_dir_all(&dir);
-            assert!(
-                out.status.success(),
-                "the isolated run of this test failed (status {:?})",
-                out.status.code()
-            );
-            assert!(
-                stdout.contains("1 passed"),
-                "the isolated run did not execute this test; its name and the filter drifted: {NAME}"
-            );
-            return;
-        }
-
         // The child owns the unit's runtime directory, so its published link state is this pair's.
-        let runtime_dir = std::path::PathBuf::from(
-            std::env::var_os("RUNTIME_DIRECTORY").expect("the isolated run owns a runtime dir"),
-        );
+        let Some(runtime_dir) = own_process(NAME, "health-own-process") else {
+            return;
+        };
         let health = || -> Option<serde_json::Value> {
             serde_json::from_slice(&fs::read(runtime_dir.join("health.json")).ok()?).ok()
         };
@@ -1595,5 +1605,372 @@ mod tests {
         let _ = echo_task.await;
         let _ = fs::remove_dir_all(&da);
         let _ = fs::remove_dir_all(&db);
+    }
+
+    /// `session.json` (ADR-0022) is the unit's own answer to "is a peer session authorized right
+    /// now". A record that names a session which has already ended is worse than no record: an
+    /// operator reads a `tunnel_id`/`peer_id` next to a count and takes it for a live connection.
+    /// This test pins the two ways that used to happen:
+    ///
+    /// - a session ended while another one on the same unit survived, and the record was rewritten
+    ///   from the *departing* mark, so it carried that session's ids next to the surviving count —
+    ///   identity and count described different sessions;
+    /// - the exit side kept its session mark until after it had drained the leftover streams of a
+    ///   carrier that was already gone, so a dead carrier still counted as a session.
+    ///
+    /// Two independent direct `tcp-tls` pairs are created with the product's own pairing, every
+    /// generated file is loaded through `config::load`, and a byte-exact echo is carried through
+    /// each. One pair is then stopped completely while the other keeps running: the live record has
+    /// to name the surviving pair and count exactly the sessions that are still held. Next the
+    /// survivor's forwarder is stopped mid-stream: nothing may be named once that carrier is gone,
+    /// and only after the forwarder is back and a fresh byte-exact echo has flowed may a live session
+    /// be named again.
+    ///
+    /// Interruption migrates nothing: pairing writes protocol v2, whose capabilities carry no
+    /// `ResumeStreams`, so the stream live at a cut is expected to fail or be dropped and is never
+    /// asserted to complete, while the post-recovery round trip must be byte-exact.
+    #[tokio::test]
+    async fn paired_configs_publish_only_sessions_that_are_still_there() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        // As root the worker needs the service user, which exists only on installed hosts.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        const NAME: &str =
+            "pair_flow::tests::paired_configs_publish_only_sessions_that_are_still_there";
+        // The child owns the unit's runtime directory, so its session record is these pairs'.
+        let Some(runtime_dir) = own_process(NAME, "session-own-process") else {
+            return;
+        };
+        let record = || -> Option<serde_json::Value> {
+            serde_json::from_slice(&fs::read(runtime_dir.join("session.json")).ok()?).ok()
+        };
+        let pid = u64::from(std::process::id());
+
+        // The product's own pairing, twice: two tunnels served by this one unit process.
+        async fn pair(da: &Path, db: &Path, name: &str, tunnel_port: u16, service_port: u16) {
+            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+            let offered = {
+                let da = da.to_path_buf();
+                let name = name.to_owned();
+                tokio::spawn(async move {
+                    offer(
+                        OfferOptions {
+                            dir: da,
+                            instance: None,
+                            name,
+                            service_port,
+                            tunnel_port,
+                            host: Some("127.0.0.1".into()),
+                            direction: Direction::Direct,
+                        },
+                        |_p| async { true },
+                        |code| {
+                            let _ = tx.send(code.to_string());
+                        },
+                    )
+                    .await
+                })
+            };
+            let code = rx.await.unwrap();
+            accept(&code, db, None, None, |_| {})
+                .await
+                .expect("pairing accepted");
+            offered.await.unwrap().expect("pairing offered");
+        }
+
+        let (ka, kb, pa, pb) = (tmp("ka"), tmp("kb"), tmp("pa"), tmp("pb"));
+        let (keeper_tunnel_port, keeper_service_port) = (free_port(), free_port());
+        let (parting_tunnel_port, parting_service_port) = (free_port(), free_port());
+        pair(
+            &ka,
+            &kb,
+            "keeper loop",
+            keeper_tunnel_port,
+            keeper_service_port,
+        )
+        .await;
+        pair(
+            &pa,
+            &pb,
+            "parting loop",
+            parting_tunnel_port,
+            parting_service_port,
+        )
+        .await;
+
+        // The files pairing wrote, read by the loader the runtime itself uses.
+        let mut keeper_serve = crate::config::load(&ka.join("config.json"))
+            .expect("the surviving service node's paired config loads");
+        let keeper_forward = crate::config::load(&kb.join("config.json"))
+            .expect("the surviving forwarder's paired config loads");
+        let mut parting_serve = crate::config::load(&pa.join("config.json"))
+            .expect("the departing service node's paired config loads");
+        let parting_forward = crate::config::load(&pb.join("config.json"))
+            .expect("the departing forwarder's paired config loads");
+        for config in [
+            &keeper_serve,
+            &keeper_forward,
+            &parting_serve,
+            &parting_forward,
+        ] {
+            config
+                .validate()
+                .expect("a paired config passes the runtime validator");
+        }
+        let keeper_tunnel = match &keeper_serve {
+            crate::config::RuntimeConfig::Serve { tunnel_id, .. } => tunnel_id.clone(),
+            _ => panic!("pairing wrote a forward mode for the service node"),
+        };
+        let parting_tunnel = match &parting_serve {
+            crate::config::RuntimeConfig::Serve { tunnel_id, .. } => tunnel_id.clone(),
+            _ => panic!("pairing wrote a forward mode for the service node"),
+        };
+        assert_ne!(
+            keeper_tunnel, parting_tunnel,
+            "two pairings are two tunnels; the record cannot name the survivor otherwise"
+        );
+
+        // The one harness substitution, because the two hosts of a real pair are two machines: each
+        // exit side's local service is this process's echo peer.
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            while let Ok((mut conn, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if conn.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        for config in [&mut keeper_serve, &mut parting_serve] {
+            if let crate::config::RuntimeConfig::Serve { target, .. } = config {
+                *target = echo_addr.to_string();
+            }
+            config
+                .validate()
+                .expect("a retargeted service config still validates");
+        }
+
+        // Real round trips on the address pairing gave clients, retried while a pair comes up. Each
+        // attempt is an actual connection, write and read; nothing here papers over a dead path.
+        async fn round_trip(port: u16, payload: &[u8]) -> std::io::Result<Vec<u8>> {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
+            client.write_all(payload).await?;
+            client.flush().await?;
+            client.shutdown().await?;
+            let mut echoed = Vec::new();
+            client.read_to_end(&mut echoed).await?;
+            Ok(echoed)
+        }
+        async fn byte_exact_echo(port: u16, payload: &[u8]) -> Vec<u8> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Ok(Ok(echoed)) =
+                    tokio::time::timeout(Duration::from_secs(15), round_trip(port, payload)).await
+                {
+                    if echoed == payload {
+                        return echoed;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no byte-exact echo on the paired forwarder's listen address within 60 s"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        let payload: Vec<u8> = (0..8 * 1024).map(|i| (i % 251) as u8).collect();
+        let keeper_serve_task = tokio::spawn(keeper_serve.apply());
+        let keeper_forward_task = tokio::spawn(keeper_forward.apply());
+        let parting_serve_task = tokio::spawn(parting_serve.apply());
+        let parting_forward_task = tokio::spawn(parting_forward.apply());
+        assert_eq!(
+            byte_exact_echo(keeper_service_port, &payload).await,
+            payload,
+            "the surviving pair carries a byte-exact echo"
+        );
+        assert_eq!(
+            byte_exact_echo(parting_service_port, &payload).await,
+            payload,
+            "the departing pair carries a byte-exact echo"
+        );
+
+        // Both pairs are live, so the unit holds four authorized sessions: the forwarder and the exit
+        // side of each.
+        let both = record().expect("session.json is published while sessions are authorized");
+        assert_eq!(
+            both["pid"].as_u64(),
+            Some(pid),
+            "the record belongs to this unit"
+        );
+        assert_eq!(both["state"], "authorized");
+        assert_eq!(
+            both["authorized_sessions"], 4,
+            "both pairs hold two sessions each: {both}"
+        );
+
+        // Stop the departing pair completely. Its marks are released while the other pair's two stay
+        // held, which is exactly the case the record used to get wrong. A stopped forwarder's session
+        // task only notices its carrier died once the socket is gone, so let the record settle on the
+        // sessions that remain; after that nothing rewrites the file until a session changes again, so
+        // what is read here is what an operator would read.
+        parting_serve_task.abort();
+        parting_forward_task.abort();
+        let _ = parting_serve_task.await;
+        let _ = parting_forward_task.await;
+        let settle = std::time::Instant::now() + Duration::from_secs(5);
+        let mut survived = record();
+        while std::time::Instant::now() < settle {
+            if survived
+                .as_ref()
+                .is_some_and(|published| published["authorized_sessions"] == 2)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            survived = record();
+        }
+        let survived = survived.unwrap_or_else(|| {
+            panic!("session.json disappeared while the surviving pair still holds two sessions")
+        });
+        assert_eq!(survived["pid"].as_u64(), Some(pid));
+        assert_eq!(survived["state"], "authorized");
+        assert_eq!(
+            survived["authorized_sessions"], 2,
+            "the count is the sessions that are still held: {survived}"
+        );
+        assert_eq!(
+            survived["tunnel_id"],
+            keeper_tunnel.as_str(),
+            "the record names a session that has left: {survived}"
+        );
+        assert!(
+            survived["peer_id"]
+                .as_str()
+                .is_some_and(|peer| !peer.is_empty()),
+            "the surviving session's identity is published with its count: {survived}"
+        );
+
+        // A stream that is live when the surviving pair's carrier dies. v2 pairing has no resume
+        // capability, so this stream is expected to fail; it must not carry traffic after the cut.
+        let mut live = TcpStream::connect(("127.0.0.1", keeper_service_port))
+            .await
+            .expect("the surviving forwarder still accepts");
+        live.write_all(&payload[..1024])
+            .await
+            .expect("the live stream carries its first bytes");
+        live.flush().await.expect("the live stream flushes");
+        let mut first = vec![0u8; 1024];
+        tokio::time::timeout(Duration::from_secs(15), live.read_exact(&mut first))
+            .await
+            .expect("the live stream echoes before the cut")
+            .expect("the live stream carries its echo");
+        assert_eq!(
+            first,
+            payload[..1024],
+            "the live stream is byte-exact before the cut"
+        );
+
+        // The exit side is the part that has to let go: stopping the forwarder kills the carrier the
+        // exit node is serving, so that node's own mark has to be released before it drains the
+        // carrier's leftover streams. No session is left, so no record may be left either.
+        keeper_forward_task.abort();
+        let _ = keeper_forward_task.await;
+        let mut left_behind = None;
+        let quiet = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < quiet {
+            match record() {
+                None => {
+                    left_behind = None;
+                    break;
+                }
+                Some(published) => left_behind = Some(published),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if let Some(published) = left_behind {
+            panic!("session.json still names a session after both carriers were gone: {published}");
+        }
+
+        // The stream cut mid-flight is not migrated: bytes written to it after the cut must not come
+        // back as a completed round trip; a clean failure or a dropped connection is the outcome.
+        let marker = b"written-after-the-cut";
+        let after_cut = async {
+            let _ = live.write_all(marker).await;
+            let mut back = Vec::new();
+            let _ = live.read_to_end(&mut back).await;
+            back
+        };
+        let back = tokio::time::timeout(Duration::from_secs(10), after_cut)
+            .await
+            .expect("the dead stream ends instead of hanging the client");
+        assert!(
+            !back.ends_with(marker),
+            "a stream cut mid-flight must not be resumed or echo traffic written after the cut"
+        );
+
+        // The forwarder comes back from the very same file through the same loader; the exit side,
+        // which was never stopped, keeps serving. The obligation is on new traffic.
+        let keeper_again = crate::config::load(&kb.join("config.json"))
+            .expect("the surviving forwarder's config still loads after its own restart");
+        keeper_again
+            .validate()
+            .expect("the reloaded forward config still validates");
+        let keeper_again_task = tokio::spawn(keeper_again.apply());
+        assert_eq!(
+            byte_exact_echo(keeper_service_port, &payload).await,
+            payload,
+            "the post-recovery echo is byte-exact"
+        );
+
+        // Only now — once a session is back and has carried a real round trip — may the record name a
+        // live session again, and it must name only the pair that is still there.
+        let after = record().expect("session.json is published again once a session is back");
+        assert_eq!(after["pid"].as_u64(), Some(pid));
+        assert_eq!(after["state"], "authorized");
+        assert_eq!(
+            after["tunnel_id"],
+            keeper_tunnel.as_str(),
+            "the recovered record names the surviving pair: {after}"
+        );
+        assert_eq!(
+            after["authorized_sessions"], 2,
+            "the exit side and the forwarder hold one session each again: {after}"
+        );
+        eprintln!(
+            "session record: two pairs -> {} sessions; after the departing pair left -> {} session \
+             named {} (survivor {}); after the recovered echo -> {} sessions named {}",
+            both["authorized_sessions"],
+            survived["authorized_sessions"],
+            survived["tunnel_id"],
+            keeper_tunnel,
+            after["authorized_sessions"],
+            after["tunnel_id"]
+        );
+
+        keeper_serve_task.abort();
+        keeper_again_task.abort();
+        echo_task.abort();
+        let _ = keeper_serve_task.await;
+        let _ = keeper_again_task.await;
+        let _ = echo_task.await;
+        for dir in [&ka, &kb, &pa, &pb] {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }

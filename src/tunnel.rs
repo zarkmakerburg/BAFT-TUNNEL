@@ -848,7 +848,9 @@ async fn server_session_versioned<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let session = Session::new_server(stream, yamux_config_for(max, profile));
-    let _mark = crate::session_status::SessionMark::open(&tunnel, &peer, direction);
+    // The session mark belongs to the serving loop: it must be released before that loop drains the
+    // streams left over from this carrier, or the cleanup would still be published as a live session.
+    let mark = crate::session_status::SessionMark::open(&tunnel, &peer, direction);
     serve_streams_versioned(
         session,
         target,
@@ -861,6 +863,7 @@ async fn server_session_versioned<S>(
         shutdown,
         profile,
         adaptive,
+        mark,
     )
     .await;
 }
@@ -881,6 +884,7 @@ async fn serve_streams_versioned<S>(
     mut shutdown: watch::Receiver<bool>,
     profile: Option<PolicyProfile>,
     adaptive: bool,
+    mark: crate::session_status::SessionMark,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -1007,6 +1011,11 @@ async fn serve_streams_versioned<S>(
             }
         }
     }
+    // This carrier is gone; whatever streams it left behind are being cleaned up, and that cleanup is
+    // not a live session. Release the mark first so the operational surface (`session.json`,
+    // `health.json`) stops describing the link the moment it stops existing — the same ordering the
+    // forwarder uses (ADR-0041: a session existed is not a session exists).
+    drop(mark);
     drain_stream_tasks(&mut stream_tasks, "server").await;
 }
 
@@ -1853,7 +1862,7 @@ async fn supervise_reverse_service(
                 if let Some(set) = links.as_mut() {
                     set.up();
                 }
-                let _mark = crate::session_status::SessionMark::open(
+                let mark = crate::session_status::SessionMark::open(
                     &options.tunnel_id,
                     &options.peer_id,
                     options.direction,
@@ -1870,6 +1879,7 @@ async fn supervise_reverse_service(
                     shutdown.clone(),
                     options.profile,
                     options.adaptive,
+                    mark,
                 )
                 .await;
                 if let Some(set) = links.as_mut() {
@@ -2075,6 +2085,13 @@ mod tests {
             )
             .await
         });
+        // A serving loop always runs under a real session mark; this test drives the loop directly,
+        // so it takes the mark the way an authenticated session's caller would.
+        let server_mark = crate::session_status::SessionMark::open(
+            "tunnel-probe",
+            "peer-b",
+            ConnectionDirection::Direct,
+        );
         let server_task = tokio::spawn(serve_streams_versioned(
             server_session,
             target,
@@ -2087,6 +2104,7 @@ mod tests {
             server_stop_rx,
             None,
             false,
+            server_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
@@ -2157,6 +2175,11 @@ mod tests {
             )
             .await
         });
+        let service_mark = crate::session_status::SessionMark::open(
+            "tunnel-rev-probe",
+            "peer-b",
+            responder_direction,
+        );
         let service_task = tokio::spawn(serve_streams_versioned(
             service_session,
             target,
@@ -2169,6 +2192,7 @@ mod tests {
             service_stop_rx,
             None,
             false,
+            service_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
@@ -2471,6 +2495,11 @@ mod tests {
             )
             .await
         });
+        let server_mark = crate::session_status::SessionMark::open(
+            "tunnel-uds-probe",
+            "peer-b",
+            ConnectionDirection::Direct,
+        );
         let server_task = tokio::spawn(serve_streams_versioned(
             server_session,
             target,
@@ -2483,6 +2512,7 @@ mod tests {
             server_stop_rx,
             None,
             false,
+            server_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
