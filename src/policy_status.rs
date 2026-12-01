@@ -32,8 +32,6 @@
 //! * `queueing_delay_estimate_ms` is `signal_blind` while the arbiter's rendezvous cannot expose
 //!   the write-side wait (TP-4.1's record), which is "not observable", not "no delay".
 
-use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +41,7 @@ use serde_json::{Value, json};
 use crate::config::RuntimeConfig;
 use crate::policy_profile::PolicyProfile;
 use crate::session_status;
+use crate::systemd_units::{drop_in_files, effective_unit};
 
 /// The unit-published running snapshot.
 pub const FILE: &str = "policy.json";
@@ -546,79 +545,32 @@ impl SwitchScan {
 /// presence makes the switch `unknown`, as does any source that exists but cannot be read.
 fn scan_switch_in(roots: &[PathBuf], instance: &str) -> SwitchScan {
     let mut scan = SwitchScan::default();
-    let instance_unit = format!("baft-tunnel@{instance}.service");
-    if let Some(path) = first_unit(roots, &instance_unit, &mut scan) {
-        collect_file(&path, &mut scan);
-    } else if let Some(path) = first_unit(roots, "baft-tunnel@.service", &mut scan) {
-        collect_file(&path, &mut scan);
+    match effective_unit(roots, instance) {
+        Ok(Some(path)) => collect_file(&path, &mut scan),
+        Ok(None) => {}
+        Err(_) => scan.unreadable = true,
     }
 
     let units = roots
         .first()
         .map(PathBuf::as_path)
         .unwrap_or(Path::new(UNITS_DIR));
+    let instance_unit = format!("baft-tunnel@{instance}.service");
     let managed = units
         .join(format!("{instance_unit}.d"))
         .join(crate::tunnel_helper::DROP_IN);
-    let mut seen = BTreeSet::<OsString>::new();
-    // systemd walks roots in precedence order, then the instance and template directories
-    // within each root. Preserve raw filename bytes because systemd accepts non-UTF-8 .conf names.
-    for root in roots {
-        for unit in [instance_unit.as_str(), "baft-tunnel@.service"] {
-            let dir = root.join(format!("{unit}.d"));
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    scan.unreadable = true;
-                    continue;
-                }
-            };
-            let entries = match entries.collect::<std::io::Result<Vec<_>>>() {
-                Ok(entries) => entries,
-                Err(_) => {
-                    // A partial directory listing is not authoritative: never present it as
-                    // absent or complete, even if other roots can still be inspected.
-                    scan.unreadable = true;
-                    continue;
-                }
-            };
-            let mut paths: Vec<PathBuf> = entries.into_iter().map(|entry| entry.path()).collect();
-            paths.sort();
+    match drop_in_files(roots, instance, &managed) {
+        Ok(paths) => {
             for path in paths {
-                if path.extension() != Some(OsStr::new("conf")) || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().map(OsStr::to_os_string) else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given raw drop-in name is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
                 collect_file(&path, &mut scan);
             }
         }
+        Err(_) => scan.unreadable = true,
     }
+    // The helper's own file is excluded from external ownership detection, but it remains
+    // an effective switch source for the read-only status surface.
     collect_file(&managed, &mut scan);
     scan
-}
-
-/// The first regular unit file named `file` in the ordered roots: the one systemd loads.
-fn first_unit(roots: &[PathBuf], file: &str, scan: &mut SwitchScan) -> Option<PathBuf> {
-    for root in roots {
-        let path = root.join(file);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => return Some(path),
-            Ok(_) => {
-                scan.unreadable = true;
-                return None;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => scan.unreadable = true,
-        }
-    }
-    None
 }
 
 fn collect_file(path: &Path, scan: &mut SwitchScan) {
