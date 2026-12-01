@@ -9,7 +9,7 @@
 - Repository: `zarkmakerburg/BAFT-TUNNEL`
 - Reviewed baseline: `main` = `ed9561ac2c7fa787a51ad0ac2fba4d4d69a36601`. This is a docs-only evidence commit on top of code SHA `ea8bd09c1fa105355b494a716c5fc9f9eca1baf2`; no production source changed between those two commits.
 - Exact-main workflow: [phase1-rust run 46605787375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375), push event on the exact `ed9561` SHA.
-- Required main checks: **20/20 completed SUCCESS** on the exact current `main` SHA.
+- Observed exact-main check-runs: **20/20 completed SUCCESS** on the current `main` SHA.
 - Rust job: [142498098745](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375/job/142498098745). Steps included dependency audit/license checks, formatting, `cargo test --locked --all-targets`, Clippy, release build, installer/credential/rollback checks, and systemd/PKI integration scripts.
 - Test totals in the exact-SHA job log: **512 passed, 0 failed, 8 ignored**, plus **6 protocol tests passed, 0 failed**.
 - The eight ignored tests were: Agent nginx differential (requires a real nginx binary), GeoIP real-file, five policy-baseline measurement experiments, and live CheckHost TLS. Ignored tests are not PASS evidence.
