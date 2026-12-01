@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app';
 import { newKey } from '../api';
 import { lifecycleSucceeded } from '../lifecycle-view.mjs';
+import { approveOutcome } from '../pair-approve.mjs';
 import { Banner, Card, CopyButton, Field } from '../components/ui';
 
 type Phase = 'form' | 'running' | 'starting' | 'started' | 'startfail';
@@ -19,6 +20,7 @@ export function AutoPair() {
   const [ps, setPs] = useState<any>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [deciding, setDeciding] = useState(false);
   const t0 = useRef(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; hold(false); }, [hold]);
@@ -79,7 +81,17 @@ export function AutoPair() {
     if (!c.startsWith('BAFT1-')) { setErr(t('auto.err.code')); return; }
     void submit('/v1/pair/accept', { code: c, confirm: true });
   };
-  const decide = (approve: boolean) => { void call('POST', '/v1/pair/approve', { approve, nonce: ps?.nonce }).then((r) => { if (r.status >= 300) setErr(t('fail')); }, () => setErr(t('fail'))); };
+  const decide = async (approve: boolean) => {
+    if (deciding) return;
+    setDeciding(true); setErr('');
+    try {
+      const r = await call('POST', '/v1/pair/approve', { approve, nonce: ps?.nonce });
+      const out = approveOutcome(r);
+      if (!out.ok) setErr(out.reason || t('fail'));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t('fail'));
+    } finally { setDeciding(false); }
+  };
   const cmd = (c: string) => `sudo baft-tunnel pair accept ${c}`;
 
   return (
@@ -133,7 +145,8 @@ export function AutoPair() {
           <div className="stack">
             <Banner kind="warn" title={t('auto.appr.t')}><p>{t('auto.appr.b', { node: p.peer.node_id, addr: p.peer.address })}</p>
               <p>{t('auto.verify')} <strong dir="ltr">{p.verify ?? ''}</strong></p><p className="sub">{t('auto.verify.hint')}</p></Banner>
-            <div className="row"><button type="button" className="primary" onClick={() => decide(true)}>{t('auto.appr.yes')}</button><button type="button" onClick={() => decide(false)}>{t('auto.appr.no')}</button></div>
+            <div className="row"><button type="button" className="primary" disabled={deciding} onClick={() => void decide(true)}>{t('auto.appr.yes')}</button><button type="button" disabled={deciding} onClick={() => void decide(false)}>{t('auto.appr.no')}</button></div>
+            {err && <p className="fielderr" role="alert">{err}</p>}
           </div>
         );
         return (
