@@ -29,6 +29,14 @@ export function AutoPair() {
   const t0 = useRef(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; hold(false); }, [hold]);
+  useEffect(() => {
+    // A different pending join owns a different decision: drop the old guard and feedback so a
+    // new prompt is not blocked by, or receive the result of, the previous prompt's request.
+    decideSeq.current++;
+    decidingRef.current = false;
+    setDeciding(false);
+    setErr('');
+  }, [ps?.nonce]);
 
   const plainFail = (r: string): string => {
     if (/cannot reach the other server/.test(r)) return t('auto.fail.reach');

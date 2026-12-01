@@ -50,6 +50,7 @@ test('the page classifies approval, disables both decisions in flight, and shows
   assert.doesNotMatch(handler, /r\.status >= 300/, 'the page must not classify by status alone');
   assert.match(handler, /DECISION_TIMEOUT_MS/, 'a hung request needs a bounded recovery path');
   assert.match(handler, /auto\.appr\.timeout/, 'the timeout must be explained, not silently re-enable retry');
+  assert.match(page, /\}, \[ps\?\.nonce\]\)/, 'a new pending join must invalidate the old guard and feedback');
 
   assert.equal(
     page.match(/disabled=\{deciding\}/g)?.length,
