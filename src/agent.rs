@@ -5319,22 +5319,36 @@ mod tests {
         .unwrap();
         assert!(released_response.starts_with(b"HTTP/1.1 200 "));
 
-        let mut replacement = TcpStream::connect(addr).await.unwrap();
-        replacement
-            .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .await
-            .unwrap();
         let mut replacement_response = Vec::new();
-        timeout(
-            Duration::from_secs(1),
-            replacement.read_to_end(&mut replacement_response),
-        )
-        .await
-        .expect("a replacement connection was not admitted after a permit was released")
-        .unwrap();
+        let mut replacement_admitted = false;
+        // The client can observe EOF just before the handler task drops its semaphore permit.
+        // Retry only the replacement probe, with a strict bound, to avoid a scheduling race.
+        for _ in 0..20 {
+            let mut replacement = TcpStream::connect(addr).await.unwrap();
+            replacement
+                .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(1), replacement.read_to_end(&mut response))
+                .await
+                .expect("replacement probe did not close")
+                .unwrap();
+            if response.starts_with(b"HTTP/1.1 200 ") {
+                replacement_response = response;
+                replacement_admitted = true;
+                break;
+            }
+            assert!(
+                response.is_empty(),
+                "replacement probe returned an unexpected response: {}",
+                String::from_utf8_lossy(&response)
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         assert!(
-            replacement_response.starts_with(b"HTTP/1.1 200 "),
-            "a replacement connection should be served: {}",
+            replacement_admitted,
+            "a replacement connection was not admitted after a permit was released: {}",
             String::from_utf8_lossy(&replacement_response)
         );
 
