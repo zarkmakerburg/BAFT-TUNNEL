@@ -2925,6 +2925,82 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn policy_enable_refuses_when_drop_in_directory_cannot_be_enumerated() {
+        let e = Env::new("pol-unreadable-dropin-dir");
+        e.forward("edge");
+        let bad_dir = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(bad_dir.parent().unwrap()).unwrap();
+        std::fs::write(&bad_dir, b"not a directory").unwrap();
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0081");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert!(!e.drop_in("edge").exists(), "no managed switch may be written");
+        assert!(!e.backups.join("edge").exists(), "no backup is created");
+    }
+
+    #[test]
+    fn policy_disable_refuses_when_drop_in_directory_cannot_be_enumerated() {
+        let e = Env::new("pol-unreadable-disable-dir");
+        e.forward("edge");
+        let enabled = policy(&e, "edge", "enable", None, "po-key-0082");
+        assert_eq!(enabled["result"], "configured", "{enabled}");
+        let managed_before = std::fs::read(e.drop_in("edge")).unwrap();
+
+        let bad_dir = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(bad_dir.parent().unwrap()).unwrap();
+        std::fs::write(&bad_dir, b"not a directory").unwrap();
+
+        let out = policy(&e, "edge", "disable", None, "po-key-0083");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(std::fs::read(e.drop_in("edge")).unwrap(), managed_before);
+    }
+
+    #[test]
+    fn policy_enable_refuses_when_higher_priority_template_drop_in_sets_switch() {
+        let e = Env::new("pol-cross-root-template-switch");
+        e.forward("edge");
+        let etc_template = e.units.join("baft-tunnel@.service.d/20-shared.conf");
+        let vendor_instance = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        put_unit(&etc_template, true);
+        put_unit(&vendor_instance, false);
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0084");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system/baft-tunnel@.service.d/20-shared.conf"),
+            "{out}"
+        );
+        assert!(!e.drop_in("edge").exists());
+    }
+
+    #[test]
+    fn policy_select_and_reset_ignore_unrelated_systemd_scan_errors() {
+        let e = Env::new("pol-profile-only-unreadable-dropin");
+        e.forward("edge");
+        let bad_dir = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(bad_dir.parent().unwrap()).unwrap();
+        std::fs::write(&bad_dir, b"not a directory").unwrap();
+
+        let selected = policy(&e, "edge", "select", Some("gaming/1"), "po-key-0085");
+        assert_eq!(selected["result"], "configured", "{selected}");
+        let reset = policy(&e, "edge", "reset", None, "po-key-0086");
+        assert_eq!(reset["result"], "configured", "{reset}");
+        assert!(!e.drop_in("edge").exists(), "profile-only actions leave the switch alone");
+    }
+
+    #[test]
     fn runtime_drop_ins_accumulate_and_a_higher_root_wins_a_shared_name() {
         let e = Env::new("pol-runtime-dropins");
         e.forward("edge");
