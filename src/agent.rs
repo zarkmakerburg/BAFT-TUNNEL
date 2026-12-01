@@ -5280,7 +5280,7 @@ mod tests {
             let mut stream = TcpStream::connect(addr).await.unwrap();
             // An incomplete header holds the real handler inside read_request until IO_TIMEOUT.
             stream
-                .write_all(b"GET /v1/health HTTP/1.1\\r\\n")
+                .write_all(b"GET /v1/health HTTP/1.1\r\n")
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -5289,7 +5289,7 @@ mod tests {
 
         let mut excess = TcpStream::connect(addr).await.unwrap();
         excess
-            .write_all(b"GET /v1/health HTTP/1.1\\r\\n")
+            .write_all(b"GET /v1/health HTTP/1.1\r\n")
             .await
             .unwrap();
         let mut excess_response = Vec::new();
@@ -5306,7 +5306,7 @@ mod tests {
         // Releasing the incomplete headers proves the first 16 slots were held by live requests.
         for stream in &mut held {
             stream
-                .write_all(b"Host: localhost\\r\\n\\r\\n")
+                .write_all(b"Host: localhost\r\n\r\n")
                 .await
                 .unwrap();
             let mut response = Vec::new();
