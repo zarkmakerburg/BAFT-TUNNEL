@@ -25,7 +25,7 @@ the most exposed component); an attacker who can influence a release; holder of 
 | SA-02 | Medium | Compromised tunnel process could read the agent token (same user) | Fixed (#112) |
 | SA-03 | Medium | Release signature policy accepts any ref; `ref` input can sign an unreviewed commit | Fixed (#114) |
 | SA-04 | Low | No `Host` check on the loopback API (DNS rebinding) | Fixed (#112) |
-| SA-05 | Low | Slow clients could hold all 16 agent connection slots for 45 s each | Fixed (#112) |
+| SA-05 | Low | Slow clients could hold all 16 agent connection slots for one route budget each | Fixed (#112) |
 | SA-06 | Low | Release workflow expands a dispatcher-controlled tag directly in shell | Fixed (#114) |
 | SA-07 | Low | Apply/preflight accept any absolute `dir`; preflight probes any IP:port | Accepted (token = admin) |
 | SA-08 | Low | `audit.log` grows without rotation; `GET /v1/audit` reads the whole file | Fixed (4 MiB rotation to `audit.log.1`; endpoint reads a 256 KiB tail) |
@@ -78,10 +78,12 @@ still works) get `421` before routing. A request without `Host` (non-browser) is
 
 ### SA-05 (Low): connection-slot exhaustion
 
-Evidence: 16 concurrent connections, a 5 s timeout per read and 45 s per handler; a local client
-sending one byte every 4 s kept a slot for 45 s. Fix: the whole request (head and body) must
-arrive within 5 s; a test checks a trickling client is dropped. Residual: 16 fresh connections can
-still fill the slots for 5 s at a time (local users only; loopback listener).
+Evidence: 16 concurrent connections, a 5 s timeout per read and 80 s per route; a local client
+sending one byte every 4 s kept a slot for the route budget. Fix: the whole request (head and body)
+must arrive within 5 s; a test checks a trickling client is dropped. Residual: 16 fresh connections
+can still fill the slots for 5 s at a time (local users only; loopback listener). A route that
+exceeds its budget is now answered with `503` instead of the socket being dropped, and the budget
+outlives the 60 s/65 s root helper waits it wraps (issue #588, SA comment above).
 
 ### SA-06 (Low): shell expansion in the release workflow
 
