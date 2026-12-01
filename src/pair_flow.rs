@@ -914,39 +914,57 @@ mod tests {
         }
     }
 
-    /// Start the reverse service node in its own process from the config pairing wrote. Only the
-    /// harness's echo-peer substitution (the pair's local service) is applied through the
-    /// environment; the carrier address stays exactly what pairing wrote. The child test loads the
-    /// config through the same loader as the product and calls `apply`.
+    /// Start a reverse side in its own process from the config pairing wrote. The child test loads
+    /// that config through the product's loader and calls `apply`. `target` is only the harness's
+    /// local-service substitution for the dialing side; the carrier address stays exactly what
+    /// pairing wrote.
+    fn spawn_side(
+        config: &std::path::Path,
+        runtime: &std::path::Path,
+        entry: &str,
+        target: Option<&str>,
+    ) -> SideProcess {
+        fs::create_dir_all(runtime).expect("the side's runtime directory");
+        let log = runtime.join("side.log");
+        let log_file = fs::File::create(&log).expect("the side's log file");
+        let exe = std::env::current_exe().expect("the test binary's own path");
+        let mut command = std::process::Command::new(exe);
+        command
+            .args(["--exact", entry, "--nocapture", "--test-threads=1"])
+            .env("BAFT_PAIR_FLOW_SIDE_CONFIG", config)
+            .env("RUNTIME_DIRECTORY", runtime)
+            .env_remove("BAFT_PAIR_FLOW_OWN_PROCESS")
+            .stdout(std::process::Stdio::from(
+                log_file.try_clone().expect("the side's stdout file"),
+            ))
+            .stderr(std::process::Stdio::from(log_file));
+        if let Some(target) = target {
+            command.env("BAFT_PAIR_FLOW_SIDE_TARGET", target);
+        }
+        let child = command.spawn().expect("the reverse side process starts");
+        SideProcess { child, log }
+    }
+
     fn spawn_service_side(
         config: &std::path::Path,
         runtime: &std::path::Path,
         target: &str,
     ) -> SideProcess {
-        fs::create_dir_all(runtime).expect("the service side's runtime directory");
-        let log = runtime.join("side.log");
-        let log_file = fs::File::create(&log).expect("the service side's log file");
-        let exe = std::env::current_exe().expect("the test binary's own path");
-        let child = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "pair_flow::tests::reverse_service_side_process",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("BAFT_PAIR_FLOW_SIDE_CONFIG", config)
-            .env("BAFT_PAIR_FLOW_SIDE_TARGET", target)
-            .env("RUNTIME_DIRECTORY", runtime)
-            .env_remove("BAFT_PAIR_FLOW_OWN_PROCESS")
-            .stdout(std::process::Stdio::from(
-                log_file
-                    .try_clone()
-                    .expect("the service side's stdout file"),
-            ))
-            .stderr(std::process::Stdio::from(log_file))
-            .spawn()
-            .expect("the reverse service side process starts");
-        SideProcess { child, log }
+        spawn_side(
+            config,
+            runtime,
+            "pair_flow::tests::reverse_service_side_process",
+            Some(target),
+        )
+    }
+
+    fn spawn_public_side(config: &std::path::Path, runtime: &std::path::Path) -> SideProcess {
+        spawn_side(
+            config,
+            runtime,
+            "pair_flow::tests::reverse_public_side_process",
+            None,
+        )
     }
 
     /// Entry point for the reverse service node's child process. Without the coordinator's
@@ -976,6 +994,35 @@ mod tests {
                 .expect("the service side's config validates");
             if let Err(error) = config.apply().await {
                 eprintln!("the reverse service side stopped: {error:#}");
+                std::process::exit(1);
+            }
+        });
+    }
+
+    /// Entry point for the reverse public (agent-side) node's child process. Its paired config is
+    /// used exactly as pairing wrote it: the carrier listener and ingress are the product's. Only
+    /// the harness's echo peer sits behind the service node.
+    #[test]
+    fn reverse_public_side_process() {
+        let Ok(config) = std::env::var("BAFT_PAIR_FLOW_SIDE_CONFIG") else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("the public side's runtime");
+        runtime.block_on(async move {
+            let config = crate::config::load(std::path::Path::new(&config))
+                .expect("the public side's paired config loads");
+            assert!(
+                matches!(&config, crate::config::RuntimeConfig::Serve { .. }),
+                "the reverse public side is a serve config"
+            );
+            config
+                .validate()
+                .expect("the public side's config validates");
+            if let Err(error) = config.apply().await {
+                eprintln!("the reverse public side stopped: {error:#}");
                 std::process::exit(1);
             }
         });
@@ -3003,6 +3050,527 @@ mod tests {
         public_task.abort();
         echo_task.abort();
         let _ = public_task.await;
+        let _ = echo_task.await;
+        // Dropping the guard kills and reaps the restarted child if it is somehow still alive.
+        drop(restarted);
+        for dir in [&public_dir, &service_dir] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The companion to the service-process restart test above, and the gap PR #591 left open: the
+    /// **public/agent-side** node is the process that dies and restarts while the
+    /// **service/forwarder** node keeps running. In Reverse the public node owns the carrier
+    /// listener and the user-facing ingress, while the service node dials out; a crash of the
+    /// listener is exactly the interruption that must not leave the surviving service node
+    /// advertising a link it no longer has.
+    ///
+    /// The public node runs as a real child process with its own `RUNTIME_DIRECTORY`, loaded from
+    /// the config pairing wrote and run by the product's `apply`; the service node runs in the
+    /// coordinator, because its `health.json`/`session.json` are the surviving view this test reads.
+    /// Only the service node's local target is substituted with the harness echo peer; its carrier
+    /// address is pairing's. The public child is SIGKILLed and reaped, and the test proves the
+    /// restart is real: `status.signal() == SIGKILL`, the old pid is gone (`kill(pid, 0)`), the new
+    /// pid differs and is alive, and the dead process's last `session.json`/`health.json` are
+    /// rejected by `observe::read` rather than read as a live link.
+    ///
+    /// While the public process is gone the surviving service node's `health.json` must become
+    /// `unavailable` with `link is down` inside one second — synchronized against its 5 s publisher
+    /// tick so the timer cannot be the cause — and its `session.json` may not name a session for the
+    /// whole window. After the restart, a new session must carry a fresh byte-exact echo before the
+    /// service surface may report a live link again; the public child's records must name the new
+    /// pid, and the service node's cumulative `sessions_total` must reach 2, so the counter moved
+    /// rather than the test re-reading old evidence.
+    ///
+    /// Scope: single host, loopback carrier, temporary pairing material. This is not two-host or LAB
+    /// evidence, does not exercise systemd supervision/backoff, and uses no real certificates.
+    #[tokio::test]
+    async fn paired_reverse_configs_recover_and_report_honest_link_state_after_the_public_process_restarts()
+     {
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        // As root the worker needs the service user, which exists only on installed hosts.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        const NAME: &str = "pair_flow::tests::paired_reverse_configs_recover_and_report_honest_link_state_after_the_public_process_restarts";
+        // The service node stays in this process and owns the runtime directory, so its health and
+        // session records are this pair's surviving view. The public node gets its own directory.
+        let Some(runtime_dir) = own_process(NAME, "reverse-public-restart-own-process") else {
+            return;
+        };
+        let service_record = || read_json_file(&runtime_dir.join("session.json"));
+        let service_health = || read_json_file(&runtime_dir.join("health.json"));
+        let pid = u64::from(std::process::id());
+
+        // The product's own pairing, in Reverse: the public node owns the ingress listener, the
+        // service node dials out and owns the target.
+        let (public_dir, service_dir) = (tmp("rrp-pub"), tmp("rrp-svc"));
+        let carrier_port = free_port();
+        let ingress_port = free_port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let offered = {
+            let dir = public_dir.clone();
+            tokio::spawn(async move {
+                offer(
+                    OfferOptions {
+                        dir,
+                        instance: None,
+                        name: "reverse public restart loop".into(),
+                        service_port: ingress_port,
+                        tunnel_port: carrier_port,
+                        host: Some("127.0.0.1".into()),
+                        direction: Direction::Reverse,
+                    },
+                    |_p| async { true },
+                    |code| {
+                        let _ = tx.send(code.to_string());
+                    },
+                )
+                .await
+            })
+        };
+        let code = rx.await.unwrap();
+        assert_eq!(
+            PairCode::decode(&code).unwrap().direction,
+            "reverse",
+            "the pairing code is a reverse one"
+        );
+        accept(&code, &service_dir, None, None, |_| {})
+            .await
+            .expect("reverse pairing accepted");
+        offered.await.unwrap().expect("reverse pairing offered");
+
+        // The files pairing wrote, read by the loader the runtime itself uses.
+        let public = crate::config::load(&public_dir.join("config.json"))
+            .expect("the reverse public node's paired config loads");
+        let mut service = crate::config::load(&service_dir.join("config.json"))
+            .expect("the reverse service node's paired config loads");
+        for config in [&public, &service] {
+            config
+                .validate()
+                .expect("a paired reverse config passes the runtime validator");
+        }
+        let tunnel_id = match &public {
+            crate::config::RuntimeConfig::Serve {
+                tunnel_id,
+                ingress,
+                direction,
+                ..
+            } => {
+                assert_eq!(
+                    *direction,
+                    crate::authorization::ConnectionDirection::Reverse
+                );
+                assert_eq!(
+                    ingress,
+                    &format!("127.0.0.1:{ingress_port}"),
+                    "pairing put the user-facing ingress on the public node"
+                );
+                tunnel_id.clone()
+            }
+            _ => panic!("reverse pairing wrote a forward mode for the public node"),
+        };
+        match &service {
+            crate::config::RuntimeConfig::Forward {
+                target,
+                remote,
+                listen,
+                direction,
+                ..
+            } => {
+                assert_eq!(
+                    *direction,
+                    crate::authorization::ConnectionDirection::Reverse
+                );
+                assert!(
+                    listen.is_empty(),
+                    "a reverse service node has no ingress listener"
+                );
+                assert_eq!(
+                    target,
+                    &format!("127.0.0.1:{ingress_port}"),
+                    "pairing put the local service on the dialing node"
+                );
+                assert_eq!(
+                    remote,
+                    &format!("127.0.0.1:{carrier_port}"),
+                    "pairing points the service node at the public carrier"
+                );
+            }
+            _ => panic!("reverse pairing wrote a serve mode for the service node"),
+        }
+
+        // Only the service node's local target is substituted: the echo peer is this test's, not a
+        // service a real host would run. The public config is used exactly as pairing wrote it.
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            while let Ok((mut conn, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if conn.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let crate::config::RuntimeConfig::Forward { target, .. } = &mut service {
+            *target = echo_addr.to_string();
+        }
+        service
+            .validate()
+            .expect("a retargeted reverse service config still validates");
+
+        // Real round trips on the address pairing gave users, retried while a carrier comes up.
+        async fn round_trip(port: u16, payload: &[u8]) -> std::io::Result<Vec<u8>> {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
+            client.write_all(payload).await?;
+            client.flush().await?;
+            client.shutdown().await?;
+            let mut echoed = Vec::new();
+            client.read_to_end(&mut echoed).await?;
+            Ok(echoed)
+        }
+        async fn byte_exact_echo(port: u16, payload: &[u8]) -> Vec<u8> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Ok(Ok(echoed)) =
+                    tokio::time::timeout(Duration::from_secs(15), round_trip(port, payload)).await
+                {
+                    if echoed == payload {
+                        return echoed;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no byte-exact echo on the reverse pair's ingress within 60 s"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        let payload: Vec<u8> = (0..8 * 1024).map(|i| (i % 251) as u8).collect();
+        let service_task = tokio::spawn(service.apply());
+        let public_runtime = runtime_dir.join("public-side");
+        let mut public_side = spawn_public_side(&public_dir.join("config.json"), &public_runtime);
+        let old_pid = public_side.pid();
+        assert_ne!(
+            u64::from(old_pid),
+            pid,
+            "the public node is a different process from the service node"
+        );
+        // A child that cannot load or bind should fail now, with its log, instead of turning into a
+        // 60 s echo timeout.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Some(status) = public_side.exited() {
+            panic!(
+                "the reverse public side exited during startup ({status:?}):\n{}",
+                public_side.log()
+            );
+        }
+
+        assert_eq!(
+            byte_exact_echo(ingress_port, &payload).await,
+            payload,
+            "the reverse pair carries a byte-exact echo"
+        );
+
+        // Both units publish their own record. In separate processes each holds exactly the one
+        // session of its own side: the public node's ingress loop, the service node's supervisor.
+        let public_live = read_json_file(&public_runtime.join("session.json"))
+            .expect("the public node publishes its own session.json");
+        assert_eq!(
+            public_live["pid"].as_u64(),
+            Some(u64::from(old_pid)),
+            "the public record belongs to the public process: {public_live}"
+        );
+        assert_eq!(public_live["state"], "authorized");
+        assert_eq!(
+            public_live["tunnel_id"],
+            tunnel_id.as_str(),
+            "the public record names this reverse tunnel: {public_live}"
+        );
+        assert_eq!(
+            public_live["authorized_sessions"], 1,
+            "the public node's ingress holds its only session: {public_live}"
+        );
+        assert!(
+            public_live["peer_id"]
+                .as_str()
+                .is_some_and(|peer| !peer.is_empty()),
+            "identity is published with the count: {public_live}"
+        );
+        let service_live =
+            service_record().expect("the service node publishes its own session.json");
+        assert_eq!(
+            service_live["pid"].as_u64(),
+            Some(pid),
+            "the service record belongs to this unit: {service_live}"
+        );
+        assert_eq!(service_live["state"], "authorized");
+        assert_eq!(
+            service_live["tunnel_id"],
+            tunnel_id.as_str(),
+            "the service record names this reverse tunnel: {service_live}"
+        );
+        assert_eq!(
+            service_live["authorized_sessions"], 1,
+            "the service node's supervisor holds its only session: {service_live}"
+        );
+
+        let public_up = read_json_file(&public_runtime.join("health.json"))
+            .expect("the public node publishes its own health.json");
+        assert_eq!(
+            public_up["pid"].as_u64(),
+            Some(u64::from(old_pid)),
+            "the public health record belongs to the public process"
+        );
+        let public_up_state = public_up["state"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            is_live_state(&public_up_state),
+            "the public node's own link is published as {public_up_state:?}: {public_up}"
+        );
+        let up =
+            service_health().expect("the service unit publishes health.json while a session is up");
+        assert_eq!(
+            up["pid"].as_u64(),
+            Some(pid),
+            "the service health record belongs to this unit"
+        );
+        let up_state = up["state"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            is_live_state(&up_state),
+            "a reverse pair carrying traffic is published as {up_state:?}, not a live link: {up}"
+        );
+
+        // Synchronise with the surviving service unit's publish clock: the periodic writer runs
+        // every 5 s and stamps `sampled_unix`, so waiting for one write to land guarantees the next
+        // one is almost a full period away. A state change seen in the second after the kill
+        // therefore cannot be the timer — it can only be the session ending.
+        let tick = |h: &serde_json::Value| h["sampled_unix"].clone();
+        let first_write = service_health().map(|h| tick(&h));
+        let aligned = tokio::time::timeout(Duration::from_secs(7), async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if let Some(h) = service_health() {
+                    if !first_write.as_ref().is_some_and(|seen| *seen == tick(&h)) {
+                        return;
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            aligned.is_ok(),
+            "the unit did not republish health.json for 7 s; the timer this test synchronises with is gone"
+        );
+
+        // Kill the public/agent-side process. The service node keeps running and has to notice on
+        // its own that the carrier and its listener are gone.
+        let cut_at = std::time::Instant::now();
+        let status = public_side.stop();
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "the harness killed the public process with SIGKILL: {status:?}"
+        );
+        assert!(
+            !process_alive(old_pid),
+            "the old public process (pid {old_pid}) must be gone, not merely disconnected"
+        );
+
+        // The dead process's last files are still on disk and still say `authorized`/a live state.
+        // The agent's reader is the thing that must not believe them.
+        let stale = crate::observe::read(&public_runtime, None);
+        assert!(
+            stale.session.is_none(),
+            "a reader must reject the dead public process's session.json"
+        );
+        assert!(
+            stale.health.is_none(),
+            "a reader must reject the dead public process's health.json"
+        );
+        if let Some(stale_health) = read_json_file(&public_runtime.join("health.json")) {
+            assert_eq!(
+                stale_health["pid"].as_u64(),
+                Some(u64::from(old_pid)),
+                "the stale record names the pid that died: {stale_health}"
+            );
+        }
+
+        // One second of headroom, with the next periodic write ~5 s away: no timer can be the cause.
+        let mut dead = None;
+        while cut_at.elapsed() < Duration::from_secs(1) {
+            if let Some(h) = service_health() {
+                if h["state"] == "unavailable" {
+                    dead = Some((h, cut_at.elapsed()));
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (dead, flipped_after) = dead.unwrap_or_else(|| {
+            let now = service_health()
+                .map_or_else(|| "<no health.json>".to_owned(), |h| h["state"].to_string());
+            panic!(
+                "the service node kept reporting {now} {} ms after the public process was gone, \
+                 while no timer could have rewritten it yet",
+                cut_at.elapsed().as_millis()
+            )
+        });
+        let why = dead["reasons"].to_string();
+        assert!(
+            why.contains("link is down"),
+            "an unavailable link must say why: {why}"
+        );
+        // No session exists now, so the surviving service record may not name one, and no reader
+        // may accept the dead public process's record either. Repeated reads must keep telling the
+        // truth while the service node waits for a carrier it does not have.
+        for _ in 0..5 {
+            let h = service_health().expect("health.json keeps being published during the outage");
+            assert_eq!(
+                h["state"], "unavailable",
+                "the service surface claims a live link ({}) while the public process is gone",
+                h["state"]
+            );
+            assert!(
+                !runtime_dir.join("session.json").exists(),
+                "the service session.json still names a session while the public process is gone"
+            );
+            assert!(
+                crate::observe::read(&public_runtime, None)
+                    .session
+                    .is_none(),
+                "a reader accepted the dead public process's session.json during the outage"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        // Start the public/agent-side node again from the very same paired file. `apply` is the
+        // product's own path; the service node has to redial through its own supervisor.
+        let mut restarted = spawn_public_side(&public_dir.join("config.json"), &public_runtime);
+        let new_pid = restarted.pid();
+        assert_ne!(
+            new_pid, old_pid,
+            "a restart must be a new OS process, not the old one still running"
+        );
+        assert!(
+            process_alive(new_pid),
+            "the restarted public process (pid {new_pid}) is running"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Some(status) = restarted.exited() {
+            panic!(
+                "the restarted public side exited during startup ({status:?}):\n{}",
+                restarted.log()
+            );
+        }
+        assert!(
+            byte_exact_echo(ingress_port, &payload).await == payload,
+            "the restarted public process re-establishes a byte-exact echo"
+        );
+        assert!(
+            restarted.exited().is_none(),
+            "the restarted public process is still running after the recovered echo"
+        );
+
+        // Only now — after a new session carried a real round trip — may the surviving service
+        // record name a live session again, and the new public process must be the one publishing
+        // the public records.
+        let service_after =
+            service_record().expect("session.json is published again after the public restarted");
+        assert_eq!(service_after["pid"].as_u64(), Some(pid));
+        assert_eq!(service_after["state"], "authorized");
+        assert_eq!(
+            service_after["tunnel_id"],
+            tunnel_id.as_str(),
+            "the recovered service record names this reverse tunnel: {service_after}"
+        );
+        assert_eq!(
+            service_after["authorized_sessions"], 1,
+            "the service supervisor holds the recovered session: {service_after}"
+        );
+        let recovered =
+            service_health().expect("the service unit publishes health.json after recovery");
+        let recovered_state = recovered["state"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            is_live_state(&recovered_state),
+            "after recovered traffic the service surface still reports {recovered_state:?}: {recovered}"
+        );
+        assert!(
+            recovered_state != "healthy" || recovered["rtt_ms"].is_number(),
+            "healthy without a kernel sample would be invented quality: {recovered}"
+        );
+        let public_after = read_json_file(&public_runtime.join("session.json"))
+            .expect("the restarted public node publishes its session.json");
+        assert_eq!(
+            public_after["pid"].as_u64(),
+            Some(u64::from(new_pid)),
+            "the recovered public record belongs to the new process: {public_after}"
+        );
+        assert_eq!(public_after["state"], "authorized");
+        assert_eq!(public_after["authorized_sessions"], 1);
+        let public_recovered = read_json_file(&public_runtime.join("health.json"))
+            .expect("the restarted public node publishes its health.json");
+        assert_eq!(
+            public_recovered["pid"].as_u64(),
+            Some(u64::from(new_pid)),
+            "the recovered public health record belongs to the new process"
+        );
+        let public_recovered_state = public_recovered["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            is_live_state(&public_recovered_state),
+            "the restarted public node reports {public_recovered_state:?}: {public_recovered}"
+        );
+
+        // The service node survives the public restart, so its cumulative session count is the
+        // process state that proves a second session was really established rather than old
+        // evidence being re-read.
+        let counted = tokio::time::timeout(Duration::from_secs(7), async {
+            loop {
+                if let Some(c) = read_json_file(&runtime_dir.join("counters.json")) {
+                    if c["pid"].as_u64() == Some(pid)
+                        && c["sessions_total"].as_u64().is_some_and(|n| n >= 2)
+                    {
+                        return c;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the service unit's counters never counted the recovered session: {:?}",
+                read_json_file(&runtime_dir.join("counters.json"))
+            )
+        });
+        eprintln!(
+            "reverse public restart: pid {old_pid} -> {new_pid}; service health {up_state} -> \
+             unavailable {} ms after SIGKILL -> {recovered_state}; service sessions_total {}; \
+             public health {public_up_state} -> {public_recovered_state}",
+            flipped_after.as_millis(),
+            counted["sessions_total"]
+        );
+
+        service_task.abort();
+        echo_task.abort();
+        let _ = service_task.await;
         let _ = echo_task.await;
         // Dropping the guard kills and reaps the restarted child if it is somehow still alive.
         drop(restarted);
