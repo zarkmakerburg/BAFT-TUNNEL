@@ -5305,7 +5305,7 @@ mod tests {
 
         // Releasing one request must return exactly one permit to the accept loop.
         let mut released = held.remove(0);
-        released.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
+        released\n            .write_all(b"Host: localhost\r\n\r\n")\n            .await\n            .unwrap();
         let mut released_response = Vec::new();
         timeout(
             Duration::from_secs(1),
