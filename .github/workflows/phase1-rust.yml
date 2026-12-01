@@ -183,10 +183,6 @@ jobs:
         run: |
           bash -n scripts/pki/test-panel-pairing.sh
           timeout 600 bash scripts/pki/test-panel-pairing.sh "$GITHUB_WORKSPACE/target/release/baft-tunnel"
-      - name: Validate CRL activation and stale-number replay on baseline systemd 249
-        run: |
-          bash -n scripts/pki/test-crl-activation-systemd.sh
-          bash scripts/pki/test-crl-activation-systemd.sh
       - name: Test panel HTTPS front end on Ubuntu 22.04 nginx (own-CA issuance, auth pass-through, idempotence, rollback; certbot and systemctl shimmed)
         run: |
           bash -n scripts/panel-https.sh scripts/test-panel-https.sh
@@ -235,6 +231,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Validate CRL activation and stale-number replay on systemd 255
+        run: |
+          bash -n scripts/pki/test-crl-activation-systemd.sh
+          bash scripts/pki/test-crl-activation-systemd.sh
       - name: curl-pipe-bash survives apt and needrestart on Ubuntu 24.04, and panel HTTPS front end works on 24.04 nginx
         run: |
           bash -n scripts/test-pipe-install-2404.sh
