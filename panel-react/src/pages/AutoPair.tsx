@@ -8,6 +8,9 @@ import { Banner, Card, CopyButton, Field } from '../components/ui';
 type Phase = 'form' | 'running' | 'starting' | 'started' | 'startfail';
 type Loc = 'iran' | 'abroad';
 
+/** The Agent's own handler budget is 80 s; an answer after that is Unknown, not success. */
+const DECISION_TIMEOUT_MS = 90_000;
+
 /** Automatic pairing (ADR-0050): Iran/abroad first, then one one-time code. No file is moved by hand. */
 export function AutoPair() {
   const { t, call, hold } = useApp();
@@ -21,6 +24,8 @@ export function AutoPair() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const decidingRef = useRef(false);
+  const decideSeq = useRef(0);
   const t0 = useRef(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; hold(false); }, [hold]);
@@ -82,15 +87,34 @@ export function AutoPair() {
     void submit('/v1/pair/accept', { code: c, confirm: true });
   };
   const decide = async (approve: boolean) => {
-    if (deciding) return;
+    if (decidingRef.current) return;
+    decidingRef.current = true;
+    const seq = ++decideSeq.current;
     setDeciding(true); setErr('');
+    const timer = window.setTimeout(() => {
+      if (!alive.current || seq !== decideSeq.current) return;
+      // No answer is Unknown, not an approval. Invalidate this request so a late answer cannot
+      // overwrite the recovery message, and let the operator reconcile and retry.
+      decideSeq.current++;
+      decidingRef.current = false;
+      setDeciding(false);
+      setErr(t('auto.appr.timeout'));
+    }, DECISION_TIMEOUT_MS);
     try {
       const r = await call('POST', '/v1/pair/approve', { approve, nonce: ps?.nonce });
+      if (seq !== decideSeq.current) return;
       const out = approveOutcome(r);
       if (!out.ok) setErr(out.reason || t('fail'));
     } catch (e) {
+      if (seq !== decideSeq.current) return;
       setErr(e instanceof Error ? e.message : t('fail'));
-    } finally { setDeciding(false); }
+    } finally {
+      window.clearTimeout(timer);
+      if (seq === decideSeq.current) {
+        decidingRef.current = false;
+        setDeciding(false);
+      }
+    }
   };
   const cmd = (c: string) => `sudo baft-tunnel pair accept ${c}`;
 

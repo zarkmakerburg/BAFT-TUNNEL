@@ -48,6 +48,8 @@ test('the page classifies approval, disables both decisions in flight, and shows
   assert.match(handler, /approveOutcome\(r\)/, 'the approval answer must go through the shared decision');
   assert.match(handler, /setErr\(out\.reason \|\| t\('fail'\)\)/, 'a refusal must become a visible error');
   assert.doesNotMatch(handler, /r\.status >= 300/, 'the page must not classify by status alone');
+  assert.match(handler, /DECISION_TIMEOUT_MS/, 'a hung request needs a bounded recovery path');
+  assert.match(handler, /auto\.appr\.timeout/, 'the timeout must be explained, not silently re-enable retry');
 
   assert.equal(
     page.match(/disabled=\{deciding\}/g)?.length,
@@ -58,5 +60,12 @@ test('the page classifies approval, disables both decisions in flight, and shows
     page.match(/\{err && <p className="fielderr" role="alert">\{err\}<\/p>\}/g)?.length,
     2,
     'the running approval view must render the error as well as the form',
+  );
+
+  const i18n = fs.readFileSync(new URL('../../panel/i18n.js', import.meta.url), 'utf8');
+  assert.equal(
+    i18n.split("'auto.appr.timeout'").length - 1,
+    2,
+    'the timeout message must exist exactly once per language (fa and en)',
   );
 });
