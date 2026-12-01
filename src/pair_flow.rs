@@ -1092,8 +1092,31 @@ mod tests {
     ///
     /// No fallback hides a broken path: if recovery never happens the later round trips are never
     /// attempted successfully and this test fails.
+    ///
+    /// # Link state across the interruption
+    ///
+    /// A tunnel an operator cannot trust the status of is not usable either, so this test also reads
+    /// the unit's own link-state surface — `health.json` (ADR-0041), the record the agent reports and
+    /// the panel shows — at the moments that matter, and requires it to describe the link as it is:
+    ///
+    /// - while an authorized session is carrying traffic it must be a live state (`authenticated`,
+    ///   or a quality state on top of it), never the `connecting` it had before the session existed;
+    /// - when the exit side is stopped the surface must become `unavailable` **because the session
+    ///   ended**, not because the 5 s publisher tick happened to fire, and it must keep saying so for
+    ///   as long as no session exists — a redial loop may not advertise a link it does not have;
+    /// - only after a new session is authorized and a post-recovery round trip completes may it report
+    ///   a live link again, and `healthy` still requires a real kernel sample (no invented quality).
+    ///
+    /// Interruption still migrates nothing: the stream live at the cut is expected to fail or be
+    /// dropped and is never asserted to complete, while new traffic after recovery must be byte-exact.
+    ///
+    /// `health.json` is one record per unit process, covering every session that process holds, so it
+    /// can only be observed truthfully in a process that owns no other session. `cargo test` runs the
+    /// whole library in one process with many tests holding authorized sessions, so this test re-runs
+    /// itself as an isolated child (`--exact`, its own `RUNTIME_DIRECTORY`); the assertions below then
+    /// describe this pair and nothing else, and the child's result is what the parent asserts.
     #[tokio::test]
-    async fn paired_configs_load_through_the_runtime_carry_echoes_and_recover_after_the_exit_side_restarts()
+    async fn paired_configs_load_through_the_runtime_carry_echoes_recover_and_report_honest_link_state()
      {
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1104,6 +1127,42 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
+
+        const ISOLATED: &str = "BAFT_PAIR_FLOW_OWN_PROCESS";
+        const NAME: &str = "pair_flow::tests::paired_configs_load_through_the_runtime_carry_echoes_recover_and_report_honest_link_state";
+        if std::env::var_os(ISOLATED).is_none() {
+            let dir = tmp("health-own-process");
+            fs::create_dir_all(&dir).expect("the isolated run's runtime directory");
+            let exe = std::env::current_exe().expect("the test binary's own path");
+            let out = std::process::Command::new(exe)
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env(ISOLATED, "1")
+                .env("RUNTIME_DIRECTORY", &dir)
+                .output()
+                .expect("the isolated run of this test");
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            print!("{stdout}{stderr}");
+            let _ = fs::remove_dir_all(&dir);
+            assert!(
+                out.status.success(),
+                "the isolated run of this test failed (status {:?})",
+                out.status.code()
+            );
+            assert!(
+                stdout.contains("1 passed"),
+                "the isolated run did not execute this test; its name and the filter drifted: {NAME}"
+            );
+            return;
+        }
+
+        // The child owns the unit's runtime directory, so its published link state is this pair's.
+        let runtime_dir = std::path::PathBuf::from(
+            std::env::var_os("RUNTIME_DIRECTORY").expect("the isolated run owns a runtime dir"),
+        );
+        let health = || -> Option<serde_json::Value> {
+            serde_json::from_slice(&fs::read(runtime_dir.join("health.json")).ok()?).ok()
+        };
         let (da, db) = (tmp("la"), tmp("lb"));
         let tunnel_port = free_port();
         // Pairing writes this same port on both sides: the forwarder's user-facing listener and the
@@ -1277,6 +1336,23 @@ mod tests {
         assert_eq!(echoed.len(), payload.len(), "every byte came back");
         assert_eq!(echoed, payload, "the echo is byte-exact");
 
+        // The published link state, read the way the operator surface reads it. A working tunnel must
+        // not still be described by the state it had before the session existed.
+        let up = health().expect("the unit publishes health.json while a session is up");
+        assert_eq!(
+            up["pid"].as_u64(),
+            Some(u64::from(std::process::id())),
+            "the record belongs to this unit"
+        );
+        let up_state = up["state"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            matches!(
+                up_state.as_str(),
+                "authenticated" | "healthy" | "degraded" | "recovering"
+            ),
+            "a paired tunnel carrying traffic is published as {up_state:?}, not a live link: {up}"
+        );
+
         // A stream that is live when the exit side disappears. It is not expected to survive: the
         // paired protocol is v2, which has no resume capability, so nothing below may claim it does.
         let mut live = TcpStream::connect(("127.0.0.1", service_port))
@@ -1287,14 +1363,73 @@ mod tests {
             .expect("the live stream carries its first bytes");
         live.flush().await.expect("the live stream flushes");
 
+        // Synchronise with the unit's own publish clock: the periodic writer runs every 5 s and stamps
+        // `sampled_unix`, so waiting for one write to land guarantees the next one is almost a full
+        // period away. A state change seen in the second after the cut therefore cannot be the timer —
+        // it can only be the session ending. That is the difference between a live surface and one
+        // that is merely stale.
+        let tick = |h: &serde_json::Value| h["sampled_unix"].clone();
+        let first_write = health().map(|h| tick(&h));
+        let aligned = tokio::time::timeout(Duration::from_secs(7), async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if let Some(h) = health() {
+                    if !first_write.as_ref().is_some_and(|seen| *seen == tick(&h)) {
+                        return;
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            aligned.is_ok(),
+            "the unit did not republish health.json for 7 s; the timer this test synchronises with is gone"
+        );
         // Interrupt mid-stream: stop the exit side only. The forwarder is left running on purpose,
         // because recovery has to be its own redial, not a fresh start of the whole pair.
+        let cut_at = std::time::Instant::now();
         serve_task.abort();
         let _ = serve_task.await;
         assert!(
             !forward_task.is_finished(),
             "the forwarder must keep running and keep its listen address when the exit side stops"
         );
+
+        // One second of headroom, with the next periodic write ~5 s away: no timer can be the cause.
+        let mut dead = None;
+        while cut_at.elapsed() < Duration::from_secs(1) {
+            if let Some(h) = health() {
+                if h["state"] == "unavailable" {
+                    dead = Some((h, cut_at.elapsed()));
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (dead, flipped_after) = dead.unwrap_or_else(|| {
+            let now = health().map_or_else(|| "<no health.json>".to_owned(), |h| h["state"].to_string());
+            panic!(
+                "health kept reporting {now} {} ms after the exit side was gone, while no timer could \
+                 have rewrote it yet",
+                cut_at.elapsed().as_millis()
+            )
+        });
+        let why = dead["reasons"].to_string();
+        assert!(
+            why.contains("link is down"),
+            "an unavailable link must say why: {why}"
+        );
+        // No session exists now, so no sample may be republished as a fresh "all good", and repeated
+        // reads must keep telling the truth while the forwarder redials into nothing.
+        for _ in 0..5 {
+            let h = health().expect("health.json keeps being published during the outage");
+            assert_eq!(
+                h["state"], "unavailable",
+                "the surface claims a live link ({}) while no session exists",
+                h["state"]
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
 
         // The active stream is not migrated. Written post-cut, its bytes must not come back as a
         // completed round trip; a clean failure or a dropped connection is the documented outcome.
@@ -1367,6 +1502,27 @@ mod tests {
         assert!(
             !restarted_task.is_finished(),
             "the restarted exit side serves the recovered session"
+        );
+
+        // Only now — after a new session carried a real round trip — may the surface report a live
+        // link, and it may not report quality it has no sample for.
+        let recovered = health().expect("the unit publishes health.json after recovery");
+        let state = recovered["state"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            matches!(
+                state.as_str(),
+                "authenticated" | "healthy" | "degraded" | "recovering"
+            ),
+            "after recovered traffic the surface still reports {state:?}: {recovered}"
+        );
+        assert!(
+            state != "healthy" || recovered["rtt_ms"].is_number(),
+            "healthy without a kernel sample would be invented quality: {recovered}"
+        );
+        eprintln!(
+            "link state: carrying traffic -> {up_state}; {} ms after the cut -> unavailable; after the \
+             recovered echo -> {state}",
+            flipped_after.as_millis()
         );
 
         // The forwarder's own crash path: the whole process goes away and starts again from its

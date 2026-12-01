@@ -30,6 +30,9 @@ static LINK_SWITCHES: AtomicU64 = AtomicU64::new(0);
 static LAST_ROTATION: AtomicU64 = AtomicU64::new(0);
 static LAST_SWITCH: AtomicU64 = AtomicU64::new(0);
 static PUBLISHER: std::sync::Once = std::sync::Once::new();
+/// Where and since when the publisher writes, recorded once per process so a session transition
+/// can republish `health.json` immediately instead of leaving the surface on the previous state.
+static PUBLISHING: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
 
 pub const FILE: &str = "session.json";
 pub const COUNTERS_FILE: &str = "counters.json";
@@ -337,6 +340,7 @@ pub fn start_publisher() {
     let Some(d) = dir() else { return };
     PUBLISHER.call_once(|| {
         let started = now();
+        *PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.clone(), started));
         write_json(&d, COUNTERS_FILE, &counters_body(started));
         write_json(&d, HEALTH_FILE, &health_body(started));
         tokio::spawn(async move {
@@ -349,6 +353,17 @@ pub fn start_publisher() {
             }
         });
     });
+}
+
+/// Republish `health.json` for the unit's current session state. The periodic publisher only runs
+/// every [`COUNTER_SECONDS`]; a link that appeared or disappeared in between would otherwise be
+/// described by a state that is no longer true — an operator surface claiming a live authorized
+/// session after the exit side is gone, or reporting a working link as still `connecting`.
+/// Outside a systemd unit (no publisher, no runtime directory) this is a no-op.
+fn publish_health_now() {
+    let target = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((d, started)) = target else { return };
+    write_json(&d, HEALTH_FILE, &health_body(started));
 }
 
 /// Record the stage of a failed connection attempt, if the error carries one. Only the stage
@@ -377,11 +392,16 @@ impl SessionMark {
     pub fn open(tunnel: &str, peer: &str, direction: impl std::fmt::Debug) -> Self {
         let direction = format!("{direction:?}").to_lowercase();
         SESSIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
-        let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        *n += 1;
-        if let Some(d) = dir() {
-            write(&d, tunnel, peer, &direction, *n);
+        {
+            let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            *n += 1;
+            if let Some(d) = dir() {
+                write(&d, tunnel, peer, &direction, *n);
+            }
         }
+        // The link is authenticated from this moment; do not keep advertising the state that was
+        // true before it existed (ADR-0041: the surface describes the link, not the last tick).
+        publish_health_now();
         Self {
             tunnel: tunnel.to_owned(),
             peer: peer.to_owned(),
@@ -392,18 +412,23 @@ impl SessionMark {
 
 impl Drop for SessionMark {
     fn drop(&mut self) {
-        let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        if *n == 0 {
-            clear_carrier();
-        }
-        if let Some(d) = dir() {
+        {
+            let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            *n = n.saturating_sub(1);
             if *n == 0 {
-                let _ = std::fs::remove_file(d.join(FILE));
-            } else {
-                write(&d, &self.tunnel, &self.peer, &self.direction, *n);
+                clear_carrier();
+            }
+            if let Some(d) = dir() {
+                if *n == 0 {
+                    let _ = std::fs::remove_file(d.join(FILE));
+                } else {
+                    write(&d, &self.tunnel, &self.peer, &self.direction, *n);
+                }
             }
         }
+        // The session is gone: publish that before anyone reads the file, so a dead link is never
+        // reported with the state it had while the session existed.
+        publish_health_now();
     }
 }
 
