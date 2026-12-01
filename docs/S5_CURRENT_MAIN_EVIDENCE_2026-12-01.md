@@ -88,6 +88,12 @@ Two source-level behaviors need correction and exact-SHA regression evidence:
 
 PR #596 proposes a shared resolver with root-outer precedence and propagates both `read_dir` and iterator errors, but it is OPEN / unmerged and is not part of current `main`. Its unconditional pre-dispatch scan also makes Select/Reset fail when unrelated systemd enumeration fails; those profile-only actions should not require switch discovery. PR #596 has no direct regression test for directory/iterator errors. Do not count it as a main fix until an updated PR passes exact-head CI and is reviewed on the resulting SHA.
 
+## Pending S5 test-only PRs (not counted as evidence yet)
+
+- [PR #599](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/599), head `6331ea95db3ecdfc72392e8105982e1f853760e1`: adds Agent 16-connection saturation coverage and enables the real-nginx HTTP framing differential in `phase1-rust`. Exact-head CI is pending; the earlier head had a formatting-only failure, which was corrected before this head. Count neither test until the current head's CI passes.
+- [PR #600](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/600), head `f09a5366e446c9f8a3a7d36fda9084ad20251fa3`: adds a valid-but-stale CRL-number replay test to the disposable systemd activation script. Exact-head CI is pending; count it only after the current head's Rust/systemd test passes.
+- Both PRs are test/CI changes only and are not part of the current `main` code baseline. They remain draft and unmerged.
+
 ## Remaining S5 gates
 
 1. **Independent human reviewer:** no qualified independent reviewer is named and no signed review exists. An agent cannot fill this role.
