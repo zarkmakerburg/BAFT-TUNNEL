@@ -47,6 +47,7 @@ test('the expected SAN is the Agent spelling for DNS and both IP families', () =
   assert.deepEqual(expectedServerSan('203.0.113.10'), { ok: true, san: 'IP:203.0.113.10' });
   assert.deepEqual(expectedServerSan('2001:db8::1'), { ok: true, san: 'IP:2001:db8::1' });
   assert.deepEqual(expectedServerSan('2001:0db8::1'), { ok: true, san: 'IP:2001:db8::1' });
+  assert.deepEqual(expectedServerSan('::ffff:192.0.2.1'), { ok: true, san: 'IP:::ffff:192.0.2.1' });
   for (const bad of ['', '*.lab', 'bad_name', 'a..b', '-a.lab', '999.1.1.1']) {
     assert.equal(expectedServerSan(bad).ok, false, bad);
   }
@@ -131,18 +132,23 @@ test('the React wizard renders PKI only for tcp-tls/baft and uses the existing A
   const pki = readFileSync(new URL('../src/pages/PkiEnroll.tsx', import.meta.url), 'utf8');
   assert.match(setup, /import \{ PkiEnroll \} from '\.\/PkiEnroll'/);
   assert.match(setup, /\{f\.engine && x509\(f\.engine\) && \(/);
-  assert.match(setup, /<PkiEnroll node=\{f\.node\.trim\(\)\} serverName=\{f\.serverName\.trim\(\)\} engine=\{f\.engine\} \/>/);
+  assert.match(setup, /<PkiEnroll node=\{f\.node\.trim\(\)\} certName=\{f\.localServerName\.trim\(\)\} engine=\{f\.engine\} \/>/);
+  assert.match(setup, /if \(x509\(f\.engine\)\) b\.server_name = f\.serverName\.trim\(\);/);
+  assert.match(setup, /txt\('localServerName', t\('f\.localserver'\)/);
   assert.match(pki, /\/v1\/pki\/csr\/\$\{operation\}/);
   assert.match(pki, /\/v1\/pki\/certificate\/install/);
   assert.match(pki, /csrReceipt\(r\.body/);
   assert.match(pki, /installReceipt\(r\.body, node\)/);
+  assert.match(pki, /identityRef\.current/);
+  assert.match(pki, /requestSeq\.current/);
+  assert.match(pki, /fileSeq\.current/);
   assert.doesNotMatch(pki, /node\.key|private_key_pem|PRIVATE KEY/);
 });
 
 test('the new PKI labels exist in both languages', () => {
   const i18n = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
   for (const key of [
-    'pki.servername', 'pki.servername.hint', 'pki.csrReady', 'pki.csrfail', 'pki.copied',
+    'pki.csrReady', 'pki.csrfail', 'pki.copied',
     'pki.copyfail', 'pki.installfail', 'pki.badReceipt', 'pki.engine',
     'pki.fileEmpty', 'pki.confirmRequired',
   ]) {

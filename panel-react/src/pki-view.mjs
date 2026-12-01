@@ -28,7 +28,14 @@ function ipv6(value) {
   try {
     // Build the URL without a literal scheme in the source or the bundled client.
     const host = new URL(['http', '://[', value, ']/'].join('')).hostname;
-    return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : null;
+    if (!host.startsWith('[') || !host.endsWith(']')) return null;
+    const literal = host.slice(1, -1);
+    // The URL parser writes IPv4-mapped addresses in hex; the Agent prints dotted decimal.
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(literal);
+    if (!mapped) return literal;
+    const high = parseInt(mapped[1], 16);
+    const low = parseInt(mapped[2], 16);
+    return `::ffff:${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
   } catch {
     return null;
   }
