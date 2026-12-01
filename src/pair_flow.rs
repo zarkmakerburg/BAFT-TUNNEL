@@ -1973,4 +1973,419 @@ mod tests {
             let _ = fs::remove_dir_all(dir);
         }
     }
+
+    /// `session.json` (ADR-0022) is the unit's own answer to "is a peer session authorized right
+    /// now". The direct test above pins that for direct pairs; Reverse (ADR-0021) publishes the same
+    /// record from a different pair of code paths: the public node's *ingress* loop opens a mark on
+    /// the carrier the service node dialed out, and the service node's supervisor
+    /// (`supervise_reverse_service`) opens a mark and hands it to the serving loop. Nothing started a
+    /// reverse pair from paired configs and read the published surface, so a reverse unit could
+    /// still name a session whose carrier is gone.
+    ///
+    /// This test pairs one reverse `tcp-tls` tunnel with the product's own `offer`/`accept`, loads
+    /// both written configs through `config::load`, starts both sides with the real `apply`, and
+    /// carries a byte-exact echo from the public node's `ingress` port to the service node's
+    /// `target`. With the pair live the record must name this tunnel and count both sides' sessions.
+    /// The link in the middle of the carrier path is then cut mid-stream while both units stay
+    /// alive, which is what a network loss looks like: the record must stop naming this session —
+    /// identity and count agree, and nothing survives, so nothing may be named — and it may name a
+    /// live session again only after the link is back, the service node has redialed on its own,
+    /// *and* a fresh post-recovery echo has actually flowed, with both sides' sessions counted
+    /// again.
+    ///
+    /// Because this reverse pair is the unit's only pair, the departing session has no survivor to
+    /// be republished from; the survivor-republication case belongs to the direct test above.
+    ///
+    /// Interruption migrates nothing: pairing writes protocol v2, whose capabilities carry no
+    /// `ResumeStreams`, so the stream live at the cut is expected to fail or be dropped and is never
+    /// asserted to complete — a byte written to it after the cut may not come back. Traffic during
+    /// the outage is likewise expected to fail while no carrier exists, while the post-recovery
+    /// round trip must be byte-exact.
+    ///
+    /// Two harness substitutions, because the two hosts of a real pair are two machines and their
+    /// network is not: the service node's local service (pairing's `target`) is this test's own echo
+    /// peer, and the carrier path (pairing's `remote`) is a link this test can cut. Every other
+    /// field, including the public node's `ingress` and `listen` and the service node's identity, is
+    /// exactly what pairing wrote.
+    ///
+    /// `session.json` is one record per unit process, covering every session that process holds, so
+    /// it can only be observed truthfully in a process that owns no other session; like the direct
+    /// test, this one re-runs itself as an isolated child (`own_process`) and asserts the child ran
+    /// this exact test and passed.
+    #[tokio::test]
+    async fn paired_reverse_configs_publish_only_sessions_that_still_have_a_carrier() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        // As root the worker needs the service user, which exists only on installed hosts.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        const NAME: &str = "pair_flow::tests::paired_reverse_configs_publish_only_sessions_that_still_have_a_carrier";
+        // The child owns the unit's runtime directory, so its session record is this pair's.
+        let Some(runtime_dir) = own_process(NAME, "reverse-session-own-process") else {
+            return;
+        };
+        let record = || -> Option<serde_json::Value> {
+            serde_json::from_slice(&fs::read(runtime_dir.join("session.json")).ok()?).ok()
+        };
+        let pid = u64::from(std::process::id());
+
+        // The product's own pairing, in Reverse: the public node owns the ingress listener, the
+        // service node dials out and owns the target.
+        let (public_dir, service_dir) = (tmp("rpub"), tmp("rsvc"));
+        let carrier_port = free_port();
+        let ingress_port = free_port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let offered = {
+            let dir = public_dir.clone();
+            tokio::spawn(async move {
+                offer(
+                    OfferOptions {
+                        dir,
+                        instance: None,
+                        name: "reverse loop".into(),
+                        service_port: ingress_port,
+                        tunnel_port: carrier_port,
+                        host: Some("127.0.0.1".into()),
+                        direction: Direction::Reverse,
+                    },
+                    |_p| async { true },
+                    |code| {
+                        let _ = tx.send(code.to_string());
+                    },
+                )
+                .await
+            })
+        };
+        let code = rx.await.unwrap();
+        assert_eq!(
+            PairCode::decode(&code).unwrap().direction,
+            "reverse",
+            "the pairing code is a reverse one"
+        );
+        accept(&code, &service_dir, None, None, |_| {})
+            .await
+            .expect("reverse pairing accepted");
+        offered.await.unwrap().expect("reverse pairing offered");
+
+        // The files pairing wrote, read by the loader the runtime itself uses.
+        let public = crate::config::load(&public_dir.join("config.json"))
+            .expect("the reverse public node's paired config loads");
+        let mut service = crate::config::load(&service_dir.join("config.json"))
+            .expect("the reverse service node's paired config loads");
+        for config in [&public, &service] {
+            config
+                .validate()
+                .expect("a paired reverse config passes the runtime validator");
+        }
+        let tunnel_id = match &public {
+            crate::config::RuntimeConfig::Serve {
+                tunnel_id,
+                ingress,
+                direction,
+                ..
+            } => {
+                assert_eq!(
+                    *direction,
+                    crate::authorization::ConnectionDirection::Reverse
+                );
+                assert_eq!(
+                    ingress,
+                    &format!("127.0.0.1:{ingress_port}"),
+                    "pairing put the user-facing ingress on the public node"
+                );
+                tunnel_id.clone()
+            }
+            _ => panic!("reverse pairing wrote a forward mode for the public node"),
+        };
+        match &service {
+            crate::config::RuntimeConfig::Forward {
+                target,
+                listen,
+                direction,
+                ..
+            } => {
+                assert_eq!(
+                    *direction,
+                    crate::authorization::ConnectionDirection::Reverse
+                );
+                assert!(
+                    listen.is_empty(),
+                    "a reverse service node has no ingress listener"
+                );
+                assert_eq!(
+                    target,
+                    &format!("127.0.0.1:{ingress_port}"),
+                    "pairing put the local service on the dialing node"
+                );
+            }
+            _ => panic!("reverse pairing wrote a serve mode for the service node"),
+        }
+
+        // The harness substitutions: the service node's local service is this process's echo peer,
+        // and the carrier path runs through a link this test can cut (below).
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            while let Ok((mut conn, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if conn.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        // A cuttable link in the middle of the carrier path. Bytes are relayed verbatim; a cut
+        // closes both halves at once while both units stay alive, so the outage is a network loss
+        // and the recovery is the product's own reconnect path.
+        let proxy_addr = free_port();
+        let (link_up, _link_up_rx) = tokio::sync::watch::channel(true);
+        let (cut, _cut_rx) = tokio::sync::broadcast::channel::<()>(8);
+        let carrier = std::net::SocketAddr::from(([127, 0, 0, 1], carrier_port));
+        let proxy_task = {
+            let link_up = link_up.clone();
+            let mut up = link_up.subscribe();
+            let cuts = cut.clone();
+            tokio::spawn(async move {
+                loop {
+                    if !*up.borrow() {
+                        if up.changed().await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let listener = loop {
+                        match TcpListener::bind(("127.0.0.1", proxy_addr)).await {
+                            Ok(listener) => break listener,
+                            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                        }
+                    };
+                    let mut crossed = cuts.subscribe();
+                    loop {
+                        tokio::select! {
+                            accepted = listener.accept() => {
+                                let Ok((mut inbound, _)) = accepted else { continue };
+                                // Subscribe before checking the link: a cut is always a `false`
+                                // followed by a broadcast, so either the check sees it or the
+                                // broadcast reaches this relay.
+                                let mut cut_here = cuts.subscribe();
+                                let up_here = link_up.subscribe();
+                                tokio::spawn(async move {
+                                    if !*up_here.borrow() {
+                                        return;
+                                    }
+                                    let Ok(mut outbound) = TcpStream::connect(carrier).await else {
+                                        return;
+                                    };
+                                    tokio::select! {
+                                        _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => {},
+                                        _ = cut_here.recv() => {},
+                                    }
+                                });
+                            }
+                            _ = crossed.recv() => break,
+                        }
+                    }
+                }
+            })
+        };
+        if let crate::config::RuntimeConfig::Forward { target, remote, .. } = &mut service {
+            *target = echo_addr.to_string();
+            *remote = format!("127.0.0.1:{proxy_addr}");
+        }
+        service
+            .validate()
+            .expect("a retargeted reverse service config still validates");
+
+        // Real round trips on the address pairing gave users, retried while a carrier comes up.
+        async fn round_trip(port: u16, payload: &[u8]) -> std::io::Result<Vec<u8>> {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
+            client.write_all(payload).await?;
+            client.flush().await?;
+            client.shutdown().await?;
+            let mut echoed = Vec::new();
+            client.read_to_end(&mut echoed).await?;
+            Ok(echoed)
+        }
+        async fn byte_exact_echo(port: u16, payload: &[u8]) -> Vec<u8> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Ok(Ok(echoed)) =
+                    tokio::time::timeout(Duration::from_secs(15), round_trip(port, payload)).await
+                {
+                    if echoed == payload {
+                        return echoed;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no byte-exact echo on the reverse pair's ingress within 60 s"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        let payload: Vec<u8> = (0..8 * 1024).map(|i| (i % 251) as u8).collect();
+        let public_task = tokio::spawn(public.apply());
+        let service_task = tokio::spawn(service.apply());
+        assert_eq!(
+            byte_exact_echo(ingress_port, &payload).await,
+            payload,
+            "the reverse pair carries a byte-exact echo"
+        );
+
+        // Both sides of the live pair hold one session each: the public node's ingress loop and the
+        // service node's supervisor.
+        let live =
+            record().expect("session.json is published while reverse sessions are authorized");
+        assert_eq!(
+            live["pid"].as_u64(),
+            Some(pid),
+            "the record belongs to this unit"
+        );
+        assert_eq!(live["state"], "authorized");
+        assert_eq!(
+            live["tunnel_id"],
+            tunnel_id.as_str(),
+            "the record names this reverse tunnel: {live}"
+        );
+        assert_eq!(
+            live["authorized_sessions"], 2,
+            "the public ingress and the service node hold one session each: {live}"
+        );
+        assert!(
+            live["peer_id"]
+                .as_str()
+                .is_some_and(|peer| !peer.is_empty()),
+            "identity is published with the count: {live}"
+        );
+
+        // A stream that is live when the carrier dies. v2 pairing has no resume capability, so this
+        // stream is expected to fail; it must not carry traffic after the cut.
+        let mut live_stream = TcpStream::connect(("127.0.0.1", ingress_port))
+            .await
+            .expect("the reverse ingress still accepts");
+        live_stream
+            .write_all(&payload[..1024])
+            .await
+            .expect("the live stream carries its first bytes");
+        live_stream.flush().await.expect("the live stream flushes");
+        let mut first = vec![0u8; 1024];
+        tokio::time::timeout(Duration::from_secs(15), live_stream.read_exact(&mut first))
+            .await
+            .expect("the live stream echoes before the cut")
+            .expect("the live stream carries its echo");
+        assert_eq!(
+            first,
+            payload[..1024],
+            "the live stream is byte-exact before the cut"
+        );
+
+        // The carrier ends mid-stream: the link stops carrying bytes and both ends see it close.
+        // Both units stay alive, so each one's own loop has to let go of its mark instead of
+        // publishing a carrier that no longer exists.
+        let _ = link_up.send(false);
+        let _ = cut.send(());
+        let mut left_behind = None;
+        let quiet = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < quiet {
+            match record() {
+                None => {
+                    left_behind = None;
+                    break;
+                }
+                Some(published) => left_behind = Some(published),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if let Some(published) = left_behind {
+            panic!(
+                "session.json still names a reverse session after its only carrier was gone: \
+                 {published}"
+            );
+        }
+
+        // The stream cut mid-flight is not migrated: bytes written to it after the cut must not come
+        // back as a completed round trip; a clean failure or a dropped connection is the outcome.
+        let marker = b"written-after-the-cut";
+        let after_cut = async {
+            let _ = live_stream.write_all(marker).await;
+            let mut back = Vec::new();
+            let _ = live_stream.read_to_end(&mut back).await;
+            back
+        };
+        let back = tokio::time::timeout(Duration::from_secs(10), after_cut)
+            .await
+            .expect("the dead stream ends instead of hanging the client");
+        // The pre-cut write read back before the cut is the only traffic this carrier ever carried,
+        // so nothing may return here at all: a partial echo is as much a post-cut delivery as a
+        // complete one.
+        assert!(
+            back.is_empty(),
+            "a stream cut mid-flight must not be resumed or echo traffic written after the cut: \
+             {back:?}"
+        );
+
+        // The link comes back. The service node, which was never stopped, redials through its own
+        // supervisor and the public node accepts a fresh carrier; nothing is restarted by the test.
+        // The obligation is on new traffic.
+        let _ = link_up.send(true);
+        assert_eq!(
+            byte_exact_echo(ingress_port, &payload).await,
+            payload,
+            "the post-recovery echo is byte-exact"
+        );
+
+        // Only now — once a session is back and has carried a real round trip — may the record name a
+        // live session again, and it must count both sides of the reverse pair.
+        let after = record().expect("session.json is published again once a session is back");
+        assert_eq!(after["pid"].as_u64(), Some(pid));
+        assert_eq!(after["state"], "authorized");
+        assert_eq!(
+            after["tunnel_id"],
+            tunnel_id.as_str(),
+            "the recovered record names this reverse tunnel: {after}"
+        );
+        assert_eq!(
+            after["authorized_sessions"], 2,
+            "the public ingress and the service node hold one session each again: {after}"
+        );
+        assert!(
+            after["peer_id"]
+                .as_str()
+                .is_some_and(|peer| !peer.is_empty()),
+            "identity is published with the recovered count: {after}"
+        );
+        eprintln!(
+            "reverse session record: live pair -> {} sessions named {}; after the carrier was cut \
+             -> nothing named; after the recovered echo -> {} sessions named {}",
+            live["authorized_sessions"],
+            live["tunnel_id"],
+            after["authorized_sessions"],
+            after["tunnel_id"]
+        );
+
+        public_task.abort();
+        service_task.abort();
+        echo_task.abort();
+        proxy_task.abort();
+        let _ = public_task.await;
+        let _ = service_task.await;
+        let _ = echo_task.await;
+        let _ = proxy_task.await;
+        for dir in [&public_dir, &service_dir] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }
