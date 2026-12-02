@@ -174,7 +174,9 @@ absent, the data path is unchanged byte for byte, and the feature stays off in e
 8. **Ceiling and MTU.** One datagram is one frame, `19`-byte header inside a 1200-byte assumed path
    MTU, so the payload ceiling is **1181 bytes**. Above it the datagram is refused with a visible
    log line and no response is sent — never truncated, never fragmented by the application, never
-   converted into a stream.
+   converted into a stream — and it is counted as `dropped_oversize` at the point where it is
+   discarded: on the user-facing side before the frame is encoded, and on the exit side where the
+   reply loop refuses a reply the target sent back.
 9. **Cut and reconnect.** A lost session is reported, retried with bounded backoff (200 ms doubling
    to 5 s), and re-authenticated as a fresh session. There is no TCP fallback anywhere in the
    module: a datagram is dropped, logged and counted, and the plane never opens a stream.

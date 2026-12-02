@@ -410,6 +410,10 @@ struct SessionStats {
     replied: AtomicU64,
     refused_flows: AtomicU64,
     last_activity: AtomicU64,
+    /// Reply workers this process is running right now. Not published in `udp.json`: it exists so a
+    /// test can prove a session that ends really stops the workers it owns
+    /// (`ending_a_session_stops_its_reply_workers`).
+    live_reply_workers: AtomicU64,
 }
 
 impl SessionStats {
@@ -693,6 +697,12 @@ pub struct ForwardParams {
 
 /// Bind the exit-side endpoint and serve authenticated datagram sessions until shutdown.
 pub async fn serve(params: ServeParams) -> Result<()> {
+    serve_counting(params, Arc::new(SessionStats::default())).await
+}
+
+/// [`serve`] with counters the caller owns, so a test can read what a real session counted instead
+/// of trusting the code that increments them.
+async fn serve_counting(params: ServeParams, counters: Arc<SessionStats>) -> Result<()> {
     let config = server_config(&params.cert, &params.key, &params.ca, params.crl.as_deref())?;
     let endpoint = quinn::Endpoint::server(config, params.listen)
         .with_context(|| format!("bind udp carrier endpoint on {}", params.listen))?;
@@ -702,7 +712,6 @@ pub async fn serve(params: ServeParams) -> Result<()> {
     let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     // One counter set and one status document for the whole plane: `udp.json` describes the
     // process, and each session logs the delta it added (see `SessionStats::summary`).
-    let counters = Arc::new(SessionStats::default());
     let plane = Arc::new(PlaneStatus::new("serve"));
     plane.set_state(STATE_LISTENING);
     spawn_publisher(&plane, &counters, &params.shutdown);
@@ -1002,6 +1011,23 @@ async fn expire_flows(flows: &mut HashMap<u32, Flow>, idle: Duration) {
     }
 }
 
+/// Counts one reply worker for as long as it runs — on `return`, on `abort` and on panic — so the
+/// plane can account for workers it still owns. The count is per plane, never a global.
+struct ReplyWorker(Arc<SessionStats>);
+
+impl ReplyWorker {
+    fn start(stats: Arc<SessionStats>) -> Self {
+        stats.live_reply_workers.fetch_add(1, Ordering::SeqCst);
+        Self(stats)
+    }
+}
+
+impl Drop for ReplyWorker {
+    fn drop(&mut self) {
+        self.0.live_reply_workers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Read replies from the target and put each one back on the session as one datagram.
 async fn reply_loop(
     socket: Arc<tokio::net::UdpSocket>,
@@ -1011,6 +1037,7 @@ async fn reply_loop(
     stats: Arc<SessionStats>,
     clock: Arc<FlowClock>,
 ) {
+    let _live = ReplyWorker::start(stats.clone());
     let mut buf = vec![0_u8; 65_536];
     loop {
         let read = match socket.recv(&mut buf).await {
@@ -1024,6 +1051,11 @@ async fn reply_loop(
         let frame = match encode_datagram(flow, seq, &buf[..read]) {
             Ok(frame) => frame,
             Err(error) => {
+                // This is the point where a reply is actually discarded: it came back from the
+                // target but does not fit one frame of the assumed MTU. `encode_datagram` only
+                // fails above the payload ceiling, so the drop belongs to `dropped_oversize`
+                // exactly here — otherwise `udp.json` advertises a counter that can never move.
+                stats.dropped_oversize.fetch_add(1, Ordering::Relaxed);
                 eprintln!("udp carrier: refusing a reply on flow {flow}: {error:#}");
                 continue;
             }
@@ -2068,6 +2100,225 @@ mod tests {
         let _ = serve_task.await;
         forward_task.abort();
         streaming_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `udp.json` publishes `dropped_oversize`, so an oversized reply has to move it. The reply comes
+    /// back from the target and does not fit one frame: the reply loop is where it is discarded, and
+    /// therefore where it must be counted. Without the increment the counter stays at zero while a
+    /// target keeps sending replies the plane silently drops.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_oversized_reply_is_counted_where_it_is_discarded() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-oversize-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        // The target answers every datagram it receives with one above the payload ceiling.
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the target");
+        let target_address = target.local_addr().expect("target address");
+        let oversized = vec![9_u8; MAX_PAYLOAD + 1];
+        let target_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            loop {
+                let Ok((_, peer)) = target.recv_from(&mut buffer).await else {
+                    return;
+                };
+                let _ = target.send_to(&oversized, peer).await;
+            }
+        });
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let counters = Arc::new(SessionStats::default());
+        let serve_task = tokio::spawn(serve_counting(
+            ServeParams {
+                listen: exit_address,
+                target: target_address,
+                tunnel_id: "relay-test".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pin_of(entry_cert.as_ref()),
+                cert: dir.join("exit.crt"),
+                key: dir.join("exit.key"),
+                ca: dir.join("entry.crt"),
+                crl: None,
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx.clone(),
+            },
+            counters.clone(),
+        ));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client");
+        client.connect(forward_address).await.expect("connect");
+        client.send(b"ping").await.expect("send");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while counters.dropped_oversize.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            counters.dropped_oversize.load(Ordering::Relaxed),
+            1,
+            "an oversized reply must be counted where the reply loop discards it; otherwise udp.json advertises a counter that can never move"
+        );
+        assert_eq!(
+            counters.replied.load(Ordering::Relaxed),
+            0,
+            "an oversized reply never reaches the wire, so nothing may be counted as replied"
+        );
+        let mut buffer = vec![0_u8; 4096];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), client.recv(&mut buffer))
+                .await
+                .is_err(),
+            "the oversized reply must not reach the client"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        target_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session that ends must stop the reply workers it owns. Nothing else ends this worker: the
+    /// target replies once and then goes quiet, so the worker is parked on its flow socket and a
+    /// later send on the closed session is what could never wake it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ending_a_session_stops_its_reply_workers() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-end-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the target");
+        let target_address = target.local_addr().expect("target address");
+        let target_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            let Ok((_, peer)) = target.recv_from(&mut buffer).await else {
+                return;
+            };
+            let _ = target.send_to(b"one reply", peer).await;
+            // Silent, but alive: the flow socket is still open, so its worker waits forever unless
+            // the session aborts it.
+            std::future::pending::<()>().await;
+        });
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (forward_shutdown, forward_shutdown_rx) = watch::channel(false);
+        let counters = Arc::new(SessionStats::default());
+        let serve_task = tokio::spawn(serve_counting(
+            ServeParams {
+                listen: exit_address,
+                target: target_address,
+                tunnel_id: "relay-test".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pin_of(entry_cert.as_ref()),
+                cert: dir.join("exit.crt"),
+                key: dir.join("exit.key"),
+                ca: dir.join("entry.crt"),
+                crl: None,
+                // Long enough that no idle sweep can be what ends the flow during this test.
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx.clone(),
+            },
+            counters.clone(),
+        ));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: forward_shutdown_rx,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client");
+        client.connect(forward_address).await.expect("connect");
+        let mut buffer = vec![0_u8; 4096];
+        client.send(b"open").await.expect("open the flow");
+        let read = tokio::time::timeout(Duration::from_secs(3), client.recv(&mut buffer))
+            .await
+            .expect("the target's reply must arrive")
+            .expect("recv the reply");
+        assert_eq!(&buffer[..read], b"one reply");
+        assert!(
+            counters.live_reply_workers.load(Ordering::SeqCst) >= 1,
+            "the flow's reply worker must be running before the session ends"
+        );
+
+        // Ending the user-facing plane closes the session; the exit side must then stop the worker.
+        forward_shutdown.send(true).expect("stop the forward plane");
+        let stopped = tokio::time::timeout(Duration::from_secs(5), forward_task)
+            .await
+            .expect("the forward plane must stop on shutdown")
+            .expect("the forward plane must not be cancelled");
+        assert!(
+            stopped.is_ok(),
+            "the forward plane must not fail on shutdown: {stopped:?}"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while counters.live_reply_workers.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            counters.live_reply_workers.load(Ordering::SeqCst),
+            0,
+            "a session that ends must abort the reply workers it owns; without that they stay parked on their flow socket until the process exits"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        target_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
