@@ -3989,6 +3989,22 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         });
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
+    let age = unix_now().saturating_sub(sampled);
+    // The publisher is a detached task (`spawn_publisher` drops its handle), and `publish_json`
+    // ignores write errors, so a dead task or a permanently failing write simply stops the
+    // rewrites. The file then keeps the last state it wrote — often `serving` — with a live `pid`,
+    // and the pid check in `evidence()` cannot see that. Report the last published state only while
+    // it is current; health and traffic already refuse a sample older than three intervals.
+    if age > 3 * crate::session_status::COUNTER_SECONDS {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane sample is stale (its publisher stopped or its writes keep failing); the last published state is not evidence of what the plane is doing now",
+            "sampled_unix": sampled,
+            "age_s": age,
+        });
+    }
     json!({
         "configured": true,
         "available": true,
@@ -4014,7 +4030,7 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         "max_datagram_bytes": udp["max_datagram_bytes"],
         "max_payload_bytes": udp["max_payload_bytes"],
         "sampled_unix": sampled,
-        "age_s": unix_now().saturating_sub(sampled),
+        "age_s": age,
     })
 }
 
@@ -5171,6 +5187,64 @@ mod tests {
         assert_eq!(payload["udp"]["last_failure"]["stage"], "identity");
         assert_eq!(payload["udp"]["last_failure"]["at_unix"], now);
         assert_eq!(payload["udp"]["counters"]["dropped_no_session"], 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The registered P2: `spawn_publisher` detaches the publishing task and never inspects its
+    /// handle, so a panic (or a write that fails for good) leaves `udp.json` frozen with whatever
+    /// state it last wrote — a live `pid`, `state: serving`, and a `sampled_unix` that stops
+    /// advancing. Passing that document through would report a served plane nobody is observing;
+    /// the agent already refuses stale health and counter samples for the same reason.
+    #[tokio::test]
+    async fn a_frozen_datagram_sample_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-frozen");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-frozen".into()), Some(dir.clone()));
+        let config = ctx.config.as_ref().expect("loaded configuration");
+
+        // A publisher that stopped an hour ago: the file still names this live pid and still says
+        // `serving`, because nothing rewrites it and nothing reaps the task.
+        let frozen = unix_now() - 3_600;
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": frozen,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": frozen
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a frozen `serving` sample is not evidence of a served plane"
+        );
+        assert_eq!(payload["udp"]["available"], false);
+        assert!(payload["udp"]["age_s"].as_u64().unwrap() >= 3_600);
+        assert!(
+            payload["udp"]["reason"].as_str().unwrap().contains("stale"),
+            "the surface must say why it cannot answer: {}",
+            payload["udp"]["reason"]
+        );
+        // The frozen numbers must not be presented as current counters.
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "{}",
+            payload["udp"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
