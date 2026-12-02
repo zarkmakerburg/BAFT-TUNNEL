@@ -693,7 +693,7 @@ fn publish_once(plane: &PlaneStatus, counters: &SessionStats, dir: &Path) -> std
     // nothing and the next one overwrites the value, so only a write that happened is ever read.
     plane.note_published();
     let body = plane.body(&counters.snapshot(), now_unix());
-    let result = crate::session_status::publish_json(dir, crate::session_status::UDP_FILE, &body);
+    let result = crate::session_status::write_json(dir, crate::session_status::UDP_FILE, &body);
     match &result {
         Ok(()) => plane.note_published(),
         Err(_) => {

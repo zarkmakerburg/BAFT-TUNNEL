@@ -116,21 +116,12 @@ pub(crate) fn runtime_dir() -> Option<PathBuf> {
     dir()
 }
 
-/// Atomically publish one evidence file into the unit's runtime directory. The result is returned,
-/// not discarded: a publisher whose write failed has to say so itself — the file still holds the
-/// previous sample, and only the caller knows the new one never arrived.
-pub(crate) fn publish_json(
-    dir: &Path,
-    name: &str,
-    body: &serde_json::Value,
-) -> std::io::Result<()> {
-    write_json(dir, name, body)
-}
-
-/// Write then rename, so a reader never sees a partial document. A write or rename that fails is
-/// an error, and the temporary file is removed so a permanently failing publisher does not
-/// accumulate them.
-fn write_json(dir: &Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
+/// Atomically publish one evidence file into the unit's runtime directory: write then rename, so a
+/// reader never sees a partial document. The result is returned, not discarded — a publisher whose
+/// write failed has to say so itself, because the file still holds the previous sample and only the
+/// caller knows the new one never arrived. A failed write or rename leaves no temporary file
+/// behind, so a permanently failing publisher does not accumulate them.
+pub(crate) fn write_json(dir: &Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let tmp = dir.join(format!(".{name}.tmp"));
     if let Err(error) = std::fs::write(&tmp, body.to_string()) {
@@ -602,13 +593,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::create_dir(d.join("blocked.json")).unwrap();
-        assert!(publish_json(&d, "blocked.json", &serde_json::json!({"ok": true})).is_err());
+        assert!(write_json(&d, "blocked.json", &serde_json::json!({"ok": true})).is_err());
         assert!(!d.join("blocked.json").is_file());
         assert!(
             !d.join(".blocked.json.tmp").exists(),
             "a failed publish must not leave its temporary file behind"
         );
-        assert!(publish_json(&d, "ok.json", &serde_json::json!({"ok": true})).is_ok());
+        assert!(write_json(&d, "ok.json", &serde_json::json!({"ok": true})).is_ok());
         assert!(d.join("ok.json").is_file());
         let _ = std::fs::remove_dir_all(&d);
     }
