@@ -116,17 +116,64 @@ pub(crate) fn runtime_dir() -> Option<PathBuf> {
     dir()
 }
 
-/// Atomically publish one evidence file into the unit's runtime directory.
-pub(crate) fn publish_json(dir: &Path, name: &str, body: &serde_json::Value) {
-    write_json(dir, name, body);
+/// Atomically publish one evidence file into the unit's runtime directory. The result is returned,
+/// not discarded: a publisher whose write failed has to say so itself — the file still holds the
+/// previous sample, and only the caller knows the new one never arrived.
+pub(crate) fn publish_json(
+    dir: &Path,
+    name: &str,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
+    write_json(dir, name, body)
 }
 
-fn write_json(dir: &Path, name: &str, body: &serde_json::Value) {
+/// Write then rename, so a reader never sees a partial document. A write or rename that fails is
+/// an error, and the temporary file is removed so a permanently failing publisher does not
+/// accumulate them.
+fn write_json(dir: &Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let tmp = dir.join(format!(".{name}.tmp"));
-    if std::fs::write(&tmp, body.to_string()).is_ok() {
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
-        let _ = std::fs::rename(&tmp, dir.join(name));
+    if let Err(error) = std::fs::write(&tmp, body.to_string()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    // 0644 so the agent can read what the unit wrote; the runtime directory's 0750 is the boundary.
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+    if let Err(error) = std::fs::rename(&tmp, dir.join(name)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Publish one evidence file and report a failed write where an operator will see it. The first
+/// failure of a streak and its recovery are printed, plus one reminder a minute: silence would
+/// leave a frozen evidence file with no explanation anywhere, and printing every 5-second tick
+/// would bury the line.
+pub(crate) fn publish_or_report(
+    dir: &Path,
+    name: &str,
+    body: &serde_json::Value,
+    streak: &mut u64,
+) {
+    match write_json(dir, name, body) {
+        Ok(()) => {
+            if *streak > 0 {
+                eprintln!(
+                    "evidence: {name} published again after {} failed writes",
+                    *streak
+                );
+                *streak = 0;
+            }
+        }
+        Err(error) => {
+            *streak += 1;
+            if *streak == 1 || *streak % 60 == 0 {
+                eprintln!(
+                    "evidence: could not publish {name} ({error}); readers see its last successful sample"
+                );
+            }
+        }
     }
 }
 
@@ -140,7 +187,8 @@ fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
         "pid": std::process::id(),
         "since_unix": now(),
     });
-    write_json(dir, FILE, &body);
+    let mut streak = 0;
+    publish_or_report(dir, FILE, &body, &mut streak);
 }
 
 /// Count payload bytes relayed from the peer (tunnel → local side).
@@ -360,15 +408,27 @@ pub fn start_publisher() {
     PUBLISHER.call_once(|| {
         let started = now();
         *PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.clone(), started));
-        write_json(&d, COUNTERS_FILE, &counters_body(started));
-        write_json(&d, HEALTH_FILE, &health_body(now()));
+        let mut counters_streak = 0;
+        let mut health_streak = 0;
+        publish_or_report(
+            &d,
+            COUNTERS_FILE,
+            &counters_body(started),
+            &mut counters_streak,
+        );
+        publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(COUNTER_SECONDS));
             loop {
                 tick.tick().await;
                 sample_link();
-                write_json(&d, COUNTERS_FILE, &counters_body(started));
-                write_json(&d, HEALTH_FILE, &health_body(now()));
+                publish_or_report(
+                    &d,
+                    COUNTERS_FILE,
+                    &counters_body(started),
+                    &mut counters_streak,
+                );
+                publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
             }
         });
     });
@@ -382,7 +442,8 @@ pub fn start_publisher() {
 fn publish_health_now() {
     let target = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some((d, _)) = target else { return };
-    write_json(&d, HEALTH_FILE, &health_body(now()));
+    let mut streak = 0;
+    publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut streak);
 }
 
 /// Record the stage of a failed connection attempt, if the error carries one. Only the stage
@@ -392,10 +453,12 @@ pub fn record_failure(error: &anyhow::Error) {
         return;
     };
     if let Some(d) = dir() {
-        write_json(
+        let mut streak = 0;
+        publish_or_report(
             &d,
             FAILURE_FILE,
             &serde_json::json!({"stage": stage.as_str(), "at_unix": now(), "pid": std::process::id()}),
+            &mut streak,
         );
     }
 }
@@ -529,6 +592,25 @@ mod tests {
         assert!(ev["link_switches_total"].as_u64().unwrap() >= 1);
         assert!(ev["last_rotation_unix"].is_u64() && ev["last_link_switch_unix"].is_u64());
         unsafe { std::env::remove_var("RUNTIME_DIRECTORY") };
+    }
+
+    /// A write that cannot happen is an error, not a silent no-op: the datagram publisher has to
+    /// report it, and a reader must never be handed a document that was never written.
+    #[test]
+    fn a_failed_publish_is_an_error_and_leaves_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("baft-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir(d.join("blocked.json")).unwrap();
+        assert!(publish_json(&d, "blocked.json", &serde_json::json!({"ok": true})).is_err());
+        assert!(!d.join("blocked.json").is_file());
+        assert!(
+            !d.join(".blocked.json.tmp").exists(),
+            "a failed publish must not leave its temporary file behind"
+        );
+        assert!(publish_json(&d, "ok.json", &serde_json::json!({"ok": true})).is_ok());
+        assert!(d.join("ok.json").is_file());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// `LinkSample.at` is stamped from the wall clock, so the freshness check has to run on that

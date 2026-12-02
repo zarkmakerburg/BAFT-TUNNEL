@@ -64,6 +64,7 @@
 ### The datagram plane reads unknown
 
 - `unknown` with `configured: true` means the unit published no `udp.json`: check `systemctl is-active baft-tunnel@NAME`, then that the instance's `RUNTIME_DIRECTORY` still holds `udp.json` and its `pid` matches `MainPID`.
+- A sample whose `age_s` keeps growing, or a `publisher.state` of `dead`, means the writer — not the plane — is in trouble: check `journalctl -u baft-tunnel@NAME` for `could not publish udp.json` / `publisher stopped unexpectedly`, and the runtime directory (disk full, read-only mount, permissions). The last published state is not current evidence, so do not read its counters as live.
 - A binary published before `v0.5.0` does not publish the file at all; a binary built without `--features udp-carrier` cannot serve the plane. Neither case is a fault in the tunnel.
 - `not-configured` is not an error: it means this node's config has no `udp` block, so no datagram socket is bound and no endpoint is opened.
 - Once it reads `listening` or `serving`, a nonzero `dropped_oversize` points at the sender (payload above 1181 bytes); `dropped_no_session` at traffic arriving before the session came up; `dropped_malformed` at something that is not this plane's framing. The counters are datagrams, not bytes, and are not a throughput measurement.

@@ -514,6 +514,32 @@ pub struct PlaneStatus {
     /// `{stage, at_unix}` shape as `last_failure.json`. A plane that keeps failing a handshake used
     /// to be visible only on stderr, while `udp.json` said `listening`.
     last_failure: Mutex<Option<(&'static str, u64)>>,
+    /// The status publisher's own health. A write that failed cannot be reported in the document it
+    /// failed to write, so every document that *is* written carries this: the next successful
+    /// sample names the lost writes, and a task that died leaves `state: dead` instead of a frozen
+    /// `serving` that looks current.
+    publisher: Mutex<PublisherReport>,
+}
+
+/// What the status publisher itself is doing, published under `publisher` in `udp.json`. Only
+/// states, counts and timestamps: no path, no error text.
+#[derive(Clone, Copy)]
+struct PublisherReport {
+    state: &'static str,
+    failed_writes: u64,
+    last_failure_unix: u64,
+    last_published_unix: u64,
+}
+
+impl Default for PublisherReport {
+    fn default() -> Self {
+        Self {
+            state: "starting",
+            failed_writes: 0,
+            last_failure_unix: 0,
+            last_published_unix: 0,
+        }
+    }
 }
 
 /// Counters whose meaning depends on the plane's mode. A serving plane has no datagram path that
@@ -534,6 +560,7 @@ impl PlaneStatus {
             sessions_active: AtomicU64::new(0),
             sessions_total: AtomicU64::new(0),
             last_failure: Mutex::new(None),
+            publisher: Mutex::new(PublisherReport::default()),
         }
     }
 
@@ -575,8 +602,40 @@ impl PlaneStatus {
         }
     }
 
+    fn publisher_report(&self) -> std::sync::MutexGuard<'_, PublisherReport> {
+        self.publisher.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publisher_started(&self) {
+        self.publisher_report().state = "running";
+    }
+
+    /// A clean shutdown: the final document was written, the writer is leaving on purpose.
+    fn publisher_stopped(&self) {
+        self.publisher_report().state = "stopped";
+    }
+
+    /// The publishing task ended without being asked to (a panic or a cancellation). The plane may
+    /// still be serving; what is gone is its observer, and the document must say so.
+    fn publisher_died(&self) {
+        self.publisher_report().state = "dead";
+    }
+
+    fn note_published(&self) {
+        self.publisher_report().last_published_unix = now_unix();
+    }
+
+    /// Count a write that did not happen and record when. Returns the total lost writes.
+    fn note_publish_failure(&self) -> u64 {
+        let mut report = self.publisher_report();
+        report.failed_writes += 1;
+        report.last_failure_unix = now_unix();
+        report.failed_writes
+    }
+
     /// The published document. Pure, so a test can assert every field without sockets.
     fn body(&self, counters: &Counters, sampled: u64) -> serde_json::Value {
+        let publisher = *self.publisher_report();
         let last_failure = self
             .last_failure
             .lock()
@@ -610,8 +669,64 @@ impl PlaneStatus {
             "last_failure": last_failure,
             "max_datagram_bytes": MAX_DATAGRAM,
             "max_payload_bytes": MAX_PAYLOAD,
+            // The writer's own state, additively: `failed_writes_total` names sample gaps a reader
+            // would otherwise blame on the plane, and `dead` says the last sample is not being
+            // refreshed because nothing is running to refresh it.
+            "publisher": {
+                "state": publisher.state,
+                "published_unix": (publisher.last_published_unix > 0)
+                    .then_some(publisher.last_published_unix),
+                "failed_writes_total": publisher.failed_writes,
+                "last_failure_unix": (publisher.last_failure_unix > 0)
+                    .then_some(publisher.last_failure_unix),
+            },
             "sampled_unix": sampled,
         })
+    }
+}
+
+/// Write the status document once, recording whether the write happened. The result is returned
+/// rather than discarded: swallowing it is what let `udp.json` freeze on `serving` with no record
+/// anywhere that the publisher had stopped writing it.
+fn publish_once(plane: &PlaneStatus, counters: &SessionStats, dir: &Path) -> std::io::Result<()> {
+    // The document carries the instant of this attempt as its publish time. A failed attempt writes
+    // nothing and the next one overwrites the value, so only a write that happened is ever read.
+    plane.note_published();
+    let body = plane.body(&counters.snapshot(), now_unix());
+    let result = crate::session_status::publish_json(dir, crate::session_status::UDP_FILE, &body);
+    match &result {
+        Ok(()) => plane.note_published(),
+        Err(_) => {
+            plane.note_publish_failure();
+        }
+    }
+    result
+}
+
+/// Publish once and report a failure where an operator will see it. The first failure of a streak
+/// and its recovery go to the unit's journal, with one reminder a minute; the document itself
+/// cannot name the write that failed it, so the next one that succeeds reports
+/// `publisher.failed_writes_total` instead, and a publisher that never writes again leaves a sample
+/// the agent already refuses as stale.
+fn publish_and_report(plane: &PlaneStatus, counters: &SessionStats, dir: &Path, streak: &mut u64) {
+    match publish_once(plane, counters, dir) {
+        Ok(()) => {
+            if *streak > 0 {
+                eprintln!(
+                    "udp carrier: publishing udp.json recovered after {} failed writes",
+                    *streak
+                );
+                *streak = 0;
+            }
+        }
+        Err(error) => {
+            *streak += 1;
+            if *streak == 1 || *streak % 60 == 0 {
+                eprintln!(
+                    "udp carrier: could not publish udp.json ({error}); the published datagram-plane status is stale until a write succeeds"
+                );
+            }
+        }
     }
 }
 
@@ -624,29 +739,42 @@ async fn publish_loop(
     dir: PathBuf,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    plane.publisher_started();
+    let mut streak = 0;
     let mut interval =
         tokio::time::interval(Duration::from_secs(crate::session_status::COUNTER_SECONDS));
     loop {
         tokio::select! {
-            _ = interval.tick() => {
-                crate::session_status::publish_json(
-                    &dir,
-                    crate::session_status::UDP_FILE,
-                    &plane.body(&counters.snapshot(), now_unix()),
-                );
-            }
+            _ = interval.tick() => publish_and_report(&plane, &counters, &dir, &mut streak),
             _ = shutdown.changed() => {
                 if *shutdown.borrow() {
                     plane.set_state(STATE_STOPPED);
-                    crate::session_status::publish_json(
-                        &dir,
-                        crate::session_status::UDP_FILE,
-                        &plane.body(&counters.snapshot(), now_unix()),
-                    );
+                    publish_and_report(&plane, &counters, &dir, &mut streak);
+                    plane.publisher_stopped();
                     return;
                 }
             }
         }
+    }
+}
+
+/// Watch the publishing task instead of dropping its handle. A panic in it used to leave
+/// `udp.json` frozen on the last state it wrote, with a live `pid` and nothing anywhere saying the
+/// writer had died; the supervisor republishes the plane's last known state with
+/// `publisher.state: dead`, so the document itself names its dead writer.
+async fn supervise_publisher(
+    task: tokio::task::JoinHandle<()>,
+    plane: Arc<PlaneStatus>,
+    counters: Arc<SessionStats>,
+    dir: PathBuf,
+) {
+    if let Err(error) = task.await {
+        plane.publisher_died();
+        eprintln!(
+            "udp carrier: the udp.json publisher stopped unexpectedly ({error}); its status may be stale"
+        );
+        let mut streak = 0;
+        publish_and_report(&plane, &counters, &dir, &mut streak);
     }
 }
 
@@ -657,12 +785,18 @@ fn spawn_publisher(
     shutdown: &watch::Receiver<bool>,
 ) {
     if let Some(dir) = crate::session_status::runtime_dir() {
-        tokio::spawn(publish_loop(
-            plane.clone(),
-            counters.clone(),
-            dir,
-            shutdown.clone(),
-        ));
+        let plane = Arc::clone(plane);
+        let counters = Arc::clone(counters);
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let task = tokio::spawn(publish_loop(
+                Arc::clone(&plane),
+                Arc::clone(&counters),
+                dir.clone(),
+                shutdown,
+            ));
+            supervise_publisher(task, plane, counters, dir).await;
+        });
     }
 }
 
@@ -1823,11 +1957,7 @@ mod tests {
         counters.forwarded.fetch_add(2, Ordering::Relaxed);
         counters.replied.fetch_add(1, Ordering::Relaxed);
         counters.touch();
-        crate::session_status::publish_json(
-            &dir,
-            crate::session_status::UDP_FILE,
-            &plane.body(&counters.snapshot(), now_unix()),
-        );
+        publish_once(&plane, &counters, &dir).expect("publish the plane's status");
         let udp = crate::observe::read(&dir, None)
             .udp
             .expect("the agent must read what this plane publishes");
@@ -1838,6 +1968,83 @@ mod tests {
         assert_eq!(udp["received"], 2);
         assert_eq!(udp["replied"], 1);
         assert!(udp["last_activity_unix"].as_u64().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A publisher whose write fails must not look healthy. The failure cannot be written into the
+    /// document that failed, so it is counted on the plane and reported to the journal at once, and
+    /// the next document that *does* get written names how many writes were lost. A reader can then
+    /// see that the sample gap was the publisher's, not the plane's.
+    #[test]
+    fn a_publisher_whose_writes_fail_is_visible_in_the_next_document() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-publish-fail-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = Arc::new(PlaneStatus::new("forward"));
+        let counters = Arc::new(SessionStats::default());
+        plane.publisher_started();
+        // Deterministic failure even as root: the target name is occupied by a directory, so the
+        // atomic rename cannot replace it.
+        std::fs::create_dir(dir.join(crate::session_status::UDP_FILE)).expect("blocking directory");
+        assert!(publish_once(&plane, &counters, &dir).is_err());
+        assert!(publish_once(&plane, &counters, &dir).is_err());
+        assert_eq!(plane.publisher_report().failed_writes, 2);
+        assert!(plane.publisher_report().last_failure_unix > 0);
+        assert!(
+            !dir.join(crate::session_status::UDP_FILE).is_file(),
+            "a failed publish must not leave a document behind"
+        );
+        assert!(
+            !dir.join(format!(".{}.tmp", crate::session_status::UDP_FILE))
+                .exists(),
+            "a failed publish must not leave its temporary file behind"
+        );
+
+        std::fs::remove_dir(dir.join(crate::session_status::UDP_FILE)).unwrap();
+        publish_once(&plane, &counters, &dir).expect("the write succeeds once the fault is gone");
+        let body: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(crate::session_status::UDP_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["publisher"]["state"], "running");
+        assert_eq!(body["publisher"]["failed_writes_total"], 2);
+        assert!(body["publisher"]["last_failure_unix"].as_u64().is_some());
+        assert!(body["publisher"]["published_unix"].as_u64().is_some());
+        // The plane's own state was never overwritten by the publisher's trouble.
+        assert_eq!(body["state"], "starting");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The registered P2: `spawn_publisher` used to drop the publishing task's handle, so a panic
+    /// inside it left `udp.json` frozen on `serving` with a live `pid` and no record anywhere that
+    /// the writer had died. The supervisor names it in the last document it leaves, so a dead
+    /// publisher is visible at once instead of only after the sample ages out.
+    #[tokio::test]
+    async fn a_dead_status_publisher_is_named_in_the_document_it_leaves() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-publish-dead-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = Arc::new(PlaneStatus::new("serve"));
+        plane.set_state(STATE_SERVING);
+        plane.publisher_started();
+        let counters = Arc::new(SessionStats::default());
+        publish_once(&plane, &counters, &dir).expect("the live publisher writes");
+
+        // A publishing task that dies the way a panic in `publish_loop` would.
+        let dead = tokio::spawn(async { panic!("status publisher died") });
+        supervise_publisher(dead, Arc::clone(&plane), Arc::clone(&counters), dir.clone()).await;
+
+        let body: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(crate::session_status::UDP_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["publisher"]["state"], "dead");
+        assert_eq!(
+            body["state"], "serving",
+            "the supervisor reports the plane's last known state, not a guessed one"
+        );
+        assert!(body["publisher"]["published_unix"].as_u64().is_some());
+        assert!(body["publisher"]["failed_writes_total"].as_u64().unwrap() == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

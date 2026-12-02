@@ -253,6 +253,13 @@ with a `reason` and its counters are withheld, so a frozen file cannot pass for 
 `serve` node, `dropped_rate` on a `forward` node — so a `0` there means "not possible here", not "did not
 happen"; a mode this build does not recognise lists nothing rather than guessing.
 
+`publisher` describes the writer, not the plane: `running` while the task rewrites the file, `stopped`
+after a clean shutdown, and `dead` if it ended unexpectedly. `failed_writes_total` counts writes that did
+not happen — the journal names the first failure and reminds about once a minute — and the next sample
+that does get written reports the gap. A `dead` publisher is reported as `state: unknown` at once, and a
+sample whose `age_s` keeps growing is equally stale whatever it last said: neither is evidence of what
+the plane is doing now.
+
 Every **serve** session also prints one line to the unit's stderr when it ends
 (`journalctl -u baft-tunnel@NAME`; the numbers below are an example, not a measurement):
 

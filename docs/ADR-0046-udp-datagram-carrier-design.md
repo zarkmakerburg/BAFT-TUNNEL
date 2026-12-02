@@ -345,19 +345,32 @@ states and timestamps only — never addresses, payload, identities or error tex
 | `not_applicable` | the subset of those counters this plane's `mode` cannot move **at all**: `["dropped_no_session"]` for `serve` (it has no datagram path that exists before a session) and `["dropped_rate"]` for `forward` (it owns no token bucket). A `0` in a listed counter means "impossible in this mode", not "did not happen". Additive: the counters keep their names and numeric type, an empty list means the mode is unknown to this build, and a reader that ignores the list sees the document it saw before |
 | `last_activity_unix` | last datagram handled, or `null` when none has been |
 | `max_datagram_bytes` / `max_payload_bytes` | the constants this build enforces |
+| `publisher` | the status writer's own health: `state` (`starting`, `running`, `stopped`, `dead`), `published_unix` (last successful write, or `null`), `failed_writes_total`, `last_failure_unix` (or `null`). A failed write cannot appear in the document it failed to write; the next successful one names the gap, and a task that dies leaves `state: dead`. Additive: a reader that ignores the block sees the document it saw before |
 
 **`GET /v1/status.udp`:** `configured` (does this node's config carry a `udp` block), `available`, `state`,
 `mode`, `sessions_active`, `sessions_total`, `counters`, `not_applicable` (the same list as the file, or
-`null` when the plane's document predates it), `last_activity_unix`, `max_*`, `sampled_unix`,
-`age_s`, and a `reason` when the object is not measured. Three honest outcomes, and nothing else:
-`not-configured` (no `udp` block — a `udp.json` left by an earlier configuration is ignored), `unknown`
-(configured but no current sample: the unit published nothing — not running, an older version, or a build
-without the feature — or its `udp.json` is older than three publish intervals, which is what a dead status
-publisher or a permanently failing write leaves behind; the `pid` check catches a dead process, not a dead
-task), and the published state itself. A stale document is not passed through with a growing `age_s`:
+`null` when the plane's document predates it), `publisher` (the file's own block, or `null` when it
+predates the field), `last_activity_unix`, `max_*`, `sampled_unix`, `age_s`, and a `reason` when the
+object is not measured. Three honest outcomes, and nothing else: `not-configured` (no `udp` block — a
+`udp.json` left by an earlier configuration is ignored), `unknown` (configured but no current sample:
+the unit published nothing — not running, an older version, or a build without the feature — its
+`udp.json` is older than three publish intervals, which is what a permanently failing write leaves
+behind, or its `publisher.state` is `dead`, which is answered at once because a fresh timestamp from a
+dead writer is not evidence; the `pid` check catches a dead process, not a dead task), and the published
+state itself. A stale document is not passed through with a growing `age_s`:
 it is not current evidence, so the object says `unknown` with a `reason` and withholds the counters. The
 panel's Overview shows the same object (state pill plus received/replied and active sessions) and says
 `not configured` / `unavailable` instead of `0`.
+
+**The publisher reports itself, not only the plane.** A failed write cannot be put into the document it
+failed to write, so `publisher` carries the writer's own health: `state` (`starting` until the task first
+publishes, `running`, `stopped` after a clean shutdown, `dead` when the task ended without being asked
+to), `published_unix`, `failed_writes_total` and `last_failure_unix`. A failed write is printed to the
+unit's journal on its first occurrence and about once a minute while it lasts, and the next successful
+sample names the gap. A publisher that dies no longer leaves a quiet `serving`: the supervisor
+republishes the plane's last known state with `publisher.state: dead`, and the agent reports `unknown`
+immediately instead of accepting the fresh timestamp as evidence. The block is additive, `udp_version`
+stays `1`, and a reader that ignores it sees the document it saw before.
 
 **Not claimed:** `transport.udp` in the engine catalogue stays `Unknown`/`false` and no tuple becomes
 `measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real

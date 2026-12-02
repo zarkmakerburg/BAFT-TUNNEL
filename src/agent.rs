@@ -3990,9 +3990,23 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
     let age = unix_now().saturating_sub(sampled);
-    // The publisher is a detached task (`spawn_publisher` drops its handle), and `publish_json`
-    // ignores write errors, so a dead task or a permanently failing write simply stops the
-    // rewrites. The file then keeps the last state it wrote — often `serving` — with a live `pid`,
+    // A publisher that died cannot refresh its own file. The supervisor leaves the plane's last
+    // known state with `publisher.state: dead` and a fresh timestamp, so waiting for the sample to
+    // age out would present a plane nobody is observing as current for three intervals. The death
+    // is answered here; a document written before the field existed makes no claim either way.
+    if udp["publisher"]["state"] == "dead" {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane status publisher died; it no longer observes the plane, so the last published state is not current evidence",
+            "sampled_unix": sampled,
+            "age_s": age,
+            "publisher": udp["publisher"],
+        });
+    }
+    // A dead publisher is answered above. A publisher that keeps failing its writes still cannot
+    // rewrite the file, so it keeps the last state it wrote — often `serving` — with a live `pid`,
     // and the pid check in `evidence()` cannot see that. Report the last published state only while
     // it is current; health and traffic already refuse a sample older than three intervals.
     if age > 3 * crate::session_status::COUNTER_SECONDS {
@@ -4034,6 +4048,9 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         "last_failure": udp["last_failure"],
         "max_datagram_bytes": udp["max_datagram_bytes"],
         "max_payload_bytes": udp["max_payload_bytes"],
+        // The writer's own health: `failed_writes_total` explains sample gaps that the plane did
+        // not cause; null when the plane's document predates the field.
+        "publisher": udp["publisher"],
         "sampled_unix": sampled,
         "age_s": age,
     })
@@ -5255,6 +5272,65 @@ mod tests {
         assert!(
             payload["udp"].get("counters").is_none(),
             "{}",
+            payload["udp"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dead publisher must be visible without waiting for its sample to age: the supervisor
+    /// republishes the last plane state with `publisher.state: dead` and a fresh timestamp, which
+    /// is not evidence that anything is still watching the plane.
+    #[tokio::test]
+    async fn a_dead_datagram_publisher_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-publisher-dead");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-publisher".into()), Some(dir.clone()));
+        let config = ctx.config.as_ref().expect("loaded configuration");
+        let now = unix_now();
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now,
+                "publisher": {
+                    "state": "dead", "published_unix": now,
+                    "failed_writes_total": 3, "last_failure_unix": now
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a sample whose publisher is dead is not current evidence"
+        );
+        assert!(
+            payload["udp"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("publisher"),
+            "the surface must name the dead publisher: {}",
+            payload["udp"]["reason"]
+        );
+        assert_eq!(payload["udp"]["publisher"]["failed_writes_total"], 3);
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "frozen counters must not be shown as current: {}",
             payload["udp"]
         );
         let _ = std::fs::remove_dir_all(&dir);
