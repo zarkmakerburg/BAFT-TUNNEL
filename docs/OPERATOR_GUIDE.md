@@ -251,6 +251,20 @@ reason separate (`dropped_oversize` means a datagram above this build's 1181-byt
 `serve` node, `dropped_rate` on a `forward` node — so a `0` there means "not possible here", not "did not
 happen"; a mode this build does not recognise lists nothing rather than guessing.
 
+Every **serve** session also prints one line to the unit's stderr when it ends
+(`journalctl -u baft-tunnel@NAME`; the numbers below are an example, not a measurement):
+
+```
+UDP_CARRIER_SESSION session=3 received=212 forwarded=205 replied=198 dropped_rate=0 dropped_malformed=0 dropped_oversize=2 refused_flows=1
+```
+
+The numbers are that session's own deltas, not the plane's totals, so the file and the line answer
+different questions. The line carries `dropped_oversize` because an oversized reply is discarded inside
+that session's own reply loop; it deliberately does **not** carry `dropped_no_session`, because a serving
+plane cannot move that counter (`not_applicable`) and a zero there would say nothing. A **forward** node
+prints no per-session line at all — it has no session log loop — so on a forwarding node every counter is
+read from `udp.json` only.
+
 Three honest readings, and no fourth: `state: not-configured` means this node's config has no `udp` block
 (a file left by an earlier config is ignored); `state: unknown` means the plane is configured but published
 nothing — the unit is stopped, older, or built without the plane; and the published state itself. The file
