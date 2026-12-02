@@ -69,6 +69,7 @@ RELAY_PORT=18400
 RELAY_B_PORT=18401  # unused here; keeps the shared config generator arguments
 PREPARED_IRAN=0
 PREPARED_ABROAD=0
+LOSS_INJECTED=0
 
 install -m 600 /dev/null "$SSH_KEY"
 printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$SSH_KEY"
@@ -144,6 +145,9 @@ cleanup() {
           exit 1
         fi
         test ! -e '/run/baft-tunnel/$INSTANCE' || { echo 'systemd runtime directory remains; preserving files' >&2; exit 1; }
+        if [[ "$side" == iran && "${LOSS_INJECTED:-0}" == "1" ]]; then
+          ssh_host "$side" "tc qdisc del dev lo root 2>/dev/null || true" || true
+        fi
         systemctl reset-failed $units 2>/dev/null || true
         rm -rf '$REMOTE_BASE'
       "; then
@@ -173,6 +177,7 @@ for side in iran abroad; do
     test "$(uname -m)" = x86_64
     command -v timeout >/dev/null
     command -v findmnt >/dev/null
+    command -v tc >/dev/null
     test -d /opt && test ! -L /opt
     test \$(stat -c '%U:%G' /opt) = root:root
     opt_mode=\$(stat -c '%a' /opt)
@@ -558,7 +563,26 @@ for st in "$LOAD_STATE_IRAN" "$LOAD_STATE_ABROAD"; do
   [[ "$st" == healthy || "$st" == authenticated || "$st" == degraded ]] || { echo "unexpected health state under load: $st" >&2; exit 1; }
 done
 
-# 3. Negative control: stop the carrier relay; the forwarder must leave healthy/authenticated.
+# 3. Heavy-loss arm: put 60% packet loss on the Iran loopback (forwarder <-> relay) so the carrier
+# socket's probe window fills with retransmitting intervals. ADR-0041 says heavy loss outranks a
+# stale RTT sample: the link must be reported unavailable with a probe-loss reason, not healthy
+# or "quality unknown".
+echo "TH_LOSS_ARM_START"
+ssh_host iran "tc qdisc replace dev lo root netem loss 60% delay 50ms"
+LOSS_INJECTED=1
+sleep 60
+LOSS_HEALTH="$(ssh_host iran \"cat '/run/baft-tunnel/$INSTANCE/health.json'\")"
+printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
+LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+LOSS_PROBE="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("probe_loss"))')"
+LOSS_REASONS="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("reasons")))')"
+echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_REASONS"
+[[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
+printf '%s\n' "$LOSS_REASONS" | grep -q 'probe loss' || { echo "heavy-loss arm did not report a probe-loss reason: $LOSS_REASONS" >&2; exit 1; }
+ssh_host iran "tc qdisc del dev lo root" || true
+LOSS_INJECTED=0
+sleep 30
+# 4. Negative control: stop the carrier relay; the forwarder must leave healthy/authenticated.
 echo "TH_FAILURE_INJECTED unit=$RELAY_UNIT"
 ssh_host iran "systemctl stop '$RELAY_UNIT'"
 LEFT=0
@@ -572,5 +596,5 @@ done
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD after_cut=$state"
-echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD after_cut=$state"
+echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"
+echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"
