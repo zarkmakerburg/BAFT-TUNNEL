@@ -160,7 +160,9 @@ absent, the data path is unchanged byte for byte, and the feature stays off in e
    is recorded as the residual risk of choosing `quinn` (gate (a)) rather than owning the handshake.
 5. **Bounded accept and per-source accounting.** At most 8 live sessions, 8 concurrent handshakes,
    2 concurrent handshakes per source address (taken from `Incoming::remote_address` before the
-   handshake starts), 256 flows per session, and each flow idle-expires after 60 s. A refusal is
+   handshake starts), 256 flows per session, and each flow idle-expires after 60 s — a datagram in
+   either direction counts as activity, so a flow whose target keeps replying is not idle, and a
+   session that ends stops every reply worker it owns. A refusal is
    logged with its reason; it never queues unbounded work.
 6. **Flood limit.** One token bucket per session (4096 datagrams/s, burst 512) bounds what the
    application parses; excess is dropped and counted, and the session summary prints the counter.
