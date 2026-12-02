@@ -1781,6 +1781,36 @@ mod tests {
         }
     }
 
+    /// The operator guide shows one example of the per-session line so a reader knows what to look
+    /// for in the journal. That example documents this code; it is not a second definition of the
+    /// line's shape. Its fields, in order, must be exactly what `summary()` prints, or an operator
+    /// learns a line the binary never writes. Proven against a stale example that lacked
+    /// `dropped_oversize`: this test fails on that wording and passes on the current one.
+    #[test]
+    fn the_operator_guide_example_names_the_fields_the_line_prints_in_order() {
+        fn fields(line: &str) -> Vec<&str> {
+            // The first token is the `UDP_CARRIER_SESSION` tag, which has no `=`; every later
+            // token is `name=value`.
+            line.split_whitespace()
+                .filter_map(|field| field.split_once('=').map(|(name, _)| name))
+                .collect()
+        }
+
+        let guide = include_str!("../docs/OPERATOR_GUIDE.md");
+        let example = guide
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("UDP_CARRIER_SESSION session="))
+            .expect("the operator guide must show one UDP_CARRIER_SESSION example line");
+        let counters = SessionStats::default();
+        let printed = counters.summary(1, &counters.snapshot());
+        assert_eq!(
+            fields(example),
+            fields(&printed),
+            "the guide's example line and the printed line disagree; fix the docs to the code"
+        );
+    }
+
     #[test]
     fn what_the_plane_publishes_is_what_the_agent_reads() {
         let dir = std::env::temp_dir().join(format!("baft-udp-status-{}", process_id()));
