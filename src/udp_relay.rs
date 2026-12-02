@@ -894,12 +894,14 @@ async fn serve_session(
                 .with_context(|| format!("connect a flow socket to {}", params.target))?;
             let socket = Arc::new(socket);
             let sequence = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(FlowClock::new());
             let replies = tokio::spawn(reply_loop(
                 socket.clone(),
                 connection.clone(),
                 flow_id,
                 sequence.clone(),
                 stats.clone(),
+                clock.clone(),
             ));
             eprintln!(
                 "udp carrier: flow {flow_id} opened towards {target}",
@@ -910,14 +912,14 @@ async fn serve_session(
                 Flow {
                     socket,
                     replies,
-                    last_used: Instant::now(),
+                    clock,
                 },
             );
         }
         let Some(flow) = flows.get_mut(&flow_id) else {
             continue;
         };
-        flow.last_used = Instant::now();
+        flow.clock.touch();
         // One write per datagram: the target sees exactly what the client sent.
         match flow.socket.send(payload).await {
             Ok(written) => {
@@ -939,14 +941,43 @@ async fn serve_session(
 struct Flow {
     socket: Arc<tokio::net::UdpSocket>,
     replies: tokio::task::JoinHandle<()>,
-    last_used: Instant,
+    clock: Arc<FlowClock>,
+}
+
+/// One flow's idle clock, shared by the client-facing loop and the reply loop, so datagrams in
+/// **either** direction keep the flow alive. A flow whose target keeps pushing replies is carrying
+/// traffic even while the client is quiet, and must not be swept.
+struct FlowClock {
+    base: Instant,
+    last_millis: AtomicU64,
+}
+
+impl FlowClock {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            last_millis: AtomicU64::new(0),
+        }
+    }
+
+    /// Record traffic on this flow, in either direction.
+    fn touch(&self) {
+        self.last_millis
+            .store(self.base.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// How long this flow has been quiet, measured on its own monotonic base.
+    fn idle(&self) -> Duration {
+        self.base.elapsed().saturating_sub(Duration::from_millis(
+            self.last_millis.load(Ordering::Relaxed),
+        ))
+    }
 }
 
 async fn expire_flows(flows: &mut HashMap<u32, Flow>, idle: Duration) {
-    let now = Instant::now();
     let expired: Vec<u32> = flows
         .iter()
-        .filter(|(_, flow)| now.saturating_duration_since(flow.last_used) > idle)
+        .filter(|(_, flow)| flow.clock.idle() > idle)
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
@@ -964,6 +995,7 @@ async fn reply_loop(
     flow: u32,
     sequence: Arc<AtomicU64>,
     stats: Arc<SessionStats>,
+    clock: Arc<FlowClock>,
 ) {
     let mut buf = vec![0_u8; 65_536];
     loop {
@@ -988,6 +1020,8 @@ async fn reply_loop(
         }
         stats.replied.fetch_add(1, Ordering::Relaxed);
         stats.touch();
+        // Reply traffic is traffic: a flow receiving replies is not idle.
+        clock.touch();
     }
 }
 
