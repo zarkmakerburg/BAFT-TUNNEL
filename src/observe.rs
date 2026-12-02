@@ -109,27 +109,46 @@ pub fn rates(samples: &[TrafficSample]) -> Vec<Value> {
 
 /// The latest sample time at which payload had grown in *both* directions, the strongest data-path
 /// signal the agent can observe without payload. A short echo can straddle two sampling windows, so
-/// growth in each direction within `BIDIRECTIONAL_SLACK_S` of the other counts as one exchange.
+/// growth in each direction within `BIDIRECTIONAL_SLACK_S` of the other counts as one exchange;
+/// every such pair is considered, so later one-way growth never hides an earlier exchange.
 pub fn last_bidirectional(samples: &[TrafficSample]) -> Option<u64> {
     const BIDIRECTIONAL_SLACK_S: u64 = 10;
-    let latest = |pid: u64, grew: fn(&TrafficSample, &TrafficSample) -> bool| {
-        samples
-            .windows(2)
-            .filter(|w| w[0].pid == pid && w[1].pid == pid && grew(&w[0], &w[1]))
-            .map(|w| w[1].t)
-            .max()
-    };
-    samples
+    let mut last: Option<u64> = None;
+    for pid in samples
         .iter()
         .map(|x| x.pid)
         .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|pid| {
-            let from = latest(pid, |a, b| b.from_peer > a.from_peer)?;
-            let to = latest(pid, |a, b| b.to_peer > a.to_peer)?;
-            (from.abs_diff(to) <= BIDIRECTIONAL_SLACK_S).then(|| from.max(to))
-        })
-        .max()
+    {
+        let mut from: Vec<u64> = Vec::new();
+        let mut to: Vec<u64> = Vec::new();
+        for w in samples.windows(2) {
+            if w[0].pid == pid && w[1].pid == pid {
+                if w[1].from_peer > w[0].from_peer {
+                    from.push(w[1].t);
+                }
+                if w[1].to_peer > w[0].to_peer {
+                    to.push(w[1].t);
+                }
+            }
+        }
+        // Counter samples carry wall-clock timestamps, which can step backward, so `to` is not
+        // necessarily in sample order. The pairing below assumes it is ordered.
+        to.sort_unstable();
+        // Pair every growth in one direction with the nearest growth of the other direction. The
+        // newest sample of each direction alone is not enough: a later one-way burst would hide an
+        // earlier in-slack exchange, so the strongest data-path signal would be lost. `to` is in
+        // sample order, so the candidate is the last one not beyond the slack.
+        for f in &from {
+            let cut = to.partition_point(|t| *t <= f.saturating_add(BIDIRECTIONAL_SLACK_S));
+            if let Some(t) = cut.checked_sub(1).map(|i| to[i]) {
+                if t.saturating_add(BIDIRECTIONAL_SLACK_S) >= *f {
+                    let at = (*f).max(t);
+                    last = Some(last.map_or(at, |cur: u64| cur.max(at)));
+                }
+            }
+        }
+    }
+    last
 }
 
 #[cfg(test)]
@@ -168,6 +187,30 @@ mod tests {
         assert_eq!(last_bidirectional(&split), Some(20));
         let far = [s(10, 1, 0, 0), s(15, 1, 0, 100), s(60, 1, 100, 100)];
         assert_eq!(last_bidirectional(&far), None);
+    }
+
+    #[test]
+    fn a_later_one_way_sample_keeps_the_earlier_in_window_exchange() {
+        // Both directions grew at 15 (an echo), then only the upload side kept growing. The last
+        // bidirectional exchange is still the one at 15, even though the newest growth of the two
+        // directions is 45 s apart (60 - 15), which is outside the pairing slack.
+        let echo_then_upload = [s(10, 1, 0, 0), s(15, 1, 100, 100), s(60, 1, 100, 200)];
+        assert_eq!(last_bidirectional(&echo_then_upload), Some(15));
+        // A one-way series is still no evidence, however long it runs.
+        let one_way = [s(10, 1, 0, 0), s(15, 1, 0, 100), s(60, 1, 0, 200)];
+        assert_eq!(last_bidirectional(&one_way), None);
+    }
+
+    #[test]
+    fn wall_clock_steps_do_not_hide_an_exchange() {
+        // The publisher timestamps samples from the wall clock, which can move backward.
+        let stepped = [
+            s(100, 1, 0, 0),
+            s(120, 1, 100, 100),
+            s(100, 1, 100, 200),
+            s(105, 1, 100, 300),
+        ];
+        assert_eq!(last_bidirectional(&stepped), Some(120));
     }
 
     #[test]
