@@ -99,7 +99,8 @@ async fn approved(control_dir: &Path, name: &str, nonce: &str) -> bool {
     let started = Instant::now();
     while started.elapsed() < APPROVAL_WAIT {
         if let Ok(bytes) = read_bounded(&path) {
-            let _ = std::fs::remove_file(&path);
+            // Keep the consumed decision until the status leaves `approval`: a competing decision
+            // must not replace it, and `run()` removes it before a later approval starts.
             return serde_json::from_slice::<Value>(&bytes)
                 .is_ok_and(|v| v["decision"] == "approve" && v["nonce"] == nonce);
         }
@@ -238,19 +239,36 @@ pub fn approve(control_dir: &Path, name: &str, approve: bool, nonce: &str) -> Re
         return Err("no matching approval is pending".into());
     }
     let path = control_dir.join(format!("{name}.{APPROVE_SUFFIX}"));
-    let _ = std::fs::remove_file(&path);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o660)
-        .open(&path)
+    let tmp = control_dir.join(format!(".{name}.{APPROVE_SUFFIX}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    // Publish a complete decision atomically: write the temp file first, then hard-link it into
+    // place. The helper never sees an empty or partial decision, and an existing decision makes the
+    // link fail instead of being replaced. A later run removes leftovers before the next approval.
+    let published = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o660)
+            .open(&tmp)
+            .map_err(|e| format!("cannot write the approval: {e}"))?;
+        file.write_all(
+            json!({"decision": if approve { "approve" } else { "deny" }, "nonce": nonce})
+                .to_string()
+                .as_bytes(),
+        )
+        .and_then(|()| file.sync_all())
         .map_err(|e| format!("cannot write the approval: {e}"))?;
-    file.write_all(
-        json!({"decision": if approve { "approve" } else { "deny" }, "nonce": nonce})
-            .to_string()
-            .as_bytes(),
-    )
-    .map_err(|e| format!("cannot write the approval: {e}"))
+        drop(file);
+        std::fs::hard_link(&tmp, &path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "a decision is already recorded for this approval".to_string()
+            } else {
+                format!("cannot publish the approval: {e}")
+            }
+        })
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    published
 }
 
 #[cfg(test)]
@@ -329,6 +347,52 @@ mod tests {
         // the status file never carries key material
         let text = std::fs::read_to_string(ctl.join("ta.pair-status")).unwrap();
         assert!(!text.contains("PRIVATE") && !text.contains("token"));
+    }
+
+    #[test]
+    fn only_the_first_decision_for_a_nonce_is_accepted() {
+        let ctl = tmp("one-decision");
+        write_status(&ctl, "t1", &json!({"state": "approval", "nonce": "n1"})).unwrap();
+        approve(&ctl, "t1", true, "n1").unwrap();
+        let e = approve(&ctl, "t1", false, "n1").unwrap_err();
+        assert!(
+            e.contains("already"),
+            "a competing decision must be refused: {e}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
+        assert_eq!(kept["decision"], "approve", "the first decision must stand");
+    }
+
+    #[test]
+    fn a_decision_is_published_complete_without_a_temp_file() {
+        let ctl = tmp("complete-decision");
+        write_status(&ctl, "t1", &json!({"state": "approval", "nonce": "n1"})).unwrap();
+        approve(&ctl, "t1", true, "n1").unwrap();
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
+        assert_eq!(kept["decision"], "approve");
+        assert_eq!(kept["nonce"], "n1");
+        assert!(
+            !ctl.join(".t1.pair-approve.tmp").exists(),
+            "temp file is cleaned up"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_consumed_decision_cannot_be_replaced_while_status_is_approval() {
+        let ctl = tmp("consumed-decision");
+        write_status(&ctl, "t1", &json!({"state": "approval", "nonce": "n1"})).unwrap();
+        approve(&ctl, "t1", true, "n1").unwrap();
+        assert!(approved(&ctl, "t1", "n1").await);
+        let e = approve(&ctl, "t1", false, "n1").unwrap_err();
+        assert!(
+            e.contains("already"),
+            "the consumed decision must stand: {e}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(ctl.join("t1.pair-approve")).unwrap()).unwrap();
+        assert_eq!(kept["decision"], "approve");
     }
 
     #[tokio::test]
