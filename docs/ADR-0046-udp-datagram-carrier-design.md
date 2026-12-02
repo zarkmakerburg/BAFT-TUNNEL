@@ -160,7 +160,9 @@ absent, the data path is unchanged byte for byte, and the feature stays off in e
    is recorded as the residual risk of choosing `quinn` (gate (a)) rather than owning the handshake.
 5. **Bounded accept and per-source accounting.** At most 8 live sessions, 8 concurrent handshakes,
    2 concurrent handshakes per source address (taken from `Incoming::remote_address` before the
-   handshake starts), 256 flows per session, and each flow idle-expires after 60 s. A refusal is
+   handshake starts), 256 flows per session, and each flow idle-expires after 60 s — a datagram in
+   either direction counts as activity, so a flow whose target keeps replying is not idle, and a
+   session that ends stops every reply worker it owns. A refusal is
    logged with its reason; it never queues unbounded work.
 6. **Flood limit.** One token bucket per session (4096 datagrams/s, burst 512) bounds what the
    application parses; excess is dropped and counted, and the session summary prints the counter.
@@ -172,7 +174,9 @@ absent, the data path is unchanged byte for byte, and the feature stays off in e
 8. **Ceiling and MTU.** One datagram is one frame, `19`-byte header inside a 1200-byte assumed path
    MTU, so the payload ceiling is **1181 bytes**. Above it the datagram is refused with a visible
    log line and no response is sent — never truncated, never fragmented by the application, never
-   converted into a stream.
+   converted into a stream — and it is counted as `dropped_oversize` at the point where it is
+   discarded: on the user-facing side before the frame is encoded, and on the exit side where the
+   reply loop refuses a reply the target sent back.
 9. **Cut and reconnect.** A lost session is reported, retried with bounded backoff (200 ms doubling
    to 5 s), and re-authenticated as a fresh session. There is no TCP fallback anywhere in the
    module: a datagram is dropped, logged and counted, and the plane never opens a stream.
@@ -338,11 +342,13 @@ states and timestamps only — never addresses, payload, identities or error tex
 | `forwarded` | datagrams handed onward: to the target socket (`serve`) or onto the carrier (`forward`) |
 | `replied` | return datagrams: replies sent back on the carrier (`serve`) or delivered to clients (`forward`) |
 | `dropped_rate`, `dropped_malformed`, `dropped_oversize`, `dropped_no_session`, `refused_flows` | why a datagram was dropped, each counted separately; never merged into one number |
+| `not_applicable` | the subset of those counters this plane's `mode` cannot move **at all**: `["dropped_no_session"]` for `serve` (it has no datagram path that exists before a session) and `["dropped_rate"]` for `forward` (it owns no token bucket). A `0` in a listed counter means "impossible in this mode", not "did not happen". Additive: the counters keep their names and numeric type, an empty list means the mode is unknown to this build, and a reader that ignores the list sees the document it saw before |
 | `last_activity_unix` | last datagram handled, or `null` when none has been |
 | `max_datagram_bytes` / `max_payload_bytes` | the constants this build enforces |
 
 **`GET /v1/status.udp`:** `configured` (does this node's config carry a `udp` block), `available`, `state`,
-`mode`, `sessions_active`, `sessions_total`, `counters`, `last_activity_unix`, `max_*`, `sampled_unix`,
+`mode`, `sessions_active`, `sessions_total`, `counters`, `not_applicable` (the same list as the file, or
+`null` when the plane's document predates it), `last_activity_unix`, `max_*`, `sampled_unix`,
 `age_s`, and a `reason` when the object is not measured. Three honest outcomes, and nothing else:
 `not-configured` (no `udp` block — a `udp.json` left by an earlier configuration is ignored), `unknown`
 (configured but no current sample: the unit published nothing — not running, an older version, or a build
@@ -357,7 +363,11 @@ panel's Overview shows the same object (state pill plus received/replied and act
 `measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real
 path; a `serving` state says an authenticated session exists, not that any particular application works.
 The per-session `UDP_CARRIER_SESSION` log line keeps its existing fields and now prints that session's own
-delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total.
+delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total. It
+also carries `dropped_oversize`, because an oversized reply is discarded inside the session's own reply
+loop and had no per-session visibility before. It deliberately does not carry `dropped_no_session`: that
+counter belongs to the forwarding plane (`not_applicable` on `serve`), so printing it here would put a
+zero that cannot move in front of an operator — the very reading this contract exists to prevent.
 
 **Evidence:** unit tests cover the contract, the version and pid filters, and the three honest outcomes of
 `/v1/status.udp`; the panel's decision table covers the card. The two-host LAB gains **row 8**, which

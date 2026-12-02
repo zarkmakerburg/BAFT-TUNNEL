@@ -4023,6 +4023,11 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             "dropped_no_session": udp["dropped_no_session"],
             "refused_flows": udp["refused_flows"],
         },
+        // Which of those counters this plane's mode cannot move at all (`udp.json`'s
+        // `not_applicable`): a `0` there means "not possible here", not "did not happen". Null
+        // when the plane's document predates the field — the plane made no claim, so neither does
+        // this surface.
+        "not_applicable": udp["not_applicable"],
         "last_activity_unix": udp["last_activity_unix"],
         // The stage of the last failed datagram session, in the same `{stage, at_unix}` shape and
         // vocabulary as the tunnel's `last_failure`. Null means this plane has not recorded one.
@@ -5145,7 +5150,8 @@ mod tests {
                 "state": "serving", "sessions_active": 1, "sessions_total": 3,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 1, "dropped_oversize": 0, "dropped_no_session": 2,
-                "refused_flows": 0, "last_activity_unix": now,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
                 "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now
             })
             .to_string(),
@@ -5159,6 +5165,9 @@ mod tests {
         assert_eq!(payload["udp"]["sessions_total"], 3);
         assert_eq!(payload["udp"]["counters"]["received"], 9);
         assert_eq!(payload["udp"]["counters"]["replied"], 7);
+        // The mode's impossible counters travel with the numbers, so a reader can tell "not possible
+        // here" from "did not happen".
+        assert_eq!(payload["udp"]["not_applicable"][0], "dropped_rate");
         assert_eq!(payload["udp"]["last_failure"], Value::Null);
         assert!(payload["udp"]["age_s"].as_u64().unwrap() < 5);
         assert!(
@@ -5187,6 +5196,9 @@ mod tests {
         assert_eq!(payload["udp"]["last_failure"]["stage"], "identity");
         assert_eq!(payload["udp"]["last_failure"]["at_unix"], now);
         assert_eq!(payload["udp"]["counters"]["dropped_no_session"], 3);
+        // A plane whose document predates `not_applicable` is reported as having made no claim, not
+        // guessed at from `mode`.
+        assert_eq!(payload["udp"]["not_applicable"], Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

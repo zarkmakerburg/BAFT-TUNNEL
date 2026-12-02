@@ -1012,6 +1012,7 @@ fn spawn_udp_forward_plane(
         key: key.to_path_buf(),
         ca: ca.to_path_buf(),
         crl: Some(crl.to_path_buf()),
+        flow_idle: crate::udp_relay::FLOW_IDLE,
         shutdown: shutdown_rx,
     };
     Some((
