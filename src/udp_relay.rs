@@ -657,6 +657,10 @@ pub struct ServeParams {
     pub ca: PathBuf,
     /// Enforced when present and non-empty; the product config always supplies one.
     pub crl: Option<PathBuf>,
+    /// How long a flow may stay quiet before its socket is closed. The product passes
+    /// [`FLOW_IDLE`]; the end-to-end expiry test passes a short window so it can observe the
+    /// decision without waiting a minute.
+    pub flow_idle: Duration,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -756,7 +760,13 @@ pub async fn serve(params: ServeParams) -> Result<()> {
                     let since = counters.snapshot();
                     let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
                         Ok(Ok(connection)) => {
-                            serve_session(connection, &params, counters.clone(), plane.clone()).await
+                            serve_session(
+                                connection,
+                                &params,
+                                counters.clone(),
+                                plane.clone(),
+                            )
+                            .await
                         }
                         Ok(Err(error)) => Err(anyhow::anyhow!("handshake failed: {error}")
                             .context(Stage::SecureChannel)),
@@ -843,7 +853,7 @@ async fn serve_session(
         let frame = match connection.read_datagram().await {
             Ok(frame) => frame,
             Err(error) => {
-                expire_flows(&mut flows).await;
+                expire_flows(&mut flows, params.flow_idle).await;
                 return Err(anyhow::anyhow!("session read failed: {error}"));
             }
         };
@@ -866,7 +876,7 @@ async fn serve_session(
                 continue;
             }
         };
-        expire_flows(&mut flows).await;
+        expire_flows(&mut flows, params.flow_idle).await;
         if !flows.contains_key(&flow_id) {
             if flows.len() >= MAX_FLOWS_PER_SESSION {
                 stats.refused_flows.fetch_add(1, Ordering::Relaxed);
@@ -884,12 +894,14 @@ async fn serve_session(
                 .with_context(|| format!("connect a flow socket to {}", params.target))?;
             let socket = Arc::new(socket);
             let sequence = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(FlowClock::new());
             let replies = tokio::spawn(reply_loop(
                 socket.clone(),
                 connection.clone(),
                 flow_id,
                 sequence.clone(),
                 stats.clone(),
+                clock.clone(),
             ));
             eprintln!(
                 "udp carrier: flow {flow_id} opened towards {target}",
@@ -900,14 +912,14 @@ async fn serve_session(
                 Flow {
                     socket,
                     replies,
-                    last_used: Instant::now(),
+                    clock,
                 },
             );
         }
         let Some(flow) = flows.get_mut(&flow_id) else {
             continue;
         };
-        flow.last_used = Instant::now();
+        flow.clock.touch();
         // One write per datagram: the target sees exactly what the client sent.
         match flow.socket.send(payload).await {
             Ok(written) => {
@@ -929,20 +941,49 @@ async fn serve_session(
 struct Flow {
     socket: Arc<tokio::net::UdpSocket>,
     replies: tokio::task::JoinHandle<()>,
-    last_used: Instant,
+    clock: Arc<FlowClock>,
 }
 
-async fn expire_flows(flows: &mut HashMap<u32, Flow>) {
-    let now = Instant::now();
+/// One flow's idle clock, shared by the client-facing loop and the reply loop, so datagrams in
+/// **either** direction keep the flow alive. A flow whose target keeps pushing replies is carrying
+/// traffic even while the client is quiet, and must not be swept.
+struct FlowClock {
+    base: Instant,
+    last_millis: AtomicU64,
+}
+
+impl FlowClock {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            last_millis: AtomicU64::new(0),
+        }
+    }
+
+    /// Record traffic on this flow, in either direction.
+    fn touch(&self) {
+        self.last_millis
+            .store(self.base.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// How long this flow has been quiet, measured on its own monotonic base.
+    fn idle(&self) -> Duration {
+        self.base.elapsed().saturating_sub(Duration::from_millis(
+            self.last_millis.load(Ordering::Relaxed),
+        ))
+    }
+}
+
+async fn expire_flows(flows: &mut HashMap<u32, Flow>, idle: Duration) {
     let expired: Vec<u32> = flows
         .iter()
-        .filter(|(_, flow)| now.duration_since(flow.last_used) > FLOW_IDLE)
+        .filter(|(_, flow)| flow.clock.idle() > idle)
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
         if let Some(flow) = flows.remove(&id) {
             flow.replies.abort();
-            eprintln!("udp carrier: flow {id} expired after {FLOW_IDLE:?} idle");
+            eprintln!("udp carrier: flow {id} expired after {idle:?} idle");
         }
     }
 }
@@ -954,6 +995,7 @@ async fn reply_loop(
     flow: u32,
     sequence: Arc<AtomicU64>,
     stats: Arc<SessionStats>,
+    clock: Arc<FlowClock>,
 ) {
     let mut buf = vec![0_u8; 65_536];
     loop {
@@ -978,6 +1020,8 @@ async fn reply_loop(
         }
         stats.replied.fetch_add(1, Ordering::Relaxed);
         stats.touch();
+        // Reply traffic is traffic: a flow receiving replies is not idle.
+        clock.touch();
     }
 }
 
@@ -1515,6 +1559,7 @@ mod tests {
             key: dir.join("exit.key"),
             ca: dir.join("entry.crt"),
             crl: None,
+            flow_idle: FLOW_IDLE,
             shutdown: shutdown_rx,
         }));
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1647,6 +1692,7 @@ mod tests {
             key: dir.join("exit.key"),
             ca: dir.join("entry.crt"),
             crl: None,
+            flow_idle: FLOW_IDLE,
             shutdown: shutdown_rx.clone(),
         }));
         // The exit endpoint binds :0, so discover its real port by binding the same way: instead,
@@ -1675,6 +1721,7 @@ mod tests {
             key: dir.join("exit.key"),
             ca: dir.join("entry.crt"),
             crl: None,
+            flow_idle: FLOW_IDLE,
             shutdown: shutdown_rx.clone(),
         }));
 
@@ -1747,6 +1794,153 @@ mod tests {
         forward_task.abort();
         echo_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flow whose target keeps replying must survive idle expiry: `expire_flows` runs on every
+    /// arriving datagram and must count reply traffic as activity. The client stays quiet for
+    /// longer than `flow_idle` while the target streams; a second flow's datagram then triggers
+    /// the sweep, and the first flow must still deliver a reply pushed after that moment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_flow_still_receiving_replies_survives_idle_expiry() {
+        const IDLE: Duration = Duration::from_millis(600);
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-replies-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        // Streaming target: after the first datagram it keeps pushing replies at that peer, the
+        // way an RTP source does, without the client writing again.
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the streaming target");
+        let target_address = target.local_addr().expect("target address");
+        let pushed = Arc::new(AtomicU64::new(0));
+        let pushed_by_task = pushed.clone();
+        let streaming_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            let Ok((_, peer)) = target.recv_from(&mut buffer).await else {
+                return;
+            };
+            loop {
+                let tick = pushed_by_task.fetch_add(1, Ordering::Relaxed);
+                let _ = target
+                    .send_to(format!("tick {tick}").as_bytes(), peer)
+                    .await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: target_address,
+            tunnel_id: "relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let flow_one = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("flow one");
+        flow_one
+            .connect(forward_address)
+            .await
+            .expect("connect flow one");
+        let mut buffer = vec![0_u8; 4096];
+        flow_one.send(b"open").await.expect("open the flow");
+        let first = tokio::time::timeout(Duration::from_secs(3), flow_one.recv(&mut buffer))
+            .await
+            .expect("the target's first pushed reply must arrive")
+            .expect("recv the first reply");
+        assert!(
+            String::from_utf8_lossy(&buffer[..first]).starts_with("tick "),
+            "the reply must be the target's own payload"
+        );
+
+        // The client is silent for longer than the idle window while the target keeps pushing.
+        tokio::time::sleep(IDLE + Duration::from_millis(600)).await;
+        assert!(
+            pushed.load(Ordering::Relaxed) > 10,
+            "the target must still be streaming while the client is quiet"
+        );
+        let pushed_at_trigger = pushed.load(Ordering::Relaxed);
+
+        // A datagram on a second flow runs the expiry sweep over every flow on this session.
+        let flow_two = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("flow two");
+        flow_two
+            .connect(forward_address)
+            .await
+            .expect("connect flow two");
+        flow_two.send(b"sweep").await.expect("trigger the sweep");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut fresh = None;
+        while Instant::now() < deadline {
+            let read =
+                tokio::time::timeout(Duration::from_millis(200), flow_one.recv(&mut buffer)).await;
+            if let Ok(Ok(read)) = read {
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let tick = text
+                    .strip_prefix("tick ")
+                    .and_then(|value| value.parse::<u64>().ok());
+                if tick.is_some_and(|tick| tick >= pushed_at_trigger) {
+                    fresh = tick;
+                    break;
+                }
+            }
+        }
+        assert!(
+            fresh.is_some(),
+            "a flow still receiving replies must not be expired: the target pushed {} replies while the client stayed quiet for {:?}, but no reply newer than {pushed_at_trigger} reached the client after the sweep",
+            pushed.load(Ordering::Relaxed),
+            IDLE + Duration::from_millis(600)
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        streaming_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A loopback port that is free right now; both planes in these tests bind `:0` internally.
+    fn free_udp_address() -> SocketAddr {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let address = probe.local_addr().expect("probe address");
+        drop(probe);
+        address
     }
 
     /// Writes a throwaway self-signed certificate and PKCS#8 key for `name`, and returns its DER.
