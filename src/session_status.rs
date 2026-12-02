@@ -305,7 +305,13 @@ fn new_health() -> HealthState {
 /// samples of the carrier socket (smoothed RTT, retransmitting intervals, delivery rate while
 /// busy); with none, an authorized session reports `authenticated` and the numbers are null.
 /// Not Integrity.
-fn health_body(started: u64) -> serde_json::Value {
+///
+/// `at_unix` is the wall-clock second this report is judged at. Every
+/// [`crate::transport_health::LinkSample`] stamps its `at` from the same wall clock, so staleness
+/// must be measured in that base: an elapsed-since-start value here would sit below every sample
+/// stamp, `saturating_sub` would yield zero, and a sample from an hour ago would be published as
+/// current.
+fn health_body(at_unix: u64) -> serde_json::Value {
     use crate::transport_health::{HealthState as S, Phase};
     let active = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
     let phase = if active {
@@ -317,7 +323,7 @@ fn health_body(started: u64) -> serde_json::Value {
     };
     let mut guard = HEALTH.lock().unwrap_or_else(|e| e.into_inner());
     let h = guard.get_or_insert_with(new_health);
-    let elapsed = std::time::Duration::from_secs(now().saturating_sub(started));
+    let elapsed = std::time::Duration::from_secs(at_unix);
     let throttled = h.feed.watch.throttled_rate();
     let r = h
         .tracker
@@ -334,7 +340,7 @@ fn health_body(started: u64) -> serde_json::Value {
     serde_json::json!({
         "health_version": 1,
         "pid": std::process::id(),
-        "sampled_unix": now(),
+        "sampled_unix": at_unix,
         "state": state,
         "reasons": r.reasons,
         "rtt_ms": r.rtt_ms,
@@ -355,14 +361,14 @@ pub fn start_publisher() {
         let started = now();
         *PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.clone(), started));
         write_json(&d, COUNTERS_FILE, &counters_body(started));
-        write_json(&d, HEALTH_FILE, &health_body(started));
+        write_json(&d, HEALTH_FILE, &health_body(now()));
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(COUNTER_SECONDS));
             loop {
                 tick.tick().await;
                 sample_link();
                 write_json(&d, COUNTERS_FILE, &counters_body(started));
-                write_json(&d, HEALTH_FILE, &health_body(started));
+                write_json(&d, HEALTH_FILE, &health_body(now()));
             }
         });
     });
@@ -375,8 +381,8 @@ pub fn start_publisher() {
 /// Outside a systemd unit (no publisher, no runtime directory) this is a no-op.
 fn publish_health_now() {
     let target = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let Some((d, started)) = target else { return };
-    write_json(&d, HEALTH_FILE, &health_body(started));
+    let Some((d, _)) = target else { return };
+    write_json(&d, HEALTH_FILE, &health_body(now()));
 }
 
 /// Record the stage of a failed connection attempt, if the error carries one. Only the stage
@@ -508,21 +514,44 @@ mod tests {
         assert_eq!(c["units"], "bytes");
         // Health: no session left -> unavailable; with a session -> authenticated and quality
         // stays unknown (null), never healthy without samples.
-        let down = health_body(1);
+        let down = health_body(now());
         assert_eq!(down["state"], "unavailable");
         let live = SessionMark::open("t1", "abroad", "Direct");
-        let up = health_body(1);
+        let up = health_body(now());
         assert_eq!(up["state"], "authenticated");
         assert!(up["rtt_ms"].is_null() && up["jitter_ms"].is_null() && up["probe_loss"].is_null());
         drop(live);
         // Events are counted and timestamped; they are not a quality signal.
         rotation_completed();
         link_switched();
-        let ev = health_body(1)["events"].clone();
+        let ev = health_body(now())["events"].clone();
         assert!(ev["rotations_total"].as_u64().unwrap() >= 1);
         assert!(ev["link_switches_total"].as_u64().unwrap() >= 1);
         assert!(ev["last_rotation_unix"].is_u64() && ev["last_link_switch_unix"].is_u64());
         unsafe { std::env::remove_var("RUNTIME_DIRECTORY") };
+    }
+
+    /// `LinkSample.at` is stamped from the wall clock, so the freshness check has to run on that
+    /// clock too. An elapsed-since-start value sits below every sample stamp, `saturating_sub`
+    /// yields zero, and a sample from an hour ago is published as current — the surface then
+    /// claims a live RTT for a link that stopped producing samples.
+    #[test]
+    fn a_stale_rtt_sample_is_not_published_as_current() {
+        let mut g = HEALTH.lock().unwrap_or_else(|e| e.into_inner());
+        let mut h = new_health();
+        h.feed.rtt.record(
+            std::time::Duration::from_millis(12),
+            std::time::Duration::from_secs(now().saturating_sub(3600)),
+        );
+        *g = Some(h);
+        drop(g);
+
+        let body = health_body(now());
+        HEALTH.lock().unwrap_or_else(|e| e.into_inner()).take();
+        assert!(
+            body["rtt_ms"].is_null() && body["jitter_ms"].is_null(),
+            "an hour-old sample must not be reported as current: {body}"
+        );
     }
 
     #[cfg(target_os = "linux")]
