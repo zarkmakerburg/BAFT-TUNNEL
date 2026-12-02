@@ -429,7 +429,21 @@ impl LinkSet {
     }
 
     fn up(&mut self) {
-        self.policy.session_up(self.current, self.start.elapsed());
+        self.established(self.start.elapsed());
+    }
+
+    /// A session is serving on `self.current`. A replacement session (ADR-0049) counts here too:
+    /// it is a new session, so its own age is what `session_lost` scores against `stable_after`.
+    /// Inheriting the replaced session's uptime would wipe the link's failure history and skip its
+    /// backoff whenever a replacement dies young.
+    fn established(&mut self, now: Duration) {
+        self.policy.session_up(self.current, now);
+    }
+
+    /// The policy's view of the active session: `(link, when it was scored as started)`.
+    #[cfg(test)]
+    fn active_since(&self) -> Option<(usize, Duration)> {
+        self.policy.active_since()
     }
 
     fn failed(&mut self, error: &anyhow::Error) {
@@ -1626,7 +1640,6 @@ async fn supervise_forward(
                 }
             }
         }
-        let rotated_in = carried.is_some();
         let connection = match carried.take() {
             Some(session) => Ok(session),
             None => {
@@ -1644,10 +1657,9 @@ async fn supervise_forward(
             Ok(session) => {
                 eprintln!("authenticated tunnel session established");
                 backoff = INITIAL_BACKOFF;
-                if !rotated_in {
-                    if let Some(set) = links.as_mut() {
-                        set.up();
-                    }
+                // The replacement of a rotation is a new session: it is scored from its own start.
+                if let Some(set) = links.as_mut() {
+                    set.up();
                 }
                 let (rotate_tx, rotate_rx) = watch::channel(false);
                 let (outcome, replacement) = {
@@ -3973,6 +3985,45 @@ mod tests {
         assert!(
             wait >= Duration::from_secs(50),
             "an identity rejection must sit at the cap (60 s), waited {wait:?}"
+        );
+    }
+
+    /// ADR-0049: a replacement session is a *new* session. Its own age is what `session_lost`
+    /// scores against `stable_after`, so a link whose replacement died in two seconds must not
+    /// inherit the uptime of the session it replaced — that would wipe its failure history and
+    /// skip the backoff exactly when the link keeps breaking.
+    #[test]
+    fn a_replacement_session_starts_its_own_stability_clock() {
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: "127.0.0.1:1".to_owned(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec!["127.0.0.1:2".to_owned()],
+            session_rotate: None,
+        };
+        let mut set = LinkSet::new(&options).unwrap();
+        set.established(Duration::from_secs(10));
+        assert_eq!(set.active_since(), Some((0, Duration::from_secs(10))));
+        // The rotation replaced that session at t=310; the replacement is what is serving now.
+        set.established(Duration::from_secs(310));
+        assert_eq!(
+            set.active_since(),
+            Some((0, Duration::from_secs(310))),
+            "a replacement session must start its own stability clock"
         );
     }
 
