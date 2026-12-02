@@ -518,3 +518,20 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Release discipline:** `v0.6.0` is a target only. Do not start Reverse UDP or Adaptive Traffic Policy implementation ahead of the required ADR, real-path measurement and independent security gates. Do not merge, tag, sign, release or deploy without the separate repository gates and explicit owner authorization.
 
 **Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+## 9.14 `snow` security advisory and required-CI recovery (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #611, #610, #609, #608, #607, #606, #605, #601, #597 and #612 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect (P0, security):** RustSec published `RUSTSEC-2026-0626` on 2026-11-30 against `snow 0.9.6` — a `HandshakeState` error rollback that does not restore the `CipherState`, "leading to unauthenticated DoS and potential encrypted public key leak" (4.8, medium). `snow` implements the tunnel's Noise-TCP handshake, so this sits in the authentication path. The same advisory also fails the required `rust` job at its `cargo audit -D warnings` step before any test runs, so every open PR is red on `main`'s own lockfile regardless of its diff.
+
+**Fix:** `Cargo.lock` moves `snow 0.9.6 → 0.9.7` (the advisory's patched 0.9.x release) and `Cargo.toml` raises its floor to `0.9.7`. No API change, no other dependency moves, no test changed or skipped.
+
+**Evidence:** red — `cargo audit -D warnings` (cargo-audit 0.22.1, 1594 advisories, 204 locked crates) reported `snow 0.9.6` / `RUSTSEC-2026-0626` and `error: 1 vulnerability found!`; the required `rust` job `142883433282` (run `46714690415`) failed at step 5 `Audit locked dependencies` and skipped the rest. Green on code head `70cece4563e2a829123a2f62f3fa14ade02606ba` — `cargo audit -D warnings` exit 0, full Rust suite 512 passed / 8 ignored, protocol-v2 6 passed, fmt/check/Clippy clean. Exact-head required CI, all completed-success: `rust` run `46716949759`, job `142891531079`; `ubuntu-2204-baseline` run `46716949759`, job `142891531716`; `lab-config` run `46716949940`, job `142891531158` (second `lab-config` run `46716771653`, job `142890883096`). PR [#614](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/614).
+
+**Companion:** PR [#613](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/613) fixes `observe::last_bidirectional` losing an in-window echo after later one-way growth (red: `None` vs `Some(15)`; green: full suite 513 passed / 8 ignored, protocol-v2 6). Its required `rust` check is red only because of this advisory; its own local and CI test steps never ran past the audit step.
+
+**Candidate list / runners-up:** `LongHistory::load` future bucket stays **blocked on #607**; `agent.rs`, `policy_status`, `history_store`, `pair_helper`, `fleet_api`/`fleet_enroll` and the panel files are owned by open PRs; `resume_*` and `target_guard` carry defects but are not wired, so a fix there changes no live behaviour; the P3 docs reconciliation remains available.
+
+**Limits:** dependency-level fix verified by the advisory database plus the existing handshake suite; no new behavioural test reproduces the upstream rollback inside `snow`. CI is hosted-runner evidence only — no LAB, no rebuilt/re-signed artifact, no host action. `#613` stays red until this advisory fix is merged and its checks rerun.
+
+**Next READY:** `docs/DEVELOPMENT_PRIORITY_PLAN.md` baseline reconciliation with `v0.5.0`/current main (P3, unblocked). No merge, release, deploy, force-push or host action.
