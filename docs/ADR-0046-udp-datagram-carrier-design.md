@@ -345,9 +345,13 @@ states and timestamps only — never addresses, payload, identities or error tex
 `mode`, `sessions_active`, `sessions_total`, `counters`, `last_activity_unix`, `max_*`, `sampled_unix`,
 `age_s`, and a `reason` when the object is not measured. Three honest outcomes, and nothing else:
 `not-configured` (no `udp` block — a `udp.json` left by an earlier configuration is ignored), `unknown`
-(configured, but the unit published nothing: not running, an older version, or a build without the
-feature), and the published state itself. The panel's Overview shows the same object (state pill plus
-received/replied and active sessions) and says `not configured` / `unavailable` instead of `0`.
+(configured but no current sample: the unit published nothing — not running, an older version, or a build
+without the feature — or its `udp.json` is older than three publish intervals, which is what a dead status
+publisher or a permanently failing write leaves behind; the `pid` check catches a dead process, not a dead
+task), and the published state itself. A stale document is not passed through with a growing `age_s`:
+it is not current evidence, so the object says `unknown` with a `reason` and withholds the counters. The
+panel's Overview shows the same object (state pill plus received/replied and active sessions) and says
+`not configured` / `unavailable` instead of `0`.
 
 **Not claimed:** `transport.udp` in the engine catalogue stays `Unknown`/`false` and no tuple becomes
 `measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real
