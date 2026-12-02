@@ -507,6 +507,16 @@ pub struct PlaneStatus {
     last_failure: Mutex<Option<(&'static str, u64)>>,
 }
 
+/// Counters whose meaning depends on the plane's mode. A serving plane has no datagram path that
+/// exists before a session, so `dropped_no_session` can never move there; a forwarding plane has no
+/// token bucket of its own, so `dropped_rate` can never move there. Publishing a bare zero for those
+/// tells an operator "this did not happen" when the truth is "this cannot happen in this mode",
+/// which is the same distinction the product already draws between `not-configured` and `unknown`.
+/// The counters keep their names and their numeric type: this list is additive, and a consumer that
+/// ignores it sees exactly the document it saw before.
+const SERVE_NOT_APPLICABLE: &[&str] = &["dropped_no_session"];
+const FORWARD_NOT_APPLICABLE: &[&str] = &["dropped_rate"];
+
 impl PlaneStatus {
     fn new(mode: &'static str) -> Self {
         Self {
@@ -546,6 +556,16 @@ impl PlaneStatus {
         }
     }
 
+    /// The counters this mode cannot produce, named as they are published. An unrecognised mode
+    /// makes no claim rather than guessing.
+    fn not_applicable(&self) -> &'static [&'static str] {
+        match self.mode {
+            "serve" => SERVE_NOT_APPLICABLE,
+            "forward" => FORWARD_NOT_APPLICABLE,
+            _ => &[],
+        }
+    }
+
     /// The published document. Pure, so a test can assert every field without sockets.
     fn body(&self, counters: &Counters, sampled: u64) -> serde_json::Value {
         let last_failure = self
@@ -573,6 +593,10 @@ impl PlaneStatus {
             "dropped_oversize": counters.dropped_oversize,
             "dropped_no_session": counters.dropped_no_session,
             "refused_flows": counters.refused_flows,
+            // Not a different value for these counters, but a statement that this mode cannot move
+            // them at all: `dropped_no_session` on a serving plane, `dropped_rate` on a forwarding
+            // one. Empty for a mode this build does not know.
+            "not_applicable": self.not_applicable(),
             "last_activity_unix": (counters.last_activity > 0).then_some(counters.last_activity),
             "last_failure": last_failure,
             "max_datagram_bytes": MAX_DATAGRAM,
@@ -1716,6 +1740,55 @@ mod tests {
         assert_eq!(udp["replied"], 1);
         assert!(udp["last_activity_unix"].as_u64().is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `udp.json` publishes every drop counter in both modes, so a `0` has to be readable: a serving
+    /// plane can never count `dropped_no_session` and a forwarding plane can never count
+    /// `dropped_rate`. The document names those, instead of leaving an operator to guess whether a
+    /// zero means "did not happen" or "cannot happen here".
+    #[test]
+    fn the_published_status_names_the_counters_its_mode_cannot_produce() {
+        fn names(body: &serde_json::Value) -> Vec<String> {
+            body["not_applicable"]
+                .as_array()
+                .expect("not_applicable must be an array")
+                .iter()
+                .map(|name| name.as_str().expect("a counter name").to_string())
+                .collect()
+        }
+
+        let counters = Counters::default();
+        let serve = PlaneStatus::new("serve").body(&counters, 7);
+        let forward = PlaneStatus::new("forward").body(&counters, 7);
+        assert_eq!(names(&serve), vec!["dropped_no_session"]);
+        assert_eq!(names(&forward), vec!["dropped_rate"]);
+
+        // Only real counters may be named, and every counter keeps its name and its numeric type:
+        // this is an addition to the document, never a rename or a removal.
+        for (body, impossible) in [(&serve, "dropped_no_session"), (&forward, "dropped_rate")] {
+            assert!(
+                body[impossible].as_u64().is_some(),
+                "a listed name must still be a published counter"
+            );
+            for counter in [
+                "received",
+                "forwarded",
+                "replied",
+                "dropped_rate",
+                "dropped_malformed",
+                "dropped_oversize",
+                "dropped_no_session",
+                "refused_flows",
+            ] {
+                assert!(
+                    body[counter].as_u64().is_some(),
+                    "{counter} must stay a published counter"
+                );
+            }
+        }
+
+        // A mode this build does not know makes no claim about applicability.
+        assert!(names(&PlaneStatus::new("other").body(&counters, 7)).is_empty());
     }
 
     /// End to end over real sockets: a UDP client, the forward plane, the serve plane and a UDP

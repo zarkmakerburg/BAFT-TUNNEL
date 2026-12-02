@@ -247,6 +247,9 @@ curl -s -H "Authorization: Bearer $(cat /var/lib/baft-tunnel/agent/token)" \
 or `stopped`. `received`, `forwarded` and `replied` are datagrams, not bytes, and `dropped_*` keeps each
 reason separate (`dropped_oversize` means a datagram above this build's 1181-byte payload ceiling,
 `dropped_no_session` means it arrived before a session was up). `age_s` is how old the published sample is.
+`not_applicable` names the counters this node's `mode` cannot move at all — `dropped_no_session` on a
+`serve` node, `dropped_rate` on a `forward` node — so a `0` there means "not possible here", not "did not
+happen"; a mode this build does not recognise lists nothing rather than guessing.
 
 Three honest readings, and no fourth: `state: not-configured` means this node's config has no `udp` block
 (a file left by an earlier config is ignored); `state: unknown` means the plane is configured but published
