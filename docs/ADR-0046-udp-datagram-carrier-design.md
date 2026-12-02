@@ -359,7 +359,11 @@ received/replied and active sessions) and says `not configured` / `unavailable` 
 `measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real
 path; a `serving` state says an authenticated session exists, not that any particular application works.
 The per-session `UDP_CARRIER_SESSION` log line keeps its existing fields and now prints that session's own
-delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total.
+delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total. It
+also carries `dropped_oversize`, because an oversized reply is discarded inside the session's own reply
+loop and had no per-session visibility before. It deliberately does not carry `dropped_no_session`: that
+counter belongs to the forwarding plane (`not_applicable` on `serve`), so printing it here would put a
+zero that cannot move in front of an operator — the very reading this contract exists to prevent.
 
 **Evidence:** unit tests cover the contract, the version and pid filters, and the three honest outcomes of
 `/v1/status.udp`; the panel's decision table covers the card. The two-host LAB gains **row 8**, which

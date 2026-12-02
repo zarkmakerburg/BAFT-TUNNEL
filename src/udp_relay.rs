@@ -437,9 +437,15 @@ impl SessionStats {
     }
 
     /// For the per-session log line: this session's own counts, never the plane's totals.
+    ///
+    /// Every counter named here is one a serving session can actually move, so a `0` on this line
+    /// always means "it did not happen" — never "this mode cannot count it". That is why
+    /// `dropped_no_session` is absent: it is the forwarding plane's counter, and a serving plane has
+    /// no datagram path that exists before a session. `dropped_oversize` belongs here because an
+    /// oversized reply is discarded inside the session's own reply loop.
     fn summary(&self, session: usize, since: &Counters) -> String {
         format!(
-            "UDP_CARRIER_SESSION session={session} received={} forwarded={} replied={} dropped_rate={} dropped_malformed={} refused_flows={}",
+            "UDP_CARRIER_SESSION session={session} received={} forwarded={} replied={} dropped_rate={} dropped_malformed={} dropped_oversize={} refused_flows={}",
             self.received
                 .load(Ordering::Relaxed)
                 .saturating_sub(since.received),
@@ -455,6 +461,9 @@ impl SessionStats {
             self.dropped_malformed
                 .load(Ordering::Relaxed)
                 .saturating_sub(since.dropped_malformed),
+            self.dropped_oversize
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_oversize),
             self.refused_flows
                 .load(Ordering::Relaxed)
                 .saturating_sub(since.refused_flows),
@@ -1710,6 +1719,66 @@ mod tests {
         counters.received.fetch_add(1, Ordering::Relaxed);
         let line = counters.summary(2, &second);
         assert!(line.contains("received=1 forwarded=0 replied=0"), "{line}");
+    }
+
+    /// The per-session line is the only place a LAB or an operator sees one session's drops, so it
+    /// must name every drop reason that session can produce — `dropped_oversize` included, since an
+    /// oversized reply is discarded inside that session's reply loop — and it must not print a
+    /// counter the mode cannot move, which would put a "nothing dropped" zero in front of something
+    /// that cannot be dropped at all.
+    #[test]
+    fn the_session_line_names_exactly_the_drops_a_serving_session_can_produce() {
+        let counters = SessionStats::default();
+        let since = counters.snapshot();
+        counters.received.fetch_add(2, Ordering::Relaxed);
+        counters.forwarded.fetch_add(3, Ordering::Relaxed);
+        counters.replied.fetch_add(4, Ordering::Relaxed);
+        counters.dropped_rate.fetch_add(5, Ordering::Relaxed);
+        counters.dropped_malformed.fetch_add(6, Ordering::Relaxed);
+        counters.dropped_oversize.fetch_add(7, Ordering::Relaxed);
+        counters.dropped_no_session.fetch_add(8, Ordering::Relaxed);
+        counters.refused_flows.fetch_add(9, Ordering::Relaxed);
+
+        let line = counters.summary(9, &since);
+        assert_eq!(
+            line,
+            concat!(
+                "UDP_CARRIER_SESSION session=9 received=2 forwarded=3 replied=4 dropped_rate=5 ",
+                "dropped_malformed=6 dropped_oversize=7 refused_flows=9"
+            ),
+            "the line names this session's own deltas, field set pinned"
+        );
+
+        // Nothing the serving mode cannot move may appear, and `dropped_no_session` (8 above) is
+        // exactly that: it belongs to the forwarding plane.
+        let body = PlaneStatus::new("serve").body(&counters.snapshot(), now_unix());
+        let impossible: Vec<&str> = body["not_applicable"]
+            .as_array()
+            .expect("not_applicable must be an array")
+            .iter()
+            .map(|name| name.as_str().expect("a counter name"))
+            .collect();
+        assert!(
+            !impossible.is_empty(),
+            "a serving plane must name at least one counter it cannot move"
+        );
+        for (key, value) in line
+            .split_whitespace()
+            .filter_map(|field| field.split_once('='))
+        {
+            assert!(
+                !impossible.contains(&key),
+                "{key} cannot move in serve mode, so it must not appear on the session line"
+            );
+            assert_ne!(
+                key, "dropped_no_session",
+                "that is the forwarding plane's counter"
+            );
+            assert!(
+                value.parse::<u64>().is_ok(),
+                "{key}={value} must be a count"
+            );
+        }
     }
 
     #[test]
