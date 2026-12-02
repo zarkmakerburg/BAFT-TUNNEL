@@ -537,3 +537,18 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Limits:** dependency-level fix verified by the advisory database plus the existing handshake suite; no new behavioural test reproduces the upstream rollback inside `snow`. CI is hosted-runner evidence only — no LAB, no rebuilt/re-signed artifact, no host action. `#613` stays red until this advisory fix is merged and its checks rerun.
 
 **Next READY:** `docs/DEVELOPMENT_PRIORITY_PLAN.md` baseline reconciliation with `v0.5.0`/current main (P3, unblocked). No merge, release, deploy, force-push or host action.
+
+## 9.15 Future-dated transport health is not current evidence (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #609, #608, #607, #606, #605, #601 and #597 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `health_view` computed `age_s` with `now.saturating_sub(sampled_unix)`. If the clock moved backwards after the unit wrote health evidence, `sampled_unix > now` produced `age_s = 0`, so an old `healthy` sample was reported as current instead of Unknown. The same rollback also hid that the evidence was ahead of the clock.
+
+**Fix:** `health_view` now returns `unknown` with `reason = "health evidence is from the future"` and the offending `sampled_unix` whenever the sample is ahead of `now`. Evidence exactly at `now` remains current; stale evidence keeps its existing `unknown/stale` result.
+
+**Evidence:** a new test failed on the parent by returning `state=healthy`, `age_s=0` for a sample 60 seconds in the future, and passes with the fix; it also checks the exact-now and stale boundaries. On code head `787205665d0270ba518a7c118a572b212dd28c4a`, the focused test passed 1/1; the full Rust suite passed 513 with 8 ignored; the protocol-v2 suite passed 6; fmt, check, Clippy and diff-check passed. Exact-head required CI, all completed-success: `rust` run `46655921145`, job `142672224483`; `ubuntu-2204-baseline` run `46655921145`, job `142672224632`; `lab-config` run `46655310298`, job `142670029138` (second `lab-config` run `46655921089`, job `142672222221`, also success).
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; no divergent current-window predicate was added. The diagnostics future-run truth was delivered as #609 and is not repeated here. Panel lifecycle candidates overlap merged #604 and open #605. Open PRs #597/#601/#596 keep their own file/topic ownership.
+
+**Limits:** test-level only. No real clock change, Agent/systemd restart, LAB, browser or host execution. No merge, release, deploy or host action is part of this checkpoint.
+

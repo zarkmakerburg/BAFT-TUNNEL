@@ -4327,7 +4327,15 @@ fn health_view(h: Option<&Value>, now: u64) -> Value {
     let Some(h) = h else {
         return json!({"state": "unknown", "reason": "the unit publishes no health evidence"});
     };
-    let age = now.saturating_sub(h["sampled_unix"].as_u64().unwrap_or(0));
+    let sampled = h["sampled_unix"].as_u64().unwrap_or(0);
+    if sampled > now {
+        return json!({
+            "state": "unknown",
+            "reason": "health evidence is from the future",
+            "sampled_unix": sampled,
+        });
+    }
+    let age = now - sampled;
     if age > 3 * crate::session_status::COUNTER_SECONDS {
         return json!({"state": "unknown", "reason": "health evidence is stale", "age_s": age});
     }
@@ -5710,6 +5718,29 @@ mod tests {
         task.abort();
         assert!(closed, "connection still open");
         assert!(started.elapsed() < IO_TIMEOUT + Duration::from_secs(3));
+    }
+
+    #[test]
+    fn future_health_evidence_is_unknown_not_fresh() {
+        let now = 1_700_000_000u64;
+        let at = |sampled| {
+            health_view(
+                Some(&json!({"state": "healthy", "sampled_unix": sampled, "rtt_ms": 12.5})),
+                now,
+            )
+        };
+
+        let ahead = at(now + 60);
+        assert_eq!(ahead["state"], "unknown", "{ahead}");
+        assert_eq!(ahead["reason"], "health evidence is from the future");
+        assert_eq!(
+            at(now)["state"],
+            "healthy",
+            "evidence exactly at now is current"
+        );
+        let stale = at(now - 3 * crate::session_status::COUNTER_SECONDS - 1);
+        assert_eq!(stale["state"], "unknown");
+        assert_eq!(stale["reason"], "health evidence is stale");
     }
 
     #[tokio::test]
