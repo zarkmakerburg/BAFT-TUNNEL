@@ -571,7 +571,7 @@ echo "TH_LOSS_ARM_START"
 ssh_host iran "tc qdisc replace dev lo root netem loss 60% delay 50ms"
 LOSS_INJECTED=1
 sleep 60
-LOSS_HEALTH="$(ssh_host iran \"cat '/run/baft-tunnel/$INSTANCE/health.json'\")"
+LOSS_HEALTH="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
 printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
 LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
 LOSS_PROBE="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("probe_loss"))')"
