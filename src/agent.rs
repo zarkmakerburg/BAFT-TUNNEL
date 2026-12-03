@@ -4264,8 +4264,10 @@ fn session_started(session: Option<&Value>, now: u64) -> Option<u64> {
 /// Newest bidirectional growth the current session can claim. Growth is stamped with the time of
 /// the sample that observes it, so a pair of samples that straddles a reconnect would attribute the
 /// previous session's bytes to the new one; only growth observed entirely inside the session counts,
-/// with the first sample at or after the start as the baseline. Without a usable start the rule is
-/// exactly what it was (the raw newest growth), so no evidence is invented and none is dropped.
+/// with the first sample strictly after the start as the baseline (stamps are whole seconds, so a
+/// sample dated exactly `since` may have been taken just before the session was authorized). Without
+/// a usable start the rule is exactly what it was (the raw newest growth), so no evidence is invented
+/// and none is dropped.
 fn bidirectional_in_session(
     samples: &[crate::observe::TrafficSample],
     session_since: Option<u64>,
@@ -4273,7 +4275,7 @@ fn bidirectional_in_session(
     match session_since {
         Some(since) => {
             let started: Vec<crate::observe::TrafficSample> =
-                samples.iter().copied().filter(|s| s.t >= since).collect();
+                samples.iter().copied().filter(|s| s.t > since).collect();
             crate::observe::last_bidirectional(&started)
         }
         None => crate::observe::last_bidirectional(samples),
@@ -7108,7 +7110,7 @@ mod tests {
     /// session's growth. Within the 60 s window the agent used to call the new, empty session
     /// `carrying_traffic` with a `pass` data path and `verified: true` — a link that had carried
     /// nothing since it was authorized, reported Healthy on the dead session's bytes. The samples
-    /// below include the harder shape: the growth is stamped by a sample taken *after* the
+    /// below include the harder shapes: the growth is stamped by a sample taken *after* the
     /// reconnect even though the interval that observed it began before it.
     #[tokio::test]
     async fn a_reconnected_session_is_not_carrying_the_previous_sessions_traffic() {
@@ -7150,7 +7152,9 @@ mod tests {
         for (t, a, b) in [
             (now - 45, 0, 0),
             (now - 40, 3_900_000, 1_900),
-            (now - 6, 3_900_000, 1_900),
+            // Dated exactly at the session start: with whole-second stamps it may have been taken
+            // just before the session was authorized, so it cannot be the baseline either.
+            (now - 5, 3_900_000, 1_900),
             (now - 2, 3_950_000, 1_950),
         ] {
             ctx.record_traffic(TrafficSample {
