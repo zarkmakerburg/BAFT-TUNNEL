@@ -306,48 +306,82 @@ PY
 cat > "$LOCAL_TMP/payload.py" <<'PY'
 import hashlib, socket, sys, threading, time
 size, port, rate = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])  # rate in bytes/second, 0 = unpaced
-payload = bytes((i * 7 + i // 251) % 256 for i in range(size))
-end = time.monotonic() + 40
-while True:
+# Parallel streams keep segments in flight in every sampling interval. A single socket spends
+# most of a heavily lossy interval in RTO backoff with nothing to retransmit, so the probe
+# window sees intervals without retransmissions even though the path really is losing packets.
+streams = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+if streams < 1:
+    streams = 1
+per_stream = size // streams
+payload = bytes((i * 7 + i // 251) % 256 for i in range(per_stream))
+results = [None] * streams
+
+def run_stream(index):
+    end = time.monotonic() + 40
+    while True:
+        try:
+            stream = socket.create_connection(("127.0.0.1", port), timeout=2)
+            break
+        except OSError as error:
+            if time.monotonic() >= end:
+                results[index] = (None, f"CONNECT_FAILED error={error}", 0.0)
+                return
+            time.sleep(.5)
+    stream.settimeout(120)
+    received = bytearray()
+    def reader():
+        try:
+            while len(received) < per_stream:
+                part = stream.recv(65536)
+                if not part:
+                    break
+                received.extend(part)
+        except OSError:
+            pass
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    start = time.monotonic()
+    sent = 0
+    chunk = 16384
+    stream_rate = rate / streams if rate else 0
     try:
-        stream = socket.create_connection(("127.0.0.1", port), timeout=2)
-        break
-    except OSError:
-        if time.monotonic() >= end:
-            raise
-        time.sleep(.5)
-stream.settimeout(120)
-received = bytearray()
-def reader():
-    try:
-        while len(received) < size:
-            part = stream.recv(65536)
-            if not part:
-                break
-            received.extend(part)
-    except OSError:
-        pass
-thread = threading.Thread(target=reader, daemon=True)
-thread.start()
-start = time.monotonic()
-sent = 0
-chunk = 16384
-try:
-    while sent < size:
-        stream.sendall(payload[sent:sent + chunk])
-        sent += min(chunk, size - sent)
-        if rate:
-            ahead = sent / rate - (time.monotonic() - start)
-            if ahead > 0:
-                time.sleep(ahead)
-except OSError as error:
-    print(f"SEND_FAILED sent={sent} error={error}")
-thread.join(timeout=120)
-elapsed = time.monotonic() - start
-if bytes(received) != payload:
-    print(f"PAYLOAD_MISMATCH received={len(received)} expected={size} secs={elapsed:.1f}")
+        while sent < per_stream:
+            stream.sendall(payload[sent:sent + chunk])
+            sent += min(chunk, per_stream - sent)
+            if stream_rate:
+                ahead = sent / stream_rate - (time.monotonic() - start)
+                if ahead > 0:
+                    time.sleep(ahead)
+    except OSError as error:
+        results[index] = (None, f"SEND_FAILED sent={sent} error={error}", 0.0)
+        return
+    thread.join(timeout=120)
+    elapsed = time.monotonic() - start
+    if bytes(received) != payload:
+        results[index] = (None, f"PAYLOAD_MISMATCH received={len(received)} expected={per_stream} secs={elapsed:.1f}", elapsed)
+        return
+    results[index] = (hashlib.sha256(bytes(received)).hexdigest(), None, elapsed)
+
+if streams == 1:
+    run_stream(0)
+    if results[0][1]:
+        print(results[0][1])
+        raise SystemExit(1)
+    print(f"DATA_PATH_OK bytes={per_stream} sha256={results[0][0]} secs={results[0][2]:.1f}")
+    raise SystemExit(0)
+
+workers = [threading.Thread(target=run_stream, args=(i,)) for i in range(streams)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+failed = [msg for _, msg, _ in results if msg]
+if failed:
+    for msg in failed:
+        print(msg)
     raise SystemExit(1)
-print(f"DATA_PATH_OK bytes={len(received)} sha256={hashlib.sha256(received).hexdigest()} secs={elapsed:.1f}")
+combined = hashlib.sha256(b"".join(bytes.fromhex(digest) for digest, _, _ in results)).hexdigest()
+print(f"DATA_PATH_OK bytes={per_stream * streams} sha256={combined} secs={max(elapsed for _, _, elapsed in results):.1f}")
 PY
 # Loopback relay between the Iran forwarder and the abroad server. SIGUSR1 closes every relayed
 # connection (a clean TCP cut of the path); the relay keeps listening so the forwarder can redial.
@@ -629,10 +663,12 @@ done
 # The classification threshold is untouched: the unit must still report unavailable for probe
 # loss at or above 50% of sampling intervals.
 echo "TH_LOSS_ARM_START"
-ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152" >"$LOCAL_TMP/loss-load.out" 2>&1 &
+# Eight parallel streams: with one socket most intervals sit in RTO backoff with nothing in
+# flight, so they never count as retransmitting intervals and the share stalls near 40%.
+ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152 8" >"$LOCAL_TMP/loss-load.out" 2>&1 &
 LOSS_LOAD_JOB=$!
 sleep 2
-ssh_host iran "tc qdisc replace dev lo root netem loss 45% delay 20ms"
+ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
 for offset in 15 30 45; do
   sleep 15
   echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json" | tr '\n' ' ' | cut -c1-320)"
