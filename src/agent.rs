@@ -3976,15 +3976,32 @@ pub(crate) async fn status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
 /// or none, the document is returned unchanged.
 fn refuse_unattributed_data_path(mut tunnel: Value) -> Value {
     let named = &tunnel["tiers"]["authorized_session"];
-    let sessions = named["sessions"].as_u64();
-    if named["result"] != "observed" || sessions == Some(1) {
+    if named["result"] != "observed" {
         return tunnel;
     }
-    let reason = match sessions {
-        Some(n) => format!(
+    let sessions = named["sessions"].as_u64();
+    // `session_status::write` republishes `since_unix` whenever the set of sessions changes, so
+    // growth older than it may belong to a peer that has since left: a survivor that carried
+    // nothing of its own would inherit exactly that.
+    let since = named["since_unix"].as_u64();
+    let grew = tunnel["tiers"]["data_path"]["last_bidirectional_unix"].as_u64();
+    let owned = matches!((since, grew), (Some(s), Some(g)) if g >= s);
+    if sessions == Some(1) && owned {
+        return tunnel;
+    }
+    if tunnel["tiers"]["data_path"]["result"] != "traffic_observed" {
+        // Nothing is claimed here; the tier already says what it knows.
+        return tunnel;
+    }
+    let reason = match (sessions, since) {
+        (Some(1), Some(s)) => format!(
+            "the newest bidirectional payload predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+        ),
+        (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+        (Some(n), _) => format!(
             "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the newest payload"
         ),
-        None => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+        (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
     };
     tunnel["tiers"]["data_path"]["result"] = json!("unknown");
     tunnel["tiers"]["data_path"]["reason"] = json!(reason);
@@ -4963,11 +4980,18 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     }
     let verified = highest == "data_path" || highest == "integrity";
     // Same rule as the status summary: a data path is evidence about one session, and the unit's
-    // counters are process-wide. While more than one session is authorized, the newest growth
-    // cannot be attributed to the session named here, so the pass is refused *before* the highest
-    // tier, `verified`, the per-tier guidance and the stored run are derived from it.
+    // counters are process-wide. While more than one session is authorized — or the growth predates
+    // the start the unit publishes for this one, as after a peer left — it cannot be attributed to
+    // the session named here, so the pass is refused *before* the highest tier, `verified`, the
+    // per-tier guidance and the stored run are derived from it.
+    let session_since = session.and_then(|s| s["since_unix"].as_u64());
+    let grew_at = tiers
+        .iter()
+        .find(|t| t["id"] == "data_path")
+        .and_then(|t| t["params"]["at_unix"].as_u64());
+    let owned = matches!((session_since, grew_at), (Some(s), Some(g)) if g >= s);
     let (highest, verified) = match session.and_then(|s| s["authorized_sessions"].as_u64()) {
-        Some(1) => (highest, verified),
+        Some(1) if owned => (highest, verified),
         _ if session.is_none() => (highest, verified),
         shared => {
             if let Some(t) = tiers
@@ -4975,11 +4999,15 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
                 .find(|t| t["id"] == "data_path" && t["result"] == "pass")
             {
                 let at = t["params"]["at_unix"].clone();
-                let reason = match shared {
-                    Some(n) => format!(
+                let reason = match (shared, session_since) {
+                    (Some(1), Some(s)) => format!(
+                        "the bidirectional payload at {at} predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+                    ),
+                    (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+                    (Some(n), _) => format!(
                         "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the payload in both directions at {at}"
                     ),
-                    None => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+                    (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
                 };
                 *t = tier_with_params(
                     "data_path",
@@ -5023,7 +5051,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     for t in &mut tiers {
         if t["id"] == "data_path" && t["params"]["unattributed"] == true {
             t["next"] = json!(
-                "the counters of this unit cannot be attributed to one session: run diagnostics again when the unit publishes exactly one authorized session"
+                "the counters of this unit cannot be attributed to the session it publishes: run diagnostics again after payload has been relayed with one session published on this unit"
             );
             t["next_code"] = json!("diag.next.data_path.attribution");
         }
@@ -8641,13 +8669,15 @@ mod tests {
         let run = state_dir("two-sessions-run");
         let me = std::process::id();
         let now = unix_now();
-        let session = |count: u32| {
+        // The unit's published shape: `session_status::write` stamps `since_unix` with the moment
+        // the set of sessions last changed.
+        let session = |count: u32, since: u64| {
             json!({"state": "authorized", "authorized_sessions": count, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 300})
+                   "direction": "direct", "pid": me, "since_unix": since})
             .to_string()
         };
         // The unit's published shape: two sessions held, the record naming one of them.
-        std::fs::write(run.join("session.json"), session(2)).unwrap();
+        std::fs::write(run.join("session.json"), session(2, now - 300)).unwrap();
         std::fs::write(
             run.join("counters.json"),
             json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
@@ -8729,8 +8759,29 @@ mod tests {
             "{path}"
         );
 
-        // One peer leaves: the same counters now belong to the one session that is left.
-        std::fs::write(run.join("session.json"), session(1)).unwrap();
+        // One peer leaves and the unit republishes the record with a fresh start: the growth at
+        // now-10 is the departed peer's, and the survivor carried nothing of its own yet.
+        std::fs::write(run.join("session.json"), session(1, now)).unwrap();
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "session_authorized",
+            "a survivor must not inherit the bytes of a peer that has just left: {st}"
+        );
+        // `no_recent_traffic` when the growth is also older than a sample interval that began in
+        // this session, `unknown` otherwise; both refuse the claim, neither reports traffic.
+        assert_ne!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(
+            d["verified"], false,
+            "the departed peer's payload cannot verify the survivor: {d}"
+        );
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+
+        // A steady single session whose published start is older than the growth owns it.
+        std::fs::write(run.join("session.json"), session(1, now - 300)).unwrap();
         let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
         assert_eq!(
             st["tunnel"]["state"], "carrying_traffic",
