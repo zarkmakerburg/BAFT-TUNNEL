@@ -586,3 +586,52 @@ surfaces are unaffected by the deferral and keep their own limits.
 **Candidate list / runners-up:** persisted-history `LongHistory::load` remains **blocked on #607**. Diagnostics (#609), transport health (#610), Policy Pack snapshots (#611), tag normalization (#608), panel lifecycle (#604/#605) and the shared systemd resolver (#596/#602) are owned by their PRs. The already-identified P3 docs reconciliation remains available but is lower priority than this Fleet ingestion recovery defect.
 
 **Limits:** test-level only; no real clock change, Fleet hub process, LAB, browser or host execution. Freshness for a report that is already future-dated is unchanged until a new report is accepted; this slice fixes ingestion/recovery, not the display of that pre-existing record. No merge, release, deploy or host action is part of this checkpoint.
+
+### 2026-12-01 history clock-rollback checkpoint
+
+The `fix/history-clock-rollback` branch (PR opened against `main`) makes future-dated history buckets non-current evidence: `LongHistory::view` and `alerts` now share `counts_as_current(bucket, now, window)` (`bucket.t <= now && now - bucket.t < window`). A bucket left in the future by a backward clock step stays stored but cannot appear in samples/totals or drive the 1 h/24 h availability alerts until `now` reaches it; a bucket at `now` still counts and a current-minute bucket keeps counting. Scope is `src/history_store.rs` only; no Agent, API or panel change.
+
+Local evidence on the branch: history suite 8/8 (both new tests fail on the parent — the stepped-back view counted 2 future probes and 120/30 bytes, and the future bucket raised `availability_1h`), full Rust 514 passed/8 ignored plus 6 protocol tests, `cargo fmt --check` and Clippy pass. This is test-level evidence only: no real clock change, Agent, browser, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed by this checkpoint.
+
+
+### 2026-12-01 update-command tag-normalization checkpoint
+
+The persisted-history restart candidate remains **blocked on #607**: on `main`, `LongHistory::load` rejects the whole file for a bucket with `b.t > now`, while `view`/`alerts` still lack #607's current-window predicate; accepting the future bucket before #607 lands would expose it as current evidence. No divergent predicate was added.
+
+The independent `fix/update-tag-normalization` branch (PR opened against `main`) canonicalizes the accepted `latest_tag` to exactly `vMAJOR.MINOR.PATCH` before the `/v1/update` display and installer command. The previous code accepted any parseable tag beginning with `v` and interpolated the raw text, so a hand-edited `v01.02.003` produced a noncanonical tag and URL. Missing `v`, double-`v`, prerelease and malformed tags remain rejected.
+
+Local evidence: the endpoint test is red on the parent (`latest_tag` and command both carried `v01.02.003`) and green after the fix; boundary assertions cover canonical, leading-zero, `+`, missing-`v`, double-`v`, prerelease and injection forms. Full Rust 514 passed/8 ignored plus 6 protocol tests; `cargo fmt --check` and Clippy pass. This is test-level evidence only: no network, GitHub API, `update-check.sh`, Agent, panel, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed.
+
+
+**Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+
+
+## 9.14 Diagnostics future-run truth after a clock step back (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. PRs #608, #607, #606, #605, #601 and #597 are open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `LongHistory::diagnostics_runs(now)` returned persisted runs stamped ahead of the current clock. `read_diag` applied only `at_unix + RETENTION_SECONDS > now` and never `at_unix <= now`, so after a backward clock step a future-dated troubleshooting run was presented as current history. `record_diagnostics` preserved that run in the file because the retention expression is true for a future timestamp; the defect was in the read/display result, not in storage.
+
+**Fix:** `diagnostics_runs(now)` filters out runs whose `at_unix` is ahead of `now`, while leaving `read_diag` unchanged so `record_diagnostics` cannot discard them. A run exactly at `now` is current; a retained future run becomes current when `now` reaches it and remains subject to `MAX_DIAG_RUNS` and retention.
+
+**Evidence:** a new regression test covers an empty file, a current run, a run one hour ahead, the exact-`now` boundary, reload persistence and final retention expiry. It failed on the parent at `now = T0` with `[T0, T0+3600]` instead of `[T0]`, and passes with the fix. On code head `f961595c1ebdd5a3a9976f038e6d78a9fa551496`, the focused tests passed, the full Rust suite passed 513 with 8 ignored, the protocol-v2 suite passed 6, and fmt, check, Clippy and diff-check passed. Exact-head required CI, all completed-success: `rust` run `46651341622`, job `142656050307`; `ubuntu-2204-baseline` run `46651341622`, job `142656050586`; `lab-config` run `46651341786`, job `142656049540` (second `lab-config` run `46651294018`, job `142655877158`, also success).
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; `main` still rejects the whole file for any bucket with `b.t > now`, and #607's current-window predicate is not on `main`. It must be built on the merged predicate, so no divergent copy was added. Tag normalization is delivered in #608. No other recorded candidate is both unblocked and independent of the open PRs.
+
+**Limits:** test-level only. No real clock change, Agent restart, systemd, LAB, browser or host execution. This does not change the separate persisted bucket/load behavior. No merge, release, deploy or host action is part of this checkpoint.
+
+**Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
+## 9.15 Policy Pack future snapshot is not current evidence (2026-12-01)
+
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. #610, #609, #608, #607, #606, #605, #601, #597 and #596 remain open/unmerged; this checkpoint does not change that queue.
+
+**Defect:** `policy_status::read_running` judged freshness only with `at.saturating_sub(sampled) > interval * FRESH_INTERVALS`. After a backward clock step, a `policy.json` snapshot stamped ahead of `at` produced an age of zero and was classified `Running::Fresh`. `compose` could then report `state = active`, expose the future snapshot's `resolved_profile` as `profile.running`, publish its metrics, and show `evidence.running.age_s = 0` with `fresh: true` — presenting a snapshot from the future as the freshest possible running evidence.
+
+**Fix:** `read_running` now rejects a snapshot whose `sampled_unix` is ahead of the reader's clock as `Running::Future`; `state_of` maps that to `unknown` / `no_running_evidence`, with `profile.running` and `evidence.running` left `null`. Exact-now and current samples remain fresh; the existing stale boundary and reason are unchanged. This uses the ADR-0047 closed reason set and adds no new reason code.
+
+**Evidence:** the new test `a_snapshot_from_the_future_is_not_fresh_evidence` failed on the parent at `now = T0` with a snapshot stamped `T0 + 3600`: the composed object returned `state = active`, `profile.running = gaming/1`, `evidence.running.age_s = 0`, `fresh = true`. With the fix it returns `state = unknown`, `reason = no_running_evidence`, and null running/evidence. On code head `2cc74c4849c21748962ff4833eef3e6d2386c989`, `cargo test --features policy-pack` passed 597 with 18 ignored, the protocol-v2 suite passed 6, and fmt, check, Clippy and diff-check passed. Exact-head required CI, all completed-success: `rust` run `46660837771`, job `142689606511`; `ubuntu-2204-baseline` run `46660837771`, job `142689606505`; `lab-config` run `46660792560`, job `142689452209` (second `lab-config` run `46660837764`, job `142689605233`, also success).
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; it must reuse the merged `counts_as_current` predicate when it lands, with no duplicate predicate. The diagnostics future-run truth is #609 and the transport-health future evidence is #610; neither is repeated here. PR #596/#602 own the shared systemd resolver topic.
+
+**Limits:** test-level only; no real clock change, Agent/systemd restart, LAB, browser or host execution. Panel rendering of the unchanged `unknown` state was not exercised. The snapshot file is still retained and will become current once `now` reaches it. No merge, release, deploy or host action is part of this checkpoint.
+
