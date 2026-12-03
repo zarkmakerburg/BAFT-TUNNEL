@@ -21,6 +21,7 @@ grep -Fq 'TH_ACCEPTANCE=PASS rtt_sampled=1' "$harness"
 grep -Fq 'TH_LOOPBACK_QDISC_STALE' "$harness"
 grep -Fq 'TH_DATA_PATH_ATTEMPT' "$harness"
 grep -Fq 'TH_ECHO_STATS' "$harness"
+grep -Fq 'TH_LOSS_PROGRESS' "$harness"
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1
