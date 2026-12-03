@@ -19,7 +19,7 @@ Levels are not cumulative claims: a higher level never follows from a lower one.
 - `tunnel.state` is one of `carrying_traffic`, `session_authorized`, `running_no_session`, `down`, `unknown`. Never `ready`.
 - Diagnostics highest_passed_tier may reach integrity only after a successful fresh in-product probe. The verified field describes observed data-path verification; it is not production readiness. Apply receipt ready remains Unknown.
 - Without unit evidence (no instance, unreadable runtime files, wrong PID) the unit and session tiers are `unknown`. `listener_accepting` is a separate, weaker fact.
-- Counters older than three sampling intervals are `fresh: false`; no rate is invented across a process restart.
+- Counters older than three sampling intervals are `fresh: false`; no rate and no data-path claim is invented across a process restart. The agent keeps no counters of a process it no longer reads, so a restarted unit's session starts with no growth of its own.
 - Apply receipt `ready` is `"unknown"` in every outcome. `session: observed` means the unit recorded an authorized session after start, not that bytes flow. The LAB stages assert a receipt claiming ready fails the run.
 - The panel renders only values the API returned. A failed or missing endpoint shows Unknown or Unavailable.
 
