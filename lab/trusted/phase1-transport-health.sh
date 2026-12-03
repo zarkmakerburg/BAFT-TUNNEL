@@ -669,9 +669,19 @@ ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_P
 LOSS_LOAD_JOB=$!
 sleep 2
 ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
+# The probe-loss verdict is transient: once the window saturates the carrier gives up on RTO and
+# the unit truthfully switches to "link is down", which drops the probe-loss reason. Sample the
+# window while it is open and require that at least one sample carried the verdict, instead of
+# depending on where the final read happens to land.
+LOSS_PROBE_OK=0
 for offset in 15 30 45; do
   sleep 15
-  echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json" | tr '\n' ' ' | cut -c1-320)"
+  loss_doc="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
+  echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(printf '%s' "$loss_doc" | tr '\n' ' ' | cut -c1-320)"
+  if printf '%s' "$loss_doc" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("state") == "unavailable" and any("probe loss" in r for r in d.get("reasons") or []) else 1)'; then
+    LOSS_PROBE_OK=1
+    echo "TH_LOSS_VERDICT offset=${offset}s state=unavailable reason=probe-loss"
+  fi
 done
 sleep 15
 LOSS_HEALTH="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
@@ -679,9 +689,9 @@ printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
 LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
 LOSS_PROBE="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("probe_loss"))')"
 LOSS_REASONS="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("reasons")))')"
-echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_REASONS"
+echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_REASONS observed_probe_verdict=$LOSS_PROBE_OK"
 [[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
-printf '%s\n' "$LOSS_REASONS" | grep -q 'probe loss' || { echo "heavy-loss arm did not report a probe-loss reason: $LOSS_REASONS" >&2; exit 1; }
+(( LOSS_PROBE_OK )) || { echo 'heavy loss never reported unavailable for probe loss' >&2; exit 1; }
 ssh_host iran "tc qdisc del dev lo root" || true
 wait "$LOSS_LOAD_JOB" || true
 cat "$LOCAL_TMP/loss-load.out" || true
