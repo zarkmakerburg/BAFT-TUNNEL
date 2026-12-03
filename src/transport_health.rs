@@ -209,6 +209,25 @@ impl HealthTracker {
             Phase::Authenticated => {}
         }
 
+        // Heavy loss outranks a missing RTT sample: a link whose probes are mostly unanswered is
+        // unavailable even when its kernel RTT has gone stale — and a link that stopped answering
+        // is exactly when the RTT stops refreshing. Reporting "quality unknown" there would present
+        // the most severe reading the unit has as an absence of data.
+        if let Some(l) = loss {
+            if l >= self.th.loss_unavailable {
+                self.good_streak = 0;
+                self.state = HealthState::Unavailable;
+                return report(
+                    self.state,
+                    vec![format!(
+                        "probe loss {:.0}% at or above {:.0}%",
+                        l * 100.0,
+                        self.th.loss_unavailable * 100.0
+                    )],
+                );
+            }
+        }
+
         // Authenticated: quality needs fresh data, otherwise it is unknown.
         let Some((r, j)) = fresh else {
             self.state = HealthState::Authenticated;
@@ -219,7 +238,6 @@ impl HealthTracker {
         };
 
         let mut bad = vec![];
-        let mut severe = false;
         if r > self.th.rtt_degraded_ms {
             bad.push(format!(
                 "rtt {r:.0} ms above {:.0} ms",
@@ -233,14 +251,7 @@ impl HealthTracker {
             ));
         }
         if let Some(l) = loss {
-            if l >= self.th.loss_unavailable {
-                severe = true;
-                bad.push(format!(
-                    "probe loss {:.0}% at or above {:.0}%",
-                    l * 100.0,
-                    self.th.loss_unavailable * 100.0
-                ));
-            } else if l > self.th.loss_degraded {
+            if l > self.th.loss_degraded {
                 bad.push(format!(
                     "probe loss {:.0}% above {:.0}%",
                     l * 100.0,
@@ -258,11 +269,7 @@ impl HealthTracker {
 
         if !bad.is_empty() {
             self.good_streak = 0;
-            self.state = if severe {
-                HealthState::Unavailable
-            } else {
-                HealthState::Degraded
-            };
+            self.state = HealthState::Degraded;
             return report(self.state, bad);
         }
 
@@ -546,6 +553,35 @@ mod tests {
             None,
         );
         assert_eq!(r.state, HealthState::Unavailable);
+    }
+
+    #[test]
+    fn heavy_loss_with_stale_rtt_is_unavailable_not_unknown_quality() {
+        let mut t = HealthTracker::new(Thresholds::default());
+        // RTT sample from 100 s ago (stale after 45 s) and every probe unanswered: the link is
+        // not merely "quality unknown", it answered nothing.
+        let r = t.evaluate(
+            s(100),
+            Phase::Authenticated,
+            &est(30, s(0)),
+            &full_window(0, 10),
+            None,
+        );
+        assert_eq!(r.state, HealthState::Unavailable, "{:?}", r.reasons);
+        assert_eq!((r.rtt_ms, r.jitter_ms), (None, None));
+        assert_eq!(r.probe_loss, Some(1.0));
+
+        // The boundary stays unknown-quality: stale RTT with only moderate loss is not a
+        // statement of unavailability.
+        let mut t = HealthTracker::new(Thresholds::default());
+        let r = t.evaluate(
+            s(100),
+            Phase::Authenticated,
+            &est(30, s(0)),
+            &full_window(9, 1),
+            None,
+        );
+        assert_eq!(r.state, HealthState::Authenticated, "{:?}", r.reasons);
     }
 
     #[test]

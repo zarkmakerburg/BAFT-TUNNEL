@@ -183,6 +183,9 @@ impl Enroller {
             o.state = State::Closed;
             return Err(Error::BadCsr);
         }
+        // The proof binds the exact bytes the node sent. Only after it verifies do we normalize
+        // the fingerprint for display and comparison, so hex case or copy-paste padding cannot
+        // make an honest node's fingerprint impossible to confirm.
         if !ct_eq(
             proof(&o.nonce, fingerprint).as_bytes(),
             client_proof.as_bytes(),
@@ -190,8 +193,13 @@ impl Enroller {
             o.state = State::Closed;
             return Err(Error::BadProof);
         }
+        let normalized = fingerprint.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            o.state = State::Closed;
+            return Err(Error::BadCsr);
+        }
         o.csr = Some(csr_pem.to_string());
-        o.fingerprint = Some(fingerprint.to_string());
+        o.fingerprint = Some(normalized);
         o.state = State::Submitted;
         Ok(())
     }
@@ -382,6 +390,53 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].state, State::Done);
         assert!(e.pending(2 * OFFER_TTL_SECS + 1).is_empty());
+    }
+
+    /// The node may print its fingerprint in either hex case; the operator confirms what it sees.
+    /// Store it normalized so the comparison cannot fail purely because the two sides used a
+    /// different case or added whitespace around the copy.
+    #[test]
+    fn fingerprint_confirmation_normalizes_agent_case_and_padding() {
+        let mut e = Enroller::default();
+        let i = e.offer("edge-1", 0).unwrap();
+        let printed = "  AB12-CD34-EF56\t";
+        e.submit(
+            &i.id,
+            &i.node_id,
+            &i.token,
+            "CSR",
+            printed,
+            &proof(&i.nonce, printed),
+            1,
+        )
+        .unwrap();
+        assert_eq!(e.pending(2)[0].fingerprint.as_deref(), Some(FP));
+        assert_eq!(
+            e.confirm(&i.id, "ab12-cd34-ef56", 3, ok_sign).unwrap(),
+            "CERT(CSR)"
+        );
+        assert_eq!(e.confirm(&i.id, FP, 4, ok_sign), Err(Error::WrongState));
+    }
+
+    /// A blank fingerprint is not a human comparison; it must not be storable or confirmable.
+    #[test]
+    fn blank_fingerprint_is_refused_and_closes_the_offer() {
+        let mut e = Enroller::default();
+        let i = e.offer("edge-1", 0).unwrap();
+        assert_eq!(
+            e.submit(
+                &i.id,
+                &i.node_id,
+                &i.token,
+                "CSR",
+                "  \t",
+                &proof(&i.nonce, "  \t"),
+                1
+            ),
+            Err(Error::BadCsr)
+        );
+        assert_eq!(e.pending(2)[0].state, State::Closed);
+        assert_eq!(e.confirm(&i.id, "", 3, ok_sign), Err(Error::WrongState));
     }
 
     #[test]
