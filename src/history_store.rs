@@ -277,11 +277,17 @@ impl LongHistory {
         }
     }
 
+    /// Runs that are current evidence at `now`.
+    ///
+    /// A run stamped ahead of the clock is kept in the file (so it can count once `now` catches
+    /// up) but is not reported as current in the meantime. Filtering here, not in `read_diag`,
+    /// keeps `record_diagnostics` from discarding it.
     pub fn diagnostics_runs(&self, now: u64) -> Vec<DiagRun> {
         self.path
             .as_ref()
             .and_then(|p| p.parent())
             .and_then(|d| read_diag(&d.join(DIAG_FILE), now))
+            .map(|runs| runs.into_iter().filter(|r| r.at_unix <= now).collect())
             .unwrap_or_default()
     }
 }
@@ -523,6 +529,53 @@ mod tests {
             json!(MIN_PROBES_1H),
             "{alerts:?}"
         );
+    }
+
+    #[test]
+    fn a_future_diagnostics_run_is_not_current_until_now_reaches_it() {
+        let d = dir("diagfuture");
+        std::fs::write(d.join(DIAG_FILE), "[]").unwrap();
+        let mut h = LongHistory::open(Some(&d), T0);
+        assert!(
+            h.diagnostics_runs(T0).is_empty(),
+            "an empty file has no runs"
+        );
+
+        let run = |at_unix| DiagRun {
+            at_unix,
+            highest_passed_tier: "tcp_reachability".into(),
+            verified: false,
+            tiers: vec![("tcp_reachability".into(), "pass".into())],
+        };
+        h.record_diagnostics(run(T0));
+        h.record_diagnostics(run(T0 + 3600));
+
+        let times = |now| {
+            h.diagnostics_runs(now)
+                .into_iter()
+                .map(|r| r.at_unix)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(times(T0), vec![T0]);
+        assert_eq!(times(T0 + 3599), vec![T0]);
+        assert_eq!(
+            times(T0 + 3600),
+            vec![T0, T0 + 3600],
+            "the run becomes current when now reaches it"
+        );
+
+        let reloaded = LongHistory::open(Some(&d), T0 + 3600);
+        assert_eq!(
+            reloaded.diagnostics_runs(T0 + 3600).len(),
+            2,
+            "a future run stays stored while it is hidden"
+        );
+        assert!(
+            reloaded
+                .diagnostics_runs(T0 + 3600 + RETENTION_SECONDS)
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

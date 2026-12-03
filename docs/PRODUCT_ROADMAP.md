@@ -572,11 +572,19 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **No privileged operation:** this checkpoint performed no LAB dispatch, SSH, host mutation, merge, release, signing or deployment beyond the already completed GitHub merges #625/#626.
 
-### 2026-12-01 update-command tag-normalization checkpoint
+**Agent handoff:** use the execution protocol and definition of done in [Mission #543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). The agent must select the highest-priority unblocked task, make small reviewable changes, run exact-SHA checks, append evidence to Issue #2 and Mission #543, and continue to the next safe task.
 
-The persisted-history restart candidate remains **blocked on #607**: on `main`, `LongHistory::load` rejects the whole file for a bucket with `b.t > now`, while `view`/`alerts` still lack #607's current-window predicate; accepting the future bucket before #607 lands would expose it as current evidence. No divergent predicate was added.
 
-The independent `fix/update-tag-normalization` branch (PR opened against `main`) canonicalizes the accepted `latest_tag` to exactly `vMAJOR.MINOR.PATCH` before the `/v1/update` display and installer command. The previous code accepted any parseable tag beginning with `v` and interpolated the raw text, so a hand-edited `v01.02.003` produced a noncanonical tag and URL. Missing `v`, double-`v`, prerelease and malformed tags remain rejected.
+## 9.14 Diagnostics future-run truth after a clock step back (2026-12-01)
 
-Local evidence: the endpoint test is red on the parent (`latest_tag` and command both carried `v01.02.003`) and green after the fix; boundary assertions cover canonical, leading-zero, `+`, missing-`v`, double-`v`, prerelease and injection forms. Full Rust 514 passed/8 ignored plus 6 protocol tests; `cargo fmt --check` and Clippy pass. This is test-level evidence only: no network, GitHub API, `update-check.sh`, Agent, panel, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed.
+**Verified baseline:** `main` = `e3083b63fd9eb228836a682dcbcac0f0f4983e40`. PRs #608, #607, #606, #605, #601 and #597 are open/unmerged; this checkpoint does not change that queue.
 
+**Defect:** `LongHistory::diagnostics_runs(now)` returned persisted runs stamped ahead of the current clock. `read_diag` applied only `at_unix + RETENTION_SECONDS > now` and never `at_unix <= now`, so after a backward clock step a future-dated troubleshooting run was presented as current history. `record_diagnostics` preserved that run in the file because the retention expression is true for a future timestamp; the defect was in the read/display result, not in storage.
+
+**Fix:** `diagnostics_runs(now)` filters out runs whose `at_unix` is ahead of `now`, while leaving `read_diag` unchanged so `record_diagnostics` cannot discard them. A run exactly at `now` is current; a retained future run becomes current when `now` reaches it and remains subject to `MAX_DIAG_RUNS` and retention.
+
+**Evidence:** a new regression test covers an empty file, a current run, a run one hour ahead, the exact-`now` boundary, reload persistence and final retention expiry. It failed on the parent at `now = T0` with `[T0, T0+3600]` instead of `[T0]`, and passes with the fix. On code head `f961595c1ebdd5a3a9976f038e6d78a9fa551496`, the focused tests passed, the full Rust suite passed 513 with 8 ignored, the protocol-v2 suite passed 6, and fmt, check, Clippy and diff-check passed. Exact-head required CI, all completed-success: `rust` run `46651341622`, job `142656050307`; `ubuntu-2204-baseline` run `46651341622`, job `142656050586`; `lab-config` run `46651341786`, job `142656049540` (second `lab-config` run `46651294018`, job `142655877158`, also success).
+
+**Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; `main` still rejects the whole file for any bucket with `b.t > now`, and #607's current-window predicate is not on `main`. It must be built on the merged predicate, so no divergent copy was added. Tag normalization is delivered in #608. No other recorded candidate is both unblocked and independent of the open PRs.
+
+**Limits:** test-level only. No real clock change, Agent restart, systemd, LAB, browser or host execution. This does not change the separate persisted bucket/load behavior. No merge, release, deploy or host action is part of this checkpoint.
