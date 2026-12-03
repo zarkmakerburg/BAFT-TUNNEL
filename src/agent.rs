@@ -4972,25 +4972,46 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         }),
     ));
 
-    // A pass needs growth observed inside *this* session. The newest growth can be fresh and still
-    // belong to the session that was cut, so it is replaced with unknown, carrying both times: what
-    // exists, and why it proves nothing. Stale or missing growth is already unknown above.
+    // A pass needs growth observed inside *this* session, by this clock. The newest growth can be
+    // recent and still belong to the session that was cut, and a stamp ahead of `now` is not "0 s
+    // old"; either way the tier is replaced with unknown, keeping what exists and why it proves
+    // nothing. Growth that is simply stale or missing is already unknown above.
     let in_session = bidirectional_in_session(&samples, session_since);
-    if session.is_some() && in_session.is_none() {
-        if let (Some(at), Some(since)) = (last_bidi, session_since) {
-            if now.saturating_sub(at) <= DATA_WINDOW_S {
-                if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
-                    tiers[i] = tier_with_params(
-                        "data_path",
-                        "unknown",
-                        "unit_counters",
-                        format!(
-                            "the newest bidirectional payload growth at {at} is not attributable to the current session, authorized at {since}: a sample interval that began before the session cannot say who relayed those bytes"
-                        ),
-                        json!({"at_unix": at, "session_since_unix": since, "window_seconds": DATA_WINDOW_S}),
-                    );
-                }
-            }
+    let provable = in_session.is_some_and(|t| t <= now && now - t <= DATA_WINDOW_S);
+    if session.is_some() && !provable {
+        if let Some(i) = tiers
+            .iter()
+            .position(|t| t["id"] == "data_path" && t["result"] == "pass")
+        {
+            tiers[i] = match (last_bidi, session_since) {
+                (Some(at), _) if at > now => tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    format!(
+                        "the newest bidirectional payload growth is dated {at}, ahead of the clock at {now}; it cannot verify the data path now"
+                    ),
+                    json!({"at_unix": at, "window_seconds": DATA_WINDOW_S, "in_future": true}),
+                ),
+                (Some(at), Some(since)) if at >= since => tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    format!(
+                        "the newest bidirectional payload growth at {at} is not attributable to the current session, authorized at {since}: a sample interval that began before the session cannot say who relayed those bytes"
+                    ),
+                    json!({"at_unix": at, "session_since_unix": since, "window_seconds": DATA_WINDOW_S}),
+                ),
+                _ => tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    format!(
+                        "no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"
+                    ),
+                    json!({"window_seconds": DATA_WINDOW_S}),
+                ),
+            };
         }
     }
     let mut highest = Value::Null;
@@ -7218,6 +7239,9 @@ mod tests {
             st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
             "{st}"
         );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["verified"], false, "a future stamp proves nothing: {d}");
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
 
         std::fs::remove_dir_all(&state).unwrap();
         std::fs::remove_dir_all(&run).unwrap();
