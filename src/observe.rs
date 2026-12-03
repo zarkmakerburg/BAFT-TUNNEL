@@ -1,7 +1,13 @@
 //! Agent-side reading of the evidence a running unit publishes in its runtime directory
 //! (`session_status`, ADR-0024). Read-only. Every file is checked (regular file, small, valid
-//! JSON, written by a live process and, when the unit's main PID is known, by that process);
-//! anything that fails a check is treated as absent, so Unknown is never upgraded.
+//! JSON, written by the unit's own process); anything that fails a check is treated as absent, so
+//! Unknown is never upgraded.
+//!
+//! Identity is not liveness. The reader knows which process the unit's records belong to because
+//! systemd reports the unit's main PID; only that PID is accepted, and only while the record's
+//! `proc_start` equals the start time the kernel reports for that process now. A PID the unit held
+//! can be reused by an unrelated process after the unit stops, and a record left behind then names
+//! a process that is alive but is not the one that wrote it. Unknown identity attributes nothing.
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -46,11 +52,31 @@ fn read_json(dir: &Path, name: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The kernel's start time of `pid`, in clock ticks since boot (field 22 of `/proc/<pid>/stat`). A
+/// PID can be reused over time; this value cannot repeat while the machine is up, so a record that
+/// carries it names one process and not the next holder of the same PID.
+pub(crate) fn started_ticks(pid: u64) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is parenthesised and may itself contain spaces or parentheses, so the fields
+    // after it are read from the last `)`; field 3 (`state`) is then the first token.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Whether `v` is this unit's own evidence. The caller must know which process the unit's records
+/// belong to — the main PID systemd reports — and that process must be alive and must report the
+/// same kernel start time the record names. A live writer alone is not identity: after the unit
+/// stops, its PID can be reused by any process, and the records it left behind would otherwise name
+/// a live process that never wrote them. Unknown identity therefore fails closed, and so does a
+/// record written before this field existed.
 fn owned(v: &Value, expected_pid: Option<u32>) -> bool {
-    let Some(pid) = v["pid"].as_u64() else {
+    let (Some(pid), Some(expected)) = (v["pid"].as_u64(), expected_pid) else {
         return false;
     };
-    alive(pid) && expected_pid.is_none_or(|e| u64::from(e) == pid)
+    let Some(start) = v["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
+        return false;
+    };
+    u64::from(expected) == pid && alive(pid) && started_ticks(pid) == Some(start)
 }
 
 /// Read the unit's evidence. `expected_pid` is the unit's main PID when systemd reported it.
@@ -66,6 +92,14 @@ pub fn read(dir: &Path, expected_pid: Option<u32>) -> Evidence {
             .filter(|v| v["health_version"] == 1 && owned(v, expected_pid)),
         udp: read_json(dir, UDP_FILE).filter(|v| v["udp_version"] == 1 && owned(v, expected_pid)),
     }
+}
+
+/// The PID the unit's counters name, without any ownership check. The agent uses it only to notice
+/// that the process publishing for this instance has changed (a restart), so it can ask systemd for
+/// the new main PID; the value is not evidence and proves nothing about the writer.
+pub fn published_pid(dir: &Path) -> Option<u32> {
+    let counters = read_json(dir, COUNTERS_FILE)?;
+    u32::try_from(counters["pid"].as_u64()?).ok()
 }
 
 /// One reading of the unit's cumulative counters.
@@ -213,45 +247,240 @@ mod tests {
         assert_eq!(last_bidirectional(&stepped), Some(120));
     }
 
-    #[test]
-    fn evidence_needs_a_live_owner_and_small_regular_files() {
-        let d = std::env::temp_dir().join(format!("baft-observe-{}", std::process::id()));
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("baft-observe-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(dir: &Path, name: &str, v: Value) {
+        std::fs::write(dir.join(name), v.to_string()).unwrap();
+    }
+
+    fn unix_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    /// The kernel start time of a live process, as a writer publishes it.
+    fn ticks(pid: u32) -> u64 {
+        started_ticks(u64::from(pid)).expect("the kernel reports a start time")
+    }
+
+    /// A real, live process that is not this unit, used as a foreign writer.
+    fn unrelated() -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn evidence_needs_a_known_owner_a_live_process_and_the_writers_start_time() {
+        let d = scratch("owner");
         let me = std::process::id();
-        std::fs::write(
-            d.join(SESSION_FILE),
-            json!({"state": "authorized", "pid": me}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            d.join(COUNTERS_FILE),
-            json!({"counters_version": 1, "pid": u32::MAX}).to_string(),
-        )
-        .unwrap();
-        let e = read(&d, None);
-        assert!(e.session.is_some());
-        assert!(e.counters.is_none(), "dead writer must not count");
+        let now = unix_now();
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "pid": me, "proc_start": ticks(me), "since_unix": now}),
+        );
+        write(
+            &d,
+            COUNTERS_FILE,
+            json!({"counters_version": 1, "pid": u32::MAX, "proc_start": 1, "sampled_unix": now}),
+        );
+        // Identity is the unit's own process: without that PID nothing is attributed, another PID is
+        // refused, and the unit's own PID is accepted.
+        assert!(read(&d, None).session.is_none(), "identity is unknown");
+        assert!(read(&d, Some(me)).session.is_some());
         assert!(read(&d, Some(me + 1)).session.is_none(), "PID mismatch");
+        assert!(
+            read(&d, Some(me)).counters.is_none(),
+            "dead writer must not count"
+        );
+        // No start time, no identity: a record written before this field existed cannot be tied to
+        // the process holding the PID, and a record naming another start time belongs to another
+        // process that held the same PID.
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "pid": me, "since_unix": now}),
+        );
+        assert!(read(&d, Some(me)).session.is_none(), "no start time");
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "pid": me, "proc_start": ticks(me) + 1, "since_unix": now}),
+        );
+        assert!(
+            read(&d, Some(me)).session.is_none(),
+            "another process's start time"
+        );
         std::fs::write(d.join(SESSION_FILE), "x".repeat(5000)).unwrap();
-        assert!(read(&d, None).session.is_none());
-        // The datagram plane's file is gated the same way: version, then owner.
-        std::fs::write(
-            d.join(UDP_FILE),
-            json!({"udp_version": 1, "pid": me, "state": "serving"}).to_string(),
-        )
-        .unwrap();
-        assert!(read(&d, None).udp.is_some());
+        assert!(read(&d, Some(me)).session.is_none(), "oversized file");
+        // The datagram plane's file is gated the same way: version, owner, start time.
+        write(
+            &d,
+            UDP_FILE,
+            json!({"udp_version": 1, "pid": me, "proc_start": ticks(me), "state": "serving",
+                   "sampled_unix": now}),
+        );
+        assert!(read(&d, Some(me)).udp.is_some());
+        assert!(read(&d, None).udp.is_none(), "identity is unknown");
         assert!(
             read(&d, Some(me + 1)).udp.is_none(),
             "another process's plane"
         );
-        std::fs::write(
-            d.join(UDP_FILE),
-            json!({"udp_version": 2, "pid": me, "state": "serving"}).to_string(),
-        )
-        .unwrap();
-        assert!(read(&d, None).udp.is_none(), "unknown version");
+        write(
+            &d,
+            UDP_FILE,
+            json!({"udp_version": 2, "pid": me, "proc_start": ticks(me), "state": "serving",
+                   "sampled_unix": now}),
+        );
+        assert!(read(&d, Some(me)).udp.is_none(), "unknown version");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A second live process in the runtime directory is not this unit, and returning no identity at
+    /// all is not permission to believe the newest live writer.
+    #[test]
+    fn a_foreign_live_process_cannot_publish_this_units_evidence() {
+        let d = scratch("foreign");
+        let me = std::process::id();
+        let now = unix_now();
+        let mut other = unrelated();
+        let foreign = other.id();
+        let start = ticks(foreign);
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "peer_id": "iran", "pid": foreign, "proc_start": start,
+                   "since_unix": now}),
+        );
+        write(
+            &d,
+            COUNTERS_FILE,
+            json!({"counters_version": 1, "pid": foreign, "proc_start": start, "sampled_unix": now,
+                   "bytes_from_peer": 900, "bytes_to_peer": 400}),
+        );
+        write(
+            &d,
+            HEALTH_FILE,
+            json!({"health_version": 1, "pid": foreign, "proc_start": start, "sampled_unix": now,
+                   "state": "healthy"}),
+        );
+        write(
+            &d,
+            UDP_FILE,
+            json!({"udp_version": 1, "pid": foreign, "proc_start": start, "sampled_unix": now,
+                   "state": "serving"}),
+        );
+
+        let e = read(&d, Some(me));
+        assert!(
+            e.session.is_none() && e.counters.is_none() && e.health.is_none() && e.udp.is_none(),
+            "a live unrelated writer is not this unit"
+        );
+        let unknown = read(&d, None);
+        assert!(
+            unknown.session.is_none()
+                && unknown.counters.is_none()
+                && unknown.health.is_none()
+                && unknown.udp.is_none(),
+            "unknown identity attributes nothing"
+        );
+
+        // Mixed generations: a session from this unit beside counters, health and plane state from
+        // the other process. Each record is judged against the process the reader was told about, so
+        // neither PID can assemble a complete set from both.
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "peer_id": "iran", "pid": me, "proc_start": ticks(me),
+                   "since_unix": now}),
+        );
+        let mine = read(&d, Some(me));
+        assert!(mine.session.is_some() && mine.counters.is_none() && mine.health.is_none());
+        let theirs = read(&d, Some(foreign));
+        assert!(
+            theirs.session.is_none()
+                && theirs.counters.is_some()
+                && theirs.health.is_some()
+                && theirs.udp.is_some()
+        );
+        other.kill().unwrap();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The state a `SIGKILL`ed unit leaves once the kernel hands its PID to someone else: the record
+    /// names a live process, but the start time in it belongs to the process that has gone.
+    #[test]
+    fn a_reused_pid_cannot_inherit_the_records_of_the_process_before_it() {
+        let d = scratch("reused");
+        let now = unix_now();
+        let mut before = unrelated();
+        let old_pid = before.id();
+        let old_start = ticks(old_pid);
+        // The unit is killed outright, so no shutdown code can remove its files...
+        before.kill().unwrap();
+        let _ = before.wait();
+        // ...and the kernel hands the PID to a process that was not the unit.
+        // Two spawns can share a clock tick; a new generation cannot.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut after = unrelated();
+        let new_pid = after.id();
+        assert!(started_ticks(u64::from(new_pid)) > Some(old_start));
+        // Its records, now carrying a live PID they do not belong to.
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "peer_id": "iran", "pid": new_pid, "proc_start": old_start,
+                   "since_unix": now}),
+        );
+        write(
+            &d,
+            COUNTERS_FILE,
+            json!({"counters_version": 1, "pid": new_pid, "proc_start": old_start,
+                   "sampled_unix": now}),
+        );
+        assert!(
+            read(&d, Some(new_pid)).session.is_none(),
+            "the start time is not the one the process holding the PID reports"
+        );
+        assert!(read(&d, Some(new_pid)).counters.is_none());
+        // Control: the same PID writing its own start time is attributed to it.
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "pid": new_pid, "proc_start": ticks(new_pid),
+                   "since_unix": now}),
+        );
+        assert!(read(&d, Some(new_pid)).session.is_some());
+        before.kill().unwrap();
+        let _ = before.wait();
+        after.kill().unwrap();
+        let _ = after.wait();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn failure_history_is_reported_with_its_time_and_claims_nothing_now() {
+        let d = scratch("failure");
+        write(
+            &d,
+            FAILURE_FILE,
+            json!({"stage": "identity", "at_unix": 1, "pid": 1}),
+        );
+        let e = read(&d, None);
+        assert_eq!(
+            e.failure.as_ref().and_then(|f| f["stage"].as_str()),
+            Some("identity"),
+            "a failure from an earlier process is history, not a claim about now"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }
