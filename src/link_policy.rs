@@ -260,6 +260,11 @@ impl LinkPolicy {
         self.links[link].probe_ok_since.get_or_insert(now);
     }
 
+    /// `(link, when it was scored as started)` of the active session, if any.
+    pub fn active_since(&self) -> Option<(usize, Duration)> {
+        self.active
+    }
+
     /// An authenticated session is established on `link` (not a probe).
     pub fn session_up(&mut self, link: usize, now: Duration) {
         self.in_flight = None;
