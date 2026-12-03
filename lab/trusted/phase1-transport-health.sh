@@ -69,7 +69,6 @@ RELAY_PORT=18400
 RELAY_B_PORT=18401  # unused here; keeps the shared config generator arguments
 PREPARED_IRAN=0
 PREPARED_ABROAD=0
-LOSS_INJECTED=0
 
 install -m 600 /dev/null "$SSH_KEY"
 printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$SSH_KEY"
@@ -120,7 +119,7 @@ diagnose() {
   ssh_host "$side" "journalctl --no-pager -n 100 -u '$(tunnel_unit_for "$side")' -u '$(agent_unit_for "$side")' -u '$ECHO_UNIT' 2>/dev/null || true; ss -lntp || true" || true
 }
 cleanup() {
-  local rc=$? prepared units extra_active
+  local rc=$? prepared units extra_unit ready attempt
   trap - EXIT
   for side in iran abroad; do
     prepared=0
@@ -129,28 +128,46 @@ cleanup() {
     if (( prepared )); then
       if (( rc != 0 )); then diagnose "$side"; fi
       units="'$(agent_unit_for "$side")' '$(tunnel_unit_for "$side")'"
-      [[ "$side" == abroad ]] && units="$units '$ECHO_UNIT'"
-      [[ "$side" == iran ]] && units="$units '$RELAY_UNIT'"
-      extra_active=""
+      extra_unit=""
       if [[ "$side" == abroad ]]; then
-        extra_active=" || systemctl is-active --quiet '$ECHO_UNIT'"
+        units="$units '$ECHO_UNIT'"
+        extra_unit="$ECHO_UNIT"
       else
-        extra_active=" || systemctl is-active --quiet '$RELAY_UNIT'"
+        units="$units '$RELAY_UNIT'"
+        extra_unit="$RELAY_UNIT"
       fi
-      if ! ssh_host "$side" "
-        systemctl stop $units 2>/dev/null || true
+      # The loss qdisc is removed from the runner side, before any strict check below can abort
+      # cleanup: a nested ssh_host call inside the remote command string never executes, which is
+      # how a failed arm leaked netem on lo and poisoned the following runs.
+      if [[ "$side" == iran ]]; then
+        ssh_host "$side" "if tc qdisc show dev lo | grep -q netem; then tc qdisc del dev lo root; fi" || true
+      fi
+      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true"; then
+        echo "could not stop LAB units on $side; temporary files were preserved" >&2
+        rc=1
+        continue
+      fi
+      # systemd removes a transient unit's RuntimeDirectory asynchronously; wait for both the unit
+      # and the directory instead of failing on the first second.
+      ready=0
+      for attempt in {1..20}; do
+        if ssh_host "$side" "
+          if systemctl is-active --quiet '$(agent_unit_for "$side")'; then exit 1; fi
+          if systemctl is-active --quiet '$(tunnel_unit_for "$side")'; then exit 1; fi
+          if systemctl is-active --quiet '$extra_unit'; then exit 1; fi
+          test ! -e '/run/baft-tunnel/$INSTANCE'
+        "; then
+          ready=1
+          break
+        fi
         sleep 1
-        if systemctl is-active --quiet '$(agent_unit_for "$side")' || systemctl is-active --quiet '$(tunnel_unit_for "$side")' $extra_active; then
-          echo 'LAB units remain active; preserving their runtime files' >&2
-          exit 1
-        fi
-        test ! -e '/run/baft-tunnel/$INSTANCE' || { echo 'systemd runtime directory remains; preserving files' >&2; exit 1; }
-        if [[ "$side" == iran && "${LOSS_INJECTED:-0}" == "1" ]]; then
-          ssh_host "$side" "tc qdisc del dev lo root 2>/dev/null || true" || true
-        fi
-        systemctl reset-failed $units 2>/dev/null || true
-        rm -rf '$REMOTE_BASE'
-      "; then
+      done
+      if (( ! ready )); then
+        echo "LAB units or the systemd runtime directory remain on $side; temporary files were preserved" >&2
+        rc=1
+        continue
+      fi
+      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
         echo "LAB cleanup incomplete on $side; temporary files were preserved" >&2
         rc=1
       fi
@@ -616,7 +633,6 @@ ssh_host iran "timeout 150 python3 '$REMOTE_BASE/payload.py' 94371840 '$LOCAL_PO
 LOSS_LOAD_JOB=$!
 sleep 2
 ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
-LOSS_INJECTED=1
 for offset in 15 30 45; do
   sleep 15
   echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json" | tr '\n' ' ' | cut -c1-320)"
@@ -631,7 +647,6 @@ echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_RE
 [[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
 printf '%s\n' "$LOSS_REASONS" | grep -q 'probe loss' || { echo "heavy-loss arm did not report a probe-loss reason: $LOSS_REASONS" >&2; exit 1; }
 ssh_host iran "tc qdisc del dev lo root" || true
-LOSS_INJECTED=0
 wait "$LOSS_LOAD_JOB" || true
 cat "$LOCAL_TMP/loss-load.out" || true
 sleep 30
