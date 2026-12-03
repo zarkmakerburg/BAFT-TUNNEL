@@ -4986,7 +4986,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
                     "unknown",
                     "unit_counters",
                     reason,
-                    json!({"sessions": shared, "at_unix": at, "window_seconds": DATA_WINDOW_S}),
+                    json!({"sessions": shared, "at_unix": at, "window_seconds": DATA_WINDOW_S, "unattributed": true}),
                 );
             }
             let mut h = Value::Null;
@@ -5013,6 +5013,16 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             let result = t["result"].as_str().unwrap_or("");
             t["next_code"] = json!(format!("diag.next.{id}.{result}"));
             t["next_params"] = t["params"].clone();
+        }
+    }
+    // More traffic cannot clear a session-count refusal, while `tier_next` assumes it can clear an
+    // unknown data path, so that instruction is replaced instead of left standing as the fix.
+    for t in &mut tiers {
+        if t["id"] == "data_path" && t["params"]["unattributed"] == true {
+            t["next"] = json!(
+                "this unit holds more than one session, so its counters cannot show which one relayed the payload: run diagnostics again when one session is authorized on this unit"
+            );
+            t["next_code"] = json!("diag.next.data_path.attribution");
         }
     }
     // Sending traffic only helps once a session exists; before that the session tier is the blocker.
@@ -8703,6 +8713,14 @@ mod tests {
             .clone();
         assert_eq!(path["result"], "unknown", "{path}");
         assert_eq!(path["params"]["sessions"], 2, "{path}");
+        assert_eq!(
+            path["next_code"], "diag.next.data_path.attribution",
+            "the generic 'send traffic' step cannot clear a session-count refusal: {path}"
+        );
+        assert!(
+            !path["next"].as_str().unwrap_or("").contains("send traffic"),
+            "{path}"
+        );
 
         // One peer leaves: the same counters now belong to the one session that is left.
         std::fs::write(run.join("session.json"), session(1)).unwrap();
