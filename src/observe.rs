@@ -51,7 +51,7 @@ fn state_from_stat(stat: &str) -> Option<char> {
 /// behind that PID. A zombie (`Z`) or dead (`X`) entry is not a running unit: a unit killed without
 /// being reaped still answers for its PID and its old start time, so its last records would
 /// otherwise describe a unit that is gone.
-fn live_start(pid: u64) -> Option<u64> {
+pub(crate) fn live_start(pid: u64) -> Option<u64> {
     if pid == 0 {
         return None;
     }

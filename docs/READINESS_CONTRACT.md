@@ -89,16 +89,18 @@ and the identity of the user the unit runs as.
   refuse a counter decrease, and a stopped unit cannot reach the claim at all (there is no
   authorized session), so this cannot turn a stopped unit into a verified one; it can only overstate
   how close an exchange was to a restart boundary.
-- **`policy.json` is attributed by PID only.** It carries `pid` but no `proc_start`, so within its
-  freshness window a snapshot from an earlier generation that shared the PID could be reported as
-  current. It describes the configured/running policy row and explicitly unavailable metrics; it
-  cannot establish session authorization, health or a data path. Adding `proc_start` there is a
-  candidate follow-up, not part of this rule.
+- **`policy.json` follows rules 2 and 3 too.** It carries `pid` and the writer's `proc_start`, and
+  within its freshness window it is accepted only while the kernel reports that PID as a live
+  process with that start time; a PID that does not match the reported `MainPID`, a reused PID, a
+  killed-but-unreaped writer, and a snapshot written before the field existed are all `unknown`
+  (`no_running_evidence`). It describes the policy row the unit resolved and explicitly
+  unavailable metrics; it still cannot establish session authorization, health or a data path.
 - **The runtime directory is `/run` (tmpfs).** Records do not survive a reboot, so start-time reuse
   across boots is not reachable in the supported deployment.
 
-Compatibility: `proc_start` is an additive field on all four records; no version number changes and
-no existing field moves. Readers ignore the file when the field is absent, so an agent of this
+Compatibility: `proc_start` is an additive field on all five runtime records (`session.json`,
+`counters.json`, `health.json`, `udp.json`, `policy.json`); no version number changes and no existing
+field moves. Readers ignore the file when the field is absent, so an agent of this
 version reading records written by an older unit reports those tiers as `unknown` until the unit
 restarts on this build — the conservative direction, and the tunnel itself is unaffected: Direct
 TCP/TLS operation, the listener and the carried traffic do not depend on these rules. Old agents
@@ -108,7 +110,8 @@ upgrade loses no transport behaviour.
 Migration and rollback need no script: the four records are rewritten by the running unit (counters
 and health every interval, session on the next authorized session), so a restart of the unit on the
 new build is sufficient, and nothing is deleted. Rolling the agent back restores the previous
-liveness-only reading immediately; the field stays in the files and is ignored. A unit that keeps
+reading immediately (liveness-only for the four records, PID-only for `policy.json`); the field
+stays in the files and is ignored. A unit that keeps
 running an older build under a newer agent simply reads `unknown` on the identity-gated tiers until
 it restarts — it is never reported as healthy on stale evidence.
 
