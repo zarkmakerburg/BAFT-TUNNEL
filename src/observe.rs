@@ -56,8 +56,17 @@ fn owned(v: &Value, expected_pid: Option<u32>) -> bool {
 /// Read the unit's evidence. `expected_pid` is the unit's main PID when systemd reported it.
 pub fn read(dir: &Path, expected_pid: Option<u32>) -> Evidence {
     Evidence {
-        session: read_json(dir, SESSION_FILE)
-            .filter(|v| v["state"] == "authorized" && owned(v, expected_pid)),
+        // The session record is an identity claim, so it is only evidence when the reader knows
+        // which process must have written it. `owned` alone proves that *some* live process wrote
+        // the file; `session.json` outlives a `SIGKILL`ed unit, and once its PID is reused by an
+        // unrelated process — or when the unit is stopped, systemd could not be asked, or the agent
+        // runs without `--instance`, so no main PID is known — a leftover record would otherwise
+        // become this unit's `session_authorized` / `carrying_traffic`, a passing session tier and a
+        // `data_path` claim. Counters, health and the datagram plane carry their own `pid` and
+        // timestamp and are read on liveness alone.
+        session: read_json(dir, SESSION_FILE).filter(|v| {
+            v["state"] == "authorized" && owned(v, expected_pid) && expected_pid.is_some()
+        }),
         counters: read_json(dir, COUNTERS_FILE)
             .filter(|v| v["counters_version"] == 1 && owned(v, expected_pid)),
         // A failure from an earlier process is still history; it is reported with its time.
@@ -229,8 +238,11 @@ mod tests {
             json!({"counters_version": 1, "pid": u32::MAX}).to_string(),
         )
         .unwrap();
+        // A session is an identity claim: without the unit's own main PID the reader cannot tell a
+        // live writer from a recycled PID, so the record is not evidence.
+        assert!(read(&d, None).session.is_none(), "identity is unknown");
+        assert!(read(&d, Some(me)).session.is_some());
         let e = read(&d, None);
-        assert!(e.session.is_some());
         assert!(e.counters.is_none(), "dead writer must not count");
         assert!(read(&d, Some(me + 1)).session.is_none(), "PID mismatch");
         std::fs::write(d.join(SESSION_FILE), "x".repeat(5000)).unwrap();

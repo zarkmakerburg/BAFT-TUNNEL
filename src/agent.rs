@@ -294,23 +294,10 @@ impl Ctx {
     }
 
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
-        let Some(dir) = self.runtime_dir.as_deref() else {
-            return crate::observe::Evidence::default();
-        };
-        let mut evidence = crate::observe::read(dir, main_pid);
-        if main_pid.is_none() {
-            // The unit's own main PID is unknown — it is stopped, systemd could not be asked, or the
-            // agent has no `--instance` — so `observe::owned` could only prove that *some* live
-            // process wrote the file. A PID the unit held while it ran can be reused by an unrelated
-            // process after it stops, and the `session.json` it left behind (a `SIGKILL` leaves it;
-            // only a clean stop removes it) would then be reported as this unit's live session:
-            // `session_authorized` / `carrying_traffic`, a passing session tier and a `data_path`
-            // claim. Identity is not established, so no session claim is made. Counters, health and
-            // the datagram plane are left as read: they carry their own `pid` and age, and are
-            // reported as traffic rather than as an identity claim.
-            evidence.session = None;
-        }
-        evidence
+        self.runtime_dir
+            .as_deref()
+            .map(|d| crate::observe::read(d, main_pid))
+            .unwrap_or_default()
     }
 
     fn record_long(&self, sample: Sample, traffic: Option<crate::observe::TrafficSample>) {
