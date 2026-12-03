@@ -1,5 +1,12 @@
 # برد پروژه BAFT-TUNNEL — نمای کوتاه فارسی
 
+## به‌روزرسانی 2026-12-02 — دو سطح شمارندهٔ صفحهٔ داده‌نگار صادق شدند (PR، هنوز ادغام‌نشده)
+
+- **تصمیم (افزایشی، بدون شکستن contract):** `udp.json` کلید `not_applicable` گرفت — فهرست شمارنده‌هایی که `mode` این گره اصلاً نمی‌تواند حرکت دهد: `["dropped_no_session"]` برای `serve` و `["dropped_rate"]` برای `forward`؛ mode ناشناخته فهرست خالی می‌دهد. `GET /v1/status` همان فهرست را زیر `udp.not_applicable` می‌آورد و اگر سند صفحه پیش از این فیلد باشد `null` می‌دهد («ادعایی نشده»). نام و نوع عددی هیچ شمارنده‌ای عوض نشد، `udp_version` روی ۱ ماند و مصرف‌کننده‌ای که کلید جدید را نبینَد همان سند قبلی را می‌بیند. دلیل: صفرِ `dropped_rate` روی `forward` و صفرِ `dropped_no_session` روی `serve` «رخ نداده» نبود، «امکان رخ‌دادن ندارد» بود.
+- **خط هر نشست:** `UDP_CARRIER_SESSION` (فقط سمت `serve`، یک خط در پایان هر نشست، delta همان نشست) اکنون `dropped_oversize` را هم دارد؛ پیش از این فقط `udp.json` آن را می‌دانست. `dropped_no_session` عمداً روی این خط نیست، چون `serve` آن را نمی‌تواند حرکت دهد — همان صفر گمراه‌کننده. جزئیات: [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) و بخش «Datagram plane status» در [OPERATOR_GUIDE](OPERATOR_GUIDE.md).
+- **منبع رفتار:** [PR #621](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/621) (کد + تست‌های پین‌کننده + گارد CI). **این تغییر در زمان نوشتن این مدخل روی `main` نیست و در `v0.5.0` منتشر نشده است**؛ توضیح فیلدهای ۲۰۲۶-۱۱-۲۹ در بالا همان وضعیت آن تاریخ است.
+- **ادعای تغییر نکرده:** `transport.udp` همان `Unknown`، هیچ tuple `measured` نمی‌شود، صفحه همان Preview/Direct-only/opt-in است و فهرست باز همان (datagram جهت reverse #244، loss/jitter مسیر واقعی، benchmark per-tuple، NAT rebinding/PMTU، بازبینی مستقل).
+
 > این فایل فقط نقطه ورود و خلاصه مدیریتی است. مرجع واحد فازها، اولویت‌ها و گام بعدی: [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md). ارزیابی فنی تطبیق BAFT / Hashem / BCC با کد فعلی و دستورکار اجرایی Agent: [CROSS_PROJECT_CAPABILITY_ALIGNMENT.md](CROSS_PROJECT_CAPABILITY_ALIGNMENT.md). شواهد تاریخی دقیق و شناسه اجراها: [PHASE1_IMPLEMENTATION_STATUS.md](PHASE1_IMPLEMENTATION_STATUS.md). برد تصمیمات و گزارش عملیات: [HQ Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 
 ## به‌روزرسانی 2026-11-29 — صفحهٔ داده‌نگار اکنون از خود محصول قابل مشاهده است (PR/CI/LAB)
