@@ -597,14 +597,31 @@ for st in "$LOAD_STATE_IRAN" "$LOAD_STATE_ABROAD"; do
   [[ "$st" == healthy || "$st" == authenticated || "$st" == degraded ]] || { echo "unexpected health state under load: $st" >&2; exit 1; }
 done
 
-# 3. Heavy-loss arm: put 60% packet loss on the Iran loopback (forwarder <-> relay) so the carrier
+# 3. Heavy-loss arm: put packet loss on the Iran loopback (forwarder <-> relay) so the carrier
 # socket's probe window fills with retransmitting intervals. ADR-0041 says heavy loss outranks a
 # stale RTT sample: the link must be reported unavailable with a probe-loss reason, not healthy
 # or "quality unknown".
+#
+# Two details decide whether this arm can reach that verdict at all:
+#  - The verdict needs ten 5 s probe intervals, so the carrier must stay authenticated for ~50 s.
+#    Dropping 60% while the carrier is idle kills the Yamux session on RTO at ~43 s, and the unit
+#    then truthfully reports "link is down" (the negative control below), never the probe-loss
+#    branch. A sustained flow plus a loss level TCP can recover from keeps the session up.
+#  - probe_loss is the share of sampling intervals that saw retransmissions, so an idle carrier
+#    records few intervals at all. The flow below puts segments in every interval.
+# The classification threshold is untouched: the unit must still report unavailable for probe
+# loss at or above 50% of sampling intervals.
 echo "TH_LOSS_ARM_START"
-ssh_host iran "tc qdisc replace dev lo root netem loss 60% delay 50ms"
+ssh_host iran "timeout 150 python3 '$REMOTE_BASE/payload.py' 94371840 '$LOCAL_PORT' 2097152" >"$LOCAL_TMP/loss-load.out" 2>&1 &
+LOSS_LOAD_JOB=$!
+sleep 2
+ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
 LOSS_INJECTED=1
-sleep 60
+for offset in 15 30 45; do
+  sleep 15
+  echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json" | tr '\n' ' ' | cut -c1-320)"
+done
+sleep 15
 LOSS_HEALTH="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
 printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
 LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
@@ -615,6 +632,8 @@ echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_RE
 printf '%s\n' "$LOSS_REASONS" | grep -q 'probe loss' || { echo "heavy-loss arm did not report a probe-loss reason: $LOSS_REASONS" >&2; exit 1; }
 ssh_host iran "tc qdisc del dev lo root" || true
 LOSS_INJECTED=0
+wait "$LOSS_LOAD_JOB" || true
+cat "$LOCAL_TMP/loss-load.out" || true
 sleep 30
 # 4. Negative control: stop the carrier relay; the forwarder must leave healthy/authenticated.
 echo "TH_FAILURE_INJECTED unit=$RELAY_UNIT"
