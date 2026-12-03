@@ -132,6 +132,8 @@ pub struct Ctx {
     /// attributed to this process and to no other; see `observe::owned`. Routes that ask systemd
     /// themselves pass its answer, the others use this value.
     unit_pid: std::sync::atomic::AtomicU32,
+    /// The start time systemd's main PID had when it was learned, so a reused PID is noticed.
+    unit_start: std::sync::atomic::AtomicU64,
     /// systemd access for the bound instance: state reads, and start/stop/enable/disable requests
     /// through the root control helper (ADR-0023). Tests substitute a fake.
     units: Arc<dyn crate::apply::Units + Send + Sync>,
@@ -192,6 +194,7 @@ impl Ctx {
             fleet_hub_listen: std::sync::Mutex::new(None),
             fleet_enroll: std::sync::Mutex::new(crate::fleet_enroll::Enroller::default()),
             unit_pid: std::sync::atomic::AtomicU32::new(0),
+            unit_start: std::sync::atomic::AtomicU64::new(0),
             units: Arc::new(crate::apply::SystemUnits::default()),
             config_dir: PathBuf::from("/etc/baft-tunnel"),
             setup: Arc::new(crate::setup_helper::SystemSetupHelper::default()),
@@ -305,9 +308,22 @@ impl Ctx {
         (pid > 0).then_some(pid)
     }
 
+    /// The identity this agent last learned for the unit: its main PID and that process's start
+    /// time. Both have to match a published record before it is trusted, so a reused PID shows up
+    /// as a changed identity and not as the same one.
+    fn unit_identity(&self) -> (Option<u32>, Option<u64>) {
+        let start = self.unit_start.load(std::sync::atomic::Ordering::Relaxed);
+        (self.unit_pid(), (start > 0).then_some(start))
+    }
+
     fn remember_unit_pid(&self, pid: Option<u32>) {
         self.unit_pid
             .store(pid.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        let start = pid
+            .and_then(|pid| crate::observe::started_ticks(u64::from(pid)))
+            .unwrap_or(0);
+        self.unit_start
+            .store(start, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
@@ -408,8 +424,9 @@ async fn sampler(ctx: Arc<Ctx>) {
         let published = ctx
             .runtime_dir
             .as_deref()
-            .and_then(crate::observe::published_pid);
-        if published != ctx.unit_pid() {
+            .map(crate::observe::published_identity)
+            .unwrap_or((None, None));
+        if published != ctx.unit_identity() {
             let _ = unit_view(&ctx).await;
         }
         let sample = ctx.probe().await;

@@ -69,37 +69,65 @@ pub(crate) fn started_ticks(pid: u64) -> Option<u64> {
 /// stops, its PID can be reused by any process, and the records it left behind would otherwise name
 /// a live process that never wrote them. Unknown identity therefore fails closed, and so does a
 /// record written before this field existed.
-fn owned(v: &Value, expected_pid: Option<u32>) -> bool {
-    let (Some(pid), Some(expected)) = (v["pid"].as_u64(), expected_pid) else {
+fn owned(v: &Value, owner: Option<&Owner>) -> bool {
+    let Some(owner) = owner else {
+        return false;
+    };
+    let Some(pid) = v["pid"].as_u64().filter(|p| *p == u64::from(owner.pid)) else {
         return false;
     };
     let Some(start) = v["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
         return false;
     };
-    u64::from(expected) == pid && alive(pid) && started_ticks(pid) == Some(start)
+    owner.start == Some(start) && alive(pid)
+}
+
+/// The process one read attributes records to: the caller's main PID and that PID's start time,
+/// read **once** so every record in the same snapshot is judged against one generation. Reading it
+/// per record would let the unit die and its PID be reused between two checks of one read, and then
+/// the session could match the old process while the counters matched the new one.
+pub(crate) struct Owner {
+    pid: u32,
+    start: Option<u64>,
+}
+
+fn owner_of(expected_pid: Option<u32>) -> Option<Owner> {
+    let pid = expected_pid?;
+    Some(Owner {
+        pid,
+        start: started_ticks(u64::from(pid)),
+    })
 }
 
 /// Read the unit's evidence. `expected_pid` is the unit's main PID when systemd reported it.
 pub fn read(dir: &Path, expected_pid: Option<u32>) -> Evidence {
+    let owner = owner_of(expected_pid);
+    let o = owner.as_ref();
     Evidence {
-        session: read_json(dir, SESSION_FILE)
-            .filter(|v| v["state"] == "authorized" && owned(v, expected_pid)),
+        session: read_json(dir, SESSION_FILE).filter(|v| v["state"] == "authorized" && owned(v, o)),
         counters: read_json(dir, COUNTERS_FILE)
-            .filter(|v| v["counters_version"] == 1 && owned(v, expected_pid)),
+            .filter(|v| v["counters_version"] == 1 && owned(v, o)),
         // A failure from an earlier process is still history; it is reported with its time.
         failure: read_json(dir, FAILURE_FILE).filter(|v| v["stage"].is_string()),
-        health: read_json(dir, HEALTH_FILE)
-            .filter(|v| v["health_version"] == 1 && owned(v, expected_pid)),
-        udp: read_json(dir, UDP_FILE).filter(|v| v["udp_version"] == 1 && owned(v, expected_pid)),
+        health: read_json(dir, HEALTH_FILE).filter(|v| v["health_version"] == 1 && owned(v, o)),
+        udp: read_json(dir, UDP_FILE).filter(|v| v["udp_version"] == 1 && owned(v, o)),
     }
 }
 
-/// The PID the unit's counters name, without any ownership check. The agent uses it only to notice
-/// that the process publishing for this instance has changed (a restart), so it can ask systemd for
-/// the new main PID; the value is not evidence and proves nothing about the writer.
-pub fn published_pid(dir: &Path) -> Option<u32> {
-    let counters = read_json(dir, COUNTERS_FILE)?;
-    u32::try_from(counters["pid"].as_u64()?).ok()
+/// The identity (`pid`, `proc_start`) the unit's counters name, without any ownership check. The
+/// agent uses it only to notice that the process publishing for this instance has changed — a
+/// restart, or a PID that now belongs to another process — so it can ask systemd again; the value is
+/// not evidence and proves nothing about the writer.
+pub fn published_identity(dir: &Path) -> (Option<u32>, Option<u64>) {
+    let Some(counters) = read_json(dir, COUNTERS_FILE) else {
+        return (None, None);
+    };
+    (
+        counters["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok()),
+        counters["proc_start"].as_u64().filter(|ticks| *ticks > 0),
+    )
 }
 
 /// One reading of the unit's cumulative counters.
@@ -341,6 +369,25 @@ mod tests {
                    "sampled_unix": now}),
         );
         assert!(read(&d, Some(me)).udp.is_none(), "unknown version");
+        // One read judges every record against one start time, so a session and counters written by
+        // two generations that happened to share a PID cannot both come back from one snapshot.
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "pid": me, "proc_start": ticks(me) + 1,
+                   "since_unix": now}),
+        );
+        write(
+            &d,
+            COUNTERS_FILE,
+            json!({"counters_version": 1, "pid": me, "proc_start": ticks(me),
+                   "sampled_unix": now, "bytes_from_peer": 1, "bytes_to_peer": 1}),
+        );
+        let mixed = read(&d, Some(me));
+        assert!(
+            mixed.session.is_none() && mixed.counters.is_some(),
+            "one snapshot, one generation"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
