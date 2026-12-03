@@ -610,6 +610,9 @@ mod tests {
             survivor_since > first_since,
             "the second session started later"
         );
+        // Cross a second boundary again: a restamp on drop would now store a different value, so the
+        // assertion below detects it rather than relying on the two writes landing in one second.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
         drop(first);
         assert_eq!(
             read_since(),

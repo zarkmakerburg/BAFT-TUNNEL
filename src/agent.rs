@@ -4261,6 +4261,25 @@ fn session_started(session: Option<&Value>, now: u64) -> Option<u64> {
         .filter(|&since| since <= now)
 }
 
+/// Newest bidirectional growth the current session can claim. Growth is stamped with the time of
+/// the sample that observes it, so a pair of samples that straddles a reconnect would attribute the
+/// previous session's bytes to the new one; only growth observed entirely inside the session counts,
+/// with the first sample at or after the start as the baseline. Without a usable start the rule is
+/// exactly what it was (the raw newest growth), so no evidence is invented and none is dropped.
+fn bidirectional_in_session(
+    samples: &[crate::observe::TrafficSample],
+    session_since: Option<u64>,
+) -> Option<u64> {
+    match session_since {
+        Some(since) => {
+            let started: Vec<crate::observe::TrafficSample> =
+                samples.iter().copied().filter(|s| s.t >= since).collect();
+            crate::observe::last_bidirectional(&started)
+        }
+        None => crate::observe::last_bidirectional(samples),
+    }
+}
+
 /// Whether the bound unit is running. An explicit systemd `inactive` (or any non-active state)
 /// wins over fallbacks: a port that answers or a still-live counters file must not call a stopped
 /// unit running. Fallbacks are used only while the unit state is genuinely `unknown`.
@@ -4302,8 +4321,9 @@ async fn tunnel_status(
     // newest growth can belong to the session that ended, and the new one may have carried nothing
     // yet, so the summary must not call it carrying traffic on the dead session's bytes.
     let session_since = session_started(ev.session.as_ref(), now);
-    let traffic_in_session =
-        traffic_recent && session_since.is_none_or(|s| last_bidi.is_some_and(|t| t >= s));
+    let in_session = bidirectional_in_session(&samples, session_since);
+    // A stamp the clock has not reached is not "0 s old": it cannot stand as current evidence.
+    let traffic_in_session = in_session.is_some_and(|t| t <= now && now - t <= DATA_WINDOW_S);
     let state = if session && traffic_in_session {
         "carrying_traffic"
     } else if session {
@@ -4349,6 +4369,7 @@ async fn tunnel_status(
     // A data path is evidence about the session that is published now: growth that predates it
     // cannot verify the new session, and the record says which start it was judged against.
     tunnel["tiers"]["data_path"]["session_since_unix"] = json!(session_since);
+    tunnel["tiers"]["data_path"]["last_in_session_unix"] = json!(in_session);
     if session && !traffic_in_session {
         tunnel["tiers"]["data_path"]["result"] = json!("no_recent_traffic");
     }
@@ -4792,9 +4813,11 @@ fn report_next(unit: &Value, tiers: &[Value], verified: bool) -> Value {
 /// session and data path are separate tiers, each with its own source. A tier is `pass` only on
 /// direct evidence; otherwise it is `fail` (a recorded failure at that stage) or `unknown`.
 async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
-    let now = unix_now();
     let (unit, pid) = unit_view(ctx).await;
     let ev = ctx.evidence(pid);
+    // The clock is read after the session snapshot: any session in it was authorized before this
+    // read, so its start cannot look future-dated and fall back to the unattributed growth rule.
+    let now = unix_now();
     let samples = ctx.traffic_samples();
     let session = ev.session.as_ref();
     let since = session.and_then(|s| s["since_unix"].as_u64()).unwrap_or(0);
@@ -4949,21 +4972,24 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         }),
     ));
 
-    // A pass needs growth from *this* session. After a reconnect the newest bidirectional growth can
-    // belong to the session that ended, so the tier falls back to unknown with both times instead of
-    // reporting a data path that has not carried anything yet.
-    if let (Some(session_since), Some(at)) = (session_since, last_bidi) {
-        if at < session_since {
-            if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
-                tiers[i] = tier_with_params(
-                    "data_path",
-                    "unknown",
-                    "unit_counters",
-                    format!(
-                        "the newest bidirectional payload growth at {at} predates the current session, authorized at {session_since}; nothing has been relayed in both directions since it started"
-                    ),
-                    json!({"at_unix": at, "session_since_unix": session_since, "window_seconds": DATA_WINDOW_S}),
-                );
+    // A pass needs growth observed inside *this* session. The newest growth can be fresh and still
+    // belong to the session that was cut, so it is replaced with unknown, carrying both times: what
+    // exists, and why it proves nothing. Stale or missing growth is already unknown above.
+    let in_session = bidirectional_in_session(&samples, session_since);
+    if session.is_some() && in_session.is_none() {
+        if let (Some(at), Some(since)) = (last_bidi, session_since) {
+            if now.saturating_sub(at) <= DATA_WINDOW_S {
+                if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
+                    tiers[i] = tier_with_params(
+                        "data_path",
+                        "unknown",
+                        "unit_counters",
+                        format!(
+                            "the newest bidirectional payload growth at {at} is not attributable to the current session, authorized at {since}: a sample interval that began before the session cannot say who relayed those bytes"
+                        ),
+                        json!({"at_unix": at, "session_since_unix": since, "window_seconds": DATA_WINDOW_S}),
+                    );
+                }
             }
         }
     }
@@ -7060,7 +7086,9 @@ mod tests {
     /// A carrier cut and reconnect keeps the unit process, so its counters still hold the previous
     /// session's growth. Within the 60 s window the agent used to call the new, empty session
     /// `carrying_traffic` with a `pass` data path and `verified: true` — a link that had carried
-    /// nothing since it was authorized, reported Healthy on the dead session's bytes.
+    /// nothing since it was authorized, reported Healthy on the dead session's bytes. The samples
+    /// below include the harder shape: the growth is stamped by a sample taken *after* the
+    /// reconnect even though the interval that observed it began before it.
     #[tokio::test]
     async fn a_reconnected_session_is_not_carrying_the_previous_sessions_traffic() {
         use crate::observe::TrafficSample;
@@ -7098,7 +7126,12 @@ mod tests {
         let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
             .with_unit(Some("reconnect".into()), Some(run.clone()))
             .with_units(fake_units, state.clone());
-        for (t, a, b) in [(now - 45, 0, 0), (now - 40, 3_900_000, 1_900)] {
+        for (t, a, b) in [
+            (now - 45, 0, 0),
+            (now - 40, 3_900_000, 1_900),
+            (now - 6, 3_900_000, 1_900),
+            (now - 2, 3_950_000, 1_950),
+        ] {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
@@ -7135,18 +7168,32 @@ mod tests {
             now - 5,
             "{data_path}"
         );
+        assert_eq!(
+            data_path["params"]["at_unix"],
+            now - 2,
+            "the unclaimed growth is reported, not hidden: {data_path}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"],
+            now - 2,
+            "the newest growth is still published, it just proves nothing yet: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_in_session_unix"],
+            Value::Null,
+            "{st}"
+        );
         assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
         assert_eq!(d["verified"], false, "{d}");
 
-        // Payload crosses the new session: the data path is proven by its own bytes.
-        for (t, a, b) in [(now - 3, 3_950_000, 1_950), (now - 1, 4_000_000, 2_000)] {
-            ctx.record_traffic(TrafficSample {
-                t,
-                pid: u64::from(me),
-                from_peer: a,
-                to_peer: b,
-            });
-        }
+        // Payload crosses the new session, observed entirely inside it: the data path is proven by
+        // its own bytes and only then.
+        ctx.record_traffic(TrafficSample {
+            t: now - 1,
+            pid: u64::from(me),
+            from_peer: 4_000_000,
+            to_peer: 2_000,
+        });
         let (_, st) = get_json(&ctx, "/v1/status").await;
         assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
         assert_eq!(
@@ -7156,6 +7203,21 @@ mod tests {
         let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
         assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
         assert_eq!(d["verified"], true, "{d}");
+
+        // A stamp the clock has not reached cannot prove the path either; saturating subtraction
+        // would read it as "0 s old", which the session boundary must not turn into a pass.
+        ctx.record_traffic(TrafficSample {
+            t: now + 30,
+            pid: u64::from(me),
+            from_peer: 4_100_000,
+            to_peer: 2_100,
+        });
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
+            "{st}"
+        );
 
         std::fs::remove_dir_all(&state).unwrap();
         std::fs::remove_dir_all(&run).unwrap();
