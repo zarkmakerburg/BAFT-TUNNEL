@@ -123,10 +123,14 @@ pub fn start_publisher(engine: &'static str, configured: Option<PolicyProfile>, 
             started,
         });
     }
-    session_status::publish_json(
+    // A snapshot that could not be written leaves the previous one in place; say so instead of
+    // letting `policy.json` freeze with no explanation in the journal.
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(engine, configured, adaptive, started, now(), None),
+        &mut streak,
     );
 }
 
@@ -149,7 +153,8 @@ pub fn note_row(row: PolicyProfile) {
     let Some(dir) = session_status::runtime_dir() else {
         return;
     };
-    session_status::publish_json(
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(
@@ -160,6 +165,7 @@ pub fn note_row(row: PolicyProfile) {
             now(),
             Some(row),
         ),
+        &mut streak,
     );
 }
 

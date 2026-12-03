@@ -1,0 +1,70 @@
+name: LAB provision service identities (manual, idempotent, no units)
+
+# Recreates the two service identities that the transient two-host harnesses (transport health,
+# multi-link failover, session rotation) execute the candidate as. An uninstall or a test-host cleanup
+# returns a LAB host to the empty state and removes those accounts, so every transient run then stops
+# at its own fail-closed precondition.
+#
+# This workflow writes to the LAB hosts, and only creates/verifies the accounts:
+#   * no unit, binary, package, firewall rule, route, sysctl or SSH change;
+#   * it refuses while any BAFT-TUNNEL unit is running, because the harnesses need an idle host;
+#   * it never deletes an account or group, and fails closed on any identity drift.
+# Dispatch-only, main-only, one run at a time on the shared real-host concurrency group.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type PROVISION_LAB_IDENTITIES to authorize creating the two LAB service accounts
+        required: true
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baft-tunnel-trusted-lab-hosts
+  cancel-in-progress: false
+
+jobs:
+  provisioning-preconditions:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require explicit confirmation
+        shell: bash
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "$CONFIRM" != "PROVISION_LAB_IDENTITIES" ]]; then
+            echo 'Invalid confirmation. No LAB host was contacted; enter exactly PROVISION_LAB_IDENTITIES.' >&2
+            exit 2
+          fi
+
+  provision-identities:
+    needs: provisioning-preconditions
+    runs-on: ubuntu-22.04
+    environment: baft-tunnel-lab
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision the two service identities on both LAB hosts
+        shell: bash
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+          LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          bash lab/real-hosts/provision-service-identities.sh
