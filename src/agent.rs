@@ -4252,6 +4252,15 @@ fn integrity_tier(last_probe: Option<Value>, now: u64) -> Value {
     })
 }
 
+/// When the session that is published now was authorized, as the unit recorded it. `None` when the
+/// unit publishes no usable start (missing, or a stamp the clock has not reached): the growth rule
+/// then stays exactly as it was, and the caller reports that it could not attribute the evidence.
+fn session_started(session: Option<&Value>, now: u64) -> Option<u64> {
+    session
+        .and_then(|s| s["since_unix"].as_u64())
+        .filter(|&since| since <= now)
+}
+
 /// Whether the bound unit is running. An explicit systemd `inactive` (or any non-active state)
 /// wins over fallbacks: a port that answers or a still-live counters file must not call a stopped
 /// unit running. Fallbacks are used only while the unit state is genuinely `unknown`.
@@ -4289,7 +4298,13 @@ async fn tunnel_status(
         counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS),
         has_listener && listening,
     );
-    let state = if session && traffic_recent {
+    // Growth only proves a data path for the session that is published now. After a reconnect the
+    // newest growth can belong to the session that ended, and the new one may have carried nothing
+    // yet, so the summary must not call it carrying traffic on the dead session's bytes.
+    let session_since = session_started(ev.session.as_ref(), now);
+    let traffic_in_session =
+        traffic_recent && session_since.is_none_or(|s| last_bidi.is_some_and(|t| t >= s));
+    let state = if session && traffic_in_session {
         "carrying_traffic"
     } else if session {
         "session_authorized"
@@ -4302,7 +4317,7 @@ async fn tunnel_status(
     };
     let stored = stored_diagnostics(ctx);
     let last_probe = last_integrity_probe(ctx);
-    json!({
+    let mut tunnel = json!({
         "state": state,
         "observed_unix": now,
         "tiers": {
@@ -4330,7 +4345,14 @@ async fn tunnel_status(
         "health": health_view(ev.health.as_ref(), now),
         "last_verified_unix": stored.as_ref().and_then(|d| d["verified_unix"].as_u64()),
         "last_diagnostics_unix": stored.as_ref().and_then(|d| d["at_unix"].as_u64()),
-    })
+    });
+    // A data path is evidence about the session that is published now: growth that predates it
+    // cannot verify the new session, and the record says which start it was judged against.
+    tunnel["tiers"]["data_path"]["session_since_unix"] = json!(session_since);
+    if session && !traffic_in_session {
+        tunnel["tiers"]["data_path"]["result"] = json!("no_recent_traffic");
+    }
+    tunnel
 }
 
 /// Transport health (ADR-0041) as published by the unit. Separate from the integrity tier: it
@@ -4776,6 +4798,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let samples = ctx.traffic_samples();
     let session = ev.session.as_ref();
     let since = session.and_then(|s| s["since_unix"].as_u64()).unwrap_or(0);
+    let session_since = session_started(session, now);
     let failure = ev
         .failure
         .as_ref()
@@ -4926,6 +4949,24 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         }),
     ));
 
+    // A pass needs growth from *this* session. After a reconnect the newest bidirectional growth can
+    // belong to the session that ended, so the tier falls back to unknown with both times instead of
+    // reporting a data path that has not carried anything yet.
+    if let (Some(session_since), Some(at)) = (session_since, last_bidi) {
+        if at < session_since {
+            if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
+                tiers[i] = tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    format!(
+                        "the newest bidirectional payload growth at {at} predates the current session, authorized at {session_since}; nothing has been relayed in both directions since it started"
+                    ),
+                    json!({"at_unix": at, "session_since_unix": session_since, "window_seconds": DATA_WINDOW_S}),
+                );
+            }
+        }
+    }
     let mut highest = Value::Null;
     for t in &tiers {
         match t["result"].as_str() {
@@ -6997,6 +7038,127 @@ mod tests {
                 .all(|l| serde_json::from_str::<Value>(l).is_ok())
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A start the clock has not reached, or no start at all, cannot bound anything: the growth rule
+    /// then stays exactly as it was instead of inventing an attribution.
+    #[test]
+    fn only_a_usable_session_start_bounds_the_growth() {
+        assert_eq!(
+            session_started(Some(&json!({"since_unix": 900u64})), 1000),
+            Some(900)
+        );
+        assert_eq!(
+            session_started(Some(&json!({"since_unix": 1_200u64})), 1000),
+            None,
+            "a start in the future cannot describe a session that is running"
+        );
+        assert_eq!(session_started(Some(&json!({})), 1000), None);
+        assert_eq!(session_started(None, 1000), None);
+    }
+
+    /// A carrier cut and reconnect keeps the unit process, so its counters still hold the previous
+    /// session's growth. Within the 60 s window the agent used to call the new, empty session
+    /// `carrying_traffic` with a `pass` data path and `verified: true` — a link that had carried
+    /// nothing since it was authorized, reported Healthy on the dead session's bytes.
+    #[tokio::test]
+    async fn a_reconnected_session_is_not_carrying_the_previous_sessions_traffic() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("reconnect-state");
+        let run = state_dir("reconnect-run");
+        let me = std::process::id();
+        let now = unix_now();
+        // Re-authorized 5 s ago; the growth below belongs to the session that was cut.
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": now - 5})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": now, "bytes_from_peer": 4_000_000, "bytes_to_peer": 2_000,
+                   "streams_total": 6, "sessions_total": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("reconnect".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        for (t, a, b) in [(now - 45, 0, 0), (now - 40, 3_900_000, 1_900)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
+            "{st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["session_since_unix"],
+            now - 5,
+            "{st}"
+        );
+
+        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        let data_path = d["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "data_path")
+            .unwrap()
+            .clone();
+        assert_eq!(data_path["result"], "unknown", "{data_path}");
+        assert_eq!(
+            data_path["params"]["session_since_unix"],
+            now - 5,
+            "{data_path}"
+        );
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], false, "{d}");
+
+        // Payload crosses the new session: the data path is proven by its own bytes.
+        for (t, a, b) in [(now - 3, 3_950_000, 1_950), (now - 1, 4_000_000, 2_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], true, "{d}");
+
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 
     fn serve_config() -> RuntimeConfig {

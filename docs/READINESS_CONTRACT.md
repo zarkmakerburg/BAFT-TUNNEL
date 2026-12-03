@@ -17,6 +17,7 @@ Levels are not cumulative claims: a higher level never follows from a lower one.
 ## API and panel rules
 
 - `tunnel.state` is one of `carrying_traffic`, `session_authorized`, `running_no_session`, `down`, `unknown`. Never `ready`.
+- Level 3 is evidence about the session that is published *now*: relayed growth older than `session.json`'s `since_unix` never verifies it (a carrier cut keeps the unit and its counters), and `since_unix` is that session's own start — a session that outlives a peer keeps it.
 - Diagnostics highest_passed_tier may reach integrity only after a successful fresh in-product probe. The verified field describes observed data-path verification; it is not production readiness. Apply receipt ready remains Unknown.
 - Without unit evidence (no instance, unreadable runtime files, wrong PID) the unit and session tiers are `unknown`. `listener_accepting` is a separate, weaker fact.
 - Counters older than three sampling intervals are `fresh: false`; no rate is invented across a process restart.
