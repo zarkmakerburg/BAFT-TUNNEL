@@ -276,15 +276,6 @@ impl Ctx {
 
     fn record_traffic(&self, sample: crate::observe::TrafficSample) {
         let mut list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        // The counters belong to one process, so a sample from a different PID is a different
-        // series: after a unit restart the unit publishes its new PID, and growth recorded for the
-        // process that has gone says nothing about the session the new one publishes. Keeping it
-        // would let a session that has carried nothing inherit the previous process's exchange as
-        // a data path. `observe::rates` already refuses to compare across a restart; the data-path
-        // claim has to agree with it rather than inherit the old series.
-        if list.back().is_some_and(|last| last.pid != sample.pid) {
-            list.clear();
-        }
         if list
             .back()
             .is_some_and(|last| last.t == sample.t && last.pid == sample.pid)
@@ -297,9 +288,24 @@ impl Ctx {
         list.push_back(sample);
     }
 
+    /// The samples the data-path claim may use: only those of the process the unit publishes now.
+    /// The counters belong to one process, so growth recorded for a process that has restarted away
+    /// says nothing about the session that replaced it. A restart publishes `session.json` before
+    /// the new process has written valid counters, so at that moment there is no process to
+    /// attribute to and no sample is evidence; the previous one's exchange reused as this session's
+    /// data path is exactly the false healthy claim this refuses. `observe::rates` already treats a
+    /// restart as a new series.
     fn traffic_samples(&self) -> Vec<crate::observe::TrafficSample> {
         let list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        list.iter().copied().collect()
+        let current = self
+            .evidence(None)
+            .counters
+            .as_ref()
+            .and_then(|c| c["pid"].as_u64());
+        list.iter()
+            .filter(|sample| Some(sample.pid) == current)
+            .copied()
+            .collect()
     }
 
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
@@ -7342,7 +7348,8 @@ mod tests {
             .expect("a live process to own the new unit's records");
         let new = child.id();
         let now = unix_now();
-        let files = |from_peer: u64, to_peer: u64| {
+        // A restart republishes the session before the new process has written valid counters.
+        let session = || {
             std::fs::write(
                 run.join("session.json"),
                 json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
@@ -7350,6 +7357,8 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
+        };
+        let counters = |from_peer: u64, to_peer: u64| {
             std::fs::write(
                 run.join("counters.json"),
                 json!({"counters_version": 1, "pid": new, "started_unix": now - 4,
@@ -7359,7 +7368,7 @@ mod tests {
             )
             .unwrap();
         };
-        files(100, 50);
+        session();
         let fake_units = Arc::new(AgentFake {
             st: std::sync::Mutex::new(crate::apply::UnitState {
                 active: "unknown".into(),
@@ -7384,7 +7393,31 @@ mod tests {
                 to_peer: b,
             });
         }
+        let refused = async |ctx: &Ctx, why: &str| {
+            let (code, st) = route(&get("/v1/status"), b"", ctx).await;
+            assert_eq!(code, 200);
+            assert_eq!(
+                st["tunnel"]["state"], "session_authorized",
+                "{why}: the new session carried nothing; the old process's exchange is not its data path: {st}"
+            );
+            assert_eq!(
+                st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
+                "{why}: {st}"
+            );
+            assert!(
+                st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"].is_null(),
+                "{why}: {st}"
+            );
+            let (code, d) = post_json(ctx, "/v1/diagnostics").await;
+            assert_eq!(code, 200);
+            assert_eq!(d["verified"], false, "{why}: {d}");
+            assert_ne!(d["highest_passed_tier"], "data_path", "{why}: {d}");
+        };
+        // The new process has not published counters yet: there is nothing to attribute to.
+        refused(&ctx, "before the new counters were written").await;
+
         // The restarted unit has sampled counters since, with no growth of its own.
+        counters(100, 50);
         for t in [now - 5, now - 3] {
             ctx.record_traffic(TrafficSample {
                 t,
@@ -7394,25 +7427,7 @@ mod tests {
             });
         }
 
-        let (code, st) = route(&get("/v1/status"), b"", &ctx).await;
-        assert_eq!(code, 200);
-        assert_eq!(
-            st["tunnel"]["state"], "session_authorized",
-            "the new session carried nothing; the old process's exchange is not its data path: {st}"
-        );
-        assert_eq!(
-            st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
-            "{st}"
-        );
-        assert!(
-            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"].is_null(),
-            "{st}"
-        );
-
-        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
-        assert_eq!(code, 200);
-        assert_eq!(d["verified"], false, "{d}");
-        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        refused(&ctx, "after the new counters were written, without growth").await;
 
         // The restarted process's own exchange is still evidence once it happens.
         ctx.record_traffic(TrafficSample {
