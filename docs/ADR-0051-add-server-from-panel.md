@@ -95,7 +95,7 @@ Evidence: container-free unit tests with the real `openssl` (profile, EKU exclus
 
 ## Addendum: enrollment state machine (F-7)
 
-`src/fleet_enroll.rs` holds the hub-side enrollment rules, pure and unwired: one live offer per node id (max 16), 15 minute TTL, one-time token stored only as a SHA-256 hash, three wrong-token attempts close the offer, a valid token is consumed by the first submit, the CSR must carry a proof bound to the offer nonce and its fingerprint, and a certificate is signed only after the operator types the CSR fingerprint the new server printed. Signing is injected (`fleet_ca::sign` through the root helper), so the module holds no keys. The join listener, the Add-server API and the helper operation are the next slices.
+`src/fleet_enroll.rs` holds the hub-side enrollment rules, pure and unwired: one live offer per node id (max 16), 15 minute TTL, one-time token stored only as a SHA-256 hash, three wrong-token attempts close the offer, a valid token is consumed by the first submit, the CSR must carry a proof bound to the offer nonce and its fingerprint, and a certificate is signed only after the operator types the CSR fingerprint the new server printed. The submitted fingerprint is stored trimmed and lowercased for display and comparison (the proof still binds the exact bytes the node sent), and a blank or whitespace-only fingerprint is refused at submit and closes that offer, so the operator cannot approve without a real fingerprint to compare. Signing is injected (`fleet_ca::sign` through the root helper), so the module holds no keys. The join listener, the Add-server API and the helper operation are the next slices.
 
 ## Addendum: root Fleet helper (M5)
 
