@@ -95,14 +95,10 @@ impl std::fmt::Display for Stage {
 /// `pid` reports the same start. `0` means the field could not be read; readers then refuse the
 /// file (`observe::owned`), which is the conservative direction.
 pub fn process_start() -> u64 {
-    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
-        return 0;
-    };
-    // The command name is parenthesised and may contain spaces or parentheses, so the fields after
-    // it are read from the last `)`; field 3 (`state`) is then the first token.
-    stat.rfind(')')
-        .and_then(|end| stat[end + 1..].split_whitespace().nth(19))
-        .and_then(|ticks| ticks.parse().ok())
+    // The writer and the reader must read field 22 the same way — one parse, in `observe`.
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| crate::observe::start_from_stat(&stat))
         .unwrap_or(0)
 }
 

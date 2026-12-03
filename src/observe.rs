@@ -7,7 +7,9 @@
 //! systemd reports the unit's main PID; only that PID is accepted, and only while the record's
 //! `proc_start` equals the start time the kernel reports for that process now. A PID the unit held
 //! can be reused by an unrelated process after the unit stops, and a record left behind then names
-//! a process that is alive but is not the one that wrote it. Unknown identity attributes nothing.
+//! a process that is alive but is not the one that wrote it. That holds in both directions in time:
+//! an owner looked up before the records were read is not trusted after the fact, and a killed
+//! process that has not been reaped yet is not a running unit. Unknown identity attributes nothing.
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -29,8 +31,35 @@ pub struct Evidence {
     pub udp: Option<Value>,
 }
 
-fn alive(pid: u64) -> bool {
-    pid > 0 && Path::new("/proc").join(pid.to_string()).is_dir()
+/// The fields of one `/proc/<pid>/stat` line after the command name. The name is parenthesised and
+/// may itself contain spaces or parentheses, so the boundary is the last `)`, never the first.
+fn after_name(stat: &str) -> Option<&str> {
+    stat.get(stat.rfind(')')? + 1..)
+}
+
+/// Field 22 of `/proc/<pid>/stat`: the process start time, in clock ticks since boot.
+pub(crate) fn start_from_stat(stat: &str) -> Option<u64> {
+    after_name(stat)?.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Field 3 of `/proc/<pid>/stat`: the process state.
+fn state_from_stat(stat: &str) -> Option<char> {
+    after_name(stat)?.split_whitespace().next()?.chars().next()
+}
+
+/// The start time of the process that holds `pid` now, or `None` when no process can be the unit
+/// behind that PID. A zombie (`Z`) or dead (`X`) entry is not a running unit: a unit killed without
+/// being reaped still answers for its PID and its old start time, so its last records would
+/// otherwise describe a unit that is gone.
+fn live_start(pid: u64) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    if matches!(state_from_stat(&stat), Some('Z' | 'X')) {
+        return None;
+    }
+    start_from_stat(&stat)
 }
 
 fn read_json(dir: &Path, name: &str) -> Option<Value> {
@@ -57,10 +86,7 @@ fn read_json(dir: &Path, name: &str) -> Option<Value> {
 /// carries it names one process and not the next holder of the same PID.
 pub(crate) fn started_ticks(pid: u64) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name is parenthesised and may itself contain spaces or parentheses, so the fields
-    // after it are read from the last `)`; field 3 (`state`) is then the first token.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
+    start_from_stat(&stat)
 }
 
 /// Whether `v` is this unit's own evidence. The caller must know which process the unit's records
@@ -73,19 +99,26 @@ fn owned(v: &Value, owner: Option<&Owner>) -> bool {
     let Some(owner) = owner else {
         return false;
     };
-    let Some(pid) = v["pid"].as_u64().filter(|p| *p == u64::from(owner.pid)) else {
-        return false;
-    };
     let Some(start) = v["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
         return false;
     };
-    owner.start == Some(start) && alive(pid)
+    let Some(pid) = v["pid"].as_u64().filter(|p| *p == u64::from(owner.pid)) else {
+        return false;
+    };
+    // The owner is a snapshot taken before the records were read, and that snapshot is not enough.
+    // A unit killed in between leaves its records behind; once the kernel has handed the PID to
+    // another process, the record's start time still matches the dead owner while the PID now
+    // names a live stranger. So the kernel's answer *now* must repeat the record's own start time,
+    // which also refuses a writer that has died and has not been reaped yet.
+    owner.start == Some(start) && live_start(pid) == Some(start)
 }
 
 /// The process one read attributes records to: the caller's main PID and that PID's start time,
 /// read **once** so every record in the same snapshot is judged against one generation. Reading it
 /// per record would let the unit die and its PID be reused between two checks of one read, and then
-/// the session could match the old process while the counters matched the new one.
+/// the session could match the old process while the counters matched the new one. The snapshot
+/// alone is still not proof: `owned` also requires the kernel to report the same start time for the
+/// PID when the record is checked, so a generation that has ended cannot vouch for its successor.
 pub(crate) struct Owner {
     pid: u32,
     start: Option<u64>,
@@ -349,6 +382,12 @@ mod tests {
         );
         std::fs::write(d.join(SESSION_FILE), "x".repeat(5000)).unwrap();
         assert!(read(&d, Some(me)).session.is_none(), "oversized file");
+        // A record caught half-written is not evidence: it must parse completely before any field
+        // in it is believed, even when the prefix already names this unit's own process.
+        std::fs::write(d.join(HEALTH_FILE), "{\"health_version\":1,\"pid\":").unwrap();
+        assert!(read(&d, Some(me)).health.is_none(), "truncated JSON");
+        std::fs::write(d.join(HEALTH_FILE), "").unwrap();
+        assert!(read(&d, Some(me)).health.is_none(), "empty JSON");
         // The datagram plane's file is gated the same way: version, owner, start time.
         write(
             &d,
@@ -511,6 +550,122 @@ mod tests {
         let _ = before.wait();
         after.kill().unwrap();
         let _ = after.wait();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_start_time_is_read_from_the_last_close_parenthesis_of_a_command_name() {
+        // A command name may contain spaces and parentheses. Field 3 is the state, fields 4-21 follow
+        // it and field 22 (the start time) is the twentieth token after the name.
+        let mut fields = vec!["S".to_owned()];
+        for field in 4..=21 {
+            fields.push(field.to_string());
+        }
+        fields.push("4242".to_owned());
+        let rest = fields.join(" ");
+        // `(a) b (c)` closes at the last `)`, not at the one inside the name.
+        assert_eq!(
+            start_from_stat(&format!("1234 (a) b (c) {rest}")),
+            Some(4242)
+        );
+        assert_eq!(start_from_stat(&format!("1234 (a b) {rest}")), Some(4242));
+        assert_eq!(start_from_stat(&format!("1234 (plain) {rest}")), Some(4242));
+        assert_eq!(start_from_stat("not a stat line"), None);
+        assert_eq!(start_from_stat("12 (name) S 1 2"), None, "short line");
+    }
+
+    /// The kernel state and start time of a PID, read independently of the code under test.
+    fn kernel(pid: u32) -> Option<(char, u64)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        Some((state, fields.nth(18)?.parse().ok()?))
+    }
+
+    /// The owner the reader resolves is a snapshot taken *before* it opens the records. If the unit
+    /// dies in that window and the kernel hands its PID to another process, the record's start time
+    /// still matches the dead owner while the PID now names a live stranger. Identity is the process
+    /// that holds the PID now, not the one the snapshot happened to see.
+    #[test]
+    fn a_stale_owner_snapshot_cannot_vouch_for_the_process_that_holds_the_pid_now() {
+        let mut before = unrelated();
+        let dead_start = ticks(before.id());
+        before.kill().unwrap();
+        let _ = before.wait();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut after = unrelated();
+        let pid = after.id();
+        let live_start = ticks(pid);
+        assert_ne!(
+            live_start, dead_start,
+            "a new generation has a new start time"
+        );
+        // Exactly what a snapshot taken just before the reuse leaves behind: the old generation's
+        // start time beside a PID that a different, live process now holds.
+        let record = json!({"state": "authorized", "pid": pid, "proc_start": dead_start,
+                            "since_unix": unix_now()});
+        assert!(
+            !owned(
+                &record,
+                Some(&Owner {
+                    pid,
+                    start: Some(dead_start)
+                })
+            ),
+            "a snapshot taken before the unit died must not vouch for whoever holds the PID"
+        );
+        // Control: the process that holds the PID publishing its own start time is attributed.
+        let own = json!({"state": "authorized", "pid": pid, "proc_start": live_start,
+                         "since_unix": unix_now()});
+        assert!(owned(
+            &own,
+            Some(&Owner {
+                pid,
+                start: Some(live_start)
+            })
+        ));
+        after.kill().unwrap();
+        let _ = after.wait();
+    }
+
+    /// A killed unit is reaped by systemd almost at once, but not always before the reader looks.
+    /// Until it is reaped it keeps a `/proc` entry of state `Z` and its start time, so liveness
+    /// alone would let its last records describe a unit that is gone.
+    #[test]
+    fn a_killed_but_unreaped_writer_is_not_a_live_unit() {
+        let d = scratch("zombie");
+        let mut child = unrelated();
+        let pid = child.id();
+        write(
+            &d,
+            SESSION_FILE,
+            json!({"state": "authorized", "peer_id": "iran", "pid": pid,
+                   "proc_start": ticks(pid), "since_unix": unix_now()}),
+        );
+        assert!(
+            read(&d, Some(pid)).session.is_some(),
+            "control: a running unit"
+        );
+        child.kill().unwrap();
+        // Do not reap it: the test process is its parent, so the kernel keeps the entry with state
+        // `Z` until `wait`. That is the process the reader must refuse.
+        for _ in 0..100 {
+            if kernel(pid).is_some_and(|(state, _)| state == 'Z') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            kernel(pid).map(|(state, _)| state),
+            Some('Z'),
+            "a zombie is unreaped"
+        );
+        assert!(
+            read(&d, Some(pid)).session.is_none(),
+            "a dead process is not the unit, however long its entry survives"
+        );
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&d);
     }
 
