@@ -660,6 +660,11 @@ done
 #    branch. A sustained flow plus a loss level TCP can recover from keeps the session up.
 #  - probe_loss is the share of sampling intervals that saw retransmissions, so an idle carrier
 #    records few intervals at all. The flow below puts segments in every interval.
+#  - The share also grows one interval per 5 s, because each new sampling interval either does or
+#    does not count. The carrier lives roughly 40-60 s at 30% loss, so the ramp and the lifetime
+#    race each other: at 30% the verdict sometimes appeared only after the session was gone. 25%
+#    keeps every lossy interval counting while extending the carrier's life, and the window is
+#    sampled through 75 s so the verdict has room to appear before the session gives up.
 # The classification threshold is untouched: the unit must still report unavailable for probe
 # loss at or above 50% of sampling intervals.
 echo "TH_LOSS_ARM_START"
@@ -668,13 +673,13 @@ echo "TH_LOSS_ARM_START"
 ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152 8" >"$LOCAL_TMP/loss-load.out" 2>&1 &
 LOSS_LOAD_JOB=$!
 sleep 2
-ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
+ssh_host iran "tc qdisc replace dev lo root netem loss 25% delay 20ms"
 # The probe-loss verdict is transient: once the window saturates the carrier gives up on RTO and
 # the unit truthfully switches to "link is down", which drops the probe-loss reason. Sample the
 # window while it is open and require that at least one sample carried the verdict, instead of
 # depending on where the final read happens to land.
 LOSS_PROBE_OK=0
-for offset in 15 30 45; do
+for offset in 15 30 45 60; do
   sleep 15
   loss_doc="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
   echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(printf '%s' "$loss_doc" | tr '\n' ' ' | cut -c1-320)"
