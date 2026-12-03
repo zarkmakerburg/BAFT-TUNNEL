@@ -29,3 +29,7 @@ Levels are not cumulative claims: a higher level never follows from a lower one.
 - Mocked-API browser run: `scripts/panel-qa/p1-ops.js`.
 - Real agent and real tunnel, local, no LAB hosts: `scripts/panel-qa/p1-real-agent.js` against `baft-tunnel agent` with a real noise-tcp serve and forward pair and a real echo service. This is not a LAB or two-host result.
 - Real two-host LAB: owned by the Reverse and Direct Operations acceptance stages (see PHASE1_IMPLEMENTATION_STATUS.md for run URLs). Not claimed here.
+
+## Data-path attribution
+
+- `counters.json` is one set of byte counters for the whole unit process, so it is evidence about a particular session only while that unit holds exactly one authorized session. With two or more (the pairing flow holds one per peer), the counters cannot say which session relayed the growth: `tunnel.state` stays `session_authorized`, the `data_path` tier reports `unknown` with the session count and the growth time it refused, and diagnostics keep `verified: false`. The raw growth time stays published, so a reader sees what exists and why it proves nothing about the session `session.json` names.
