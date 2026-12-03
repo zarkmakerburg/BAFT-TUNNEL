@@ -294,10 +294,23 @@ impl Ctx {
     }
 
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
-        self.runtime_dir
-            .as_deref()
-            .map(|d| crate::observe::read(d, main_pid))
-            .unwrap_or_default()
+        let Some(dir) = self.runtime_dir.as_deref() else {
+            return crate::observe::Evidence::default();
+        };
+        let mut evidence = crate::observe::read(dir, main_pid);
+        if main_pid.is_none() {
+            // The unit's own main PID is unknown — it is stopped, systemd could not be asked, or the
+            // agent has no `--instance` — so `observe::owned` could only prove that *some* live
+            // process wrote the file. A PID the unit held while it ran can be reused by an unrelated
+            // process after it stops, and the `session.json` it left behind (a `SIGKILL` leaves it;
+            // only a clean stop removes it) would then be reported as this unit's live session:
+            // `session_authorized` / `carrying_traffic`, a passing session tier and a `data_path`
+            // claim. Identity is not established, so no session claim is made. Counters, health and
+            // the datagram plane are left as read: they carry their own `pid` and age, and are
+            // reported as traffic rather than as an identity claim.
+            evidence.session = None;
+        }
+        evidence
     }
 
     fn record_long(&self, sample: Sample, traffic: Option<crate::observe::TrafficSample>) {
@@ -7011,6 +7024,86 @@ mod tests {
     async fn post_json(ctx: &Ctx, path: &str) -> (u16, Value) {
         let head = format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
         route(&head, b"", ctx).await
+    }
+
+    /// A stopped unit leaves `session.json` behind when it is killed. Once its old PID is reused by
+    /// an unrelated live process, liveness alone cannot tie the record to this unit, and systemd
+    /// reports the unit inactive with no main PID. That record must not become this unit's session,
+    /// state or data path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_units_leftover_session_is_not_credited_to_a_recycled_pid() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("recycled-state");
+        let run = state_dir("recycled-run");
+        // A real, live, unrelated process now holds the PID the unit had while it ran.
+        let mut unrelated = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let recycled = unrelated.id();
+        let now = unix_now();
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": recycled, "since_unix": now - 30})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": recycled, "started_unix": now - 60,
+                   "sampled_unix": now, "bytes_from_peer": 100, "bytes_to_peer": 50,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                result: "failed".into(),
+                main_pid: 0,
+                enabled: "enabled".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("stopped".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        // The exchange the agent recorded while the unit was still alive, from that same PID.
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(recycled),
+                from_peer,
+                to_peer,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["tiers"]["unit"]["result"], "inactive");
+        assert_eq!(st["tunnel"]["state"], "down");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"],
+            "not_observed"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["tiers"][4]["id"], "session");
+        assert_eq!(d["tiers"][4]["result"], "unknown");
+        assert_eq!(d["tiers"][5]["id"], "data_path");
+        assert_eq!(d["tiers"][5]["result"], "unknown");
+        assert!(
+            d["highest_passed_tier"].is_null(),
+            "no tier passed on a recycled PID's record: {d}"
+        );
+        assert_eq!(d["verified"], false);
+        unrelated.kill().unwrap();
+        let _ = unrelated.wait();
     }
 
     #[tokio::test]
