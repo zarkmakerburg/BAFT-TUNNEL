@@ -662,9 +662,9 @@ done
 #    records few intervals at all. The flow below puts segments in every interval.
 #  - The share also grows one interval per 5 s, because each new sampling interval either does or
 #    does not count. The carrier lives roughly 40-60 s at 30% loss, so the ramp and the lifetime
-#    race each other: at 30% the verdict sometimes appeared only after the session was gone. 25%
-#    keeps every lossy interval counting while extending the carrier's life, and the window is
-#    sampled through 75 s so the verdict has room to appear before the session gives up.
+#    race each other. 20% loss keeps every lossy interval counting while leaving the carrier more
+#    life than the 30% runs that died near 40 s, and the window is polled every 2 s so the reads
+#    land inside the few seconds where the share is at or above 50% and the carrier is still up.
 # The classification threshold is untouched: the unit must still report unavailable for probe
 # loss at or above 50% of sampling intervals.
 echo "TH_LOSS_ARM_START"
@@ -673,22 +673,27 @@ echo "TH_LOSS_ARM_START"
 ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152 8" >"$LOCAL_TMP/loss-load.out" 2>&1 &
 LOSS_LOAD_JOB=$!
 sleep 2
-ssh_host iran "tc qdisc replace dev lo root netem loss 25% delay 20ms"
+ssh_host iran "tc qdisc replace dev lo root netem loss 20% delay 20ms"
 # The probe-loss verdict is transient: once the window saturates the carrier gives up on RTO and
 # the unit truthfully switches to "link is down", which drops the probe-loss reason. Sample the
 # window while it is open and require that at least one sample carried the verdict, instead of
 # depending on where the final read happens to land.
+# Poll every 2 s: the share crosses 50% within a few seconds of the carrier's own RTO death, and a
+# 15 s cadence can miss the only reads where the verdict is visible. Stop as soon as it is seen.
 LOSS_PROBE_OK=0
-for offset in 15 30 45 60; do
-  sleep 15
+for tick in $(seq 1 60); do
+  sleep 2
+  offset=$((tick * 2))
   loss_doc="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
-  echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(printf '%s' "$loss_doc" | tr '\n' ' ' | cut -c1-320)"
+  if (( tick % 5 == 0 )); then
+    echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(printf '%s' "$loss_doc" | tr '\n' ' ' | cut -c1-320)"
+  fi
   if printf '%s' "$loss_doc" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("state") == "unavailable" and any("probe loss" in r for r in d.get("reasons") or []) else 1)'; then
     LOSS_PROBE_OK=1
     echo "TH_LOSS_VERDICT offset=${offset}s state=unavailable reason=probe-loss"
+    break
   fi
 done
-sleep 15
 LOSS_HEALTH="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
 printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
 LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
