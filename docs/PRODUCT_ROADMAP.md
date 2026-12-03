@@ -572,9 +572,11 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **No privileged operation:** this checkpoint performed no LAB dispatch, SSH, host mutation, merge, release, signing or deployment beyond the already completed GitHub merges #625/#626.
 
-### 2026-12-01 history clock-rollback checkpoint
+### 2026-12-01 update-command tag-normalization checkpoint
 
-The `fix/history-clock-rollback` branch (PR opened against `main`) makes future-dated history buckets non-current evidence: `LongHistory::view` and `alerts` now share `counts_as_current(bucket, now, window)` (`bucket.t <= now && now - bucket.t < window`). A bucket left in the future by a backward clock step stays stored but cannot appear in samples/totals or drive the 1 h/24 h availability alerts until `now` reaches it; a bucket at `now` still counts and a current-minute bucket keeps counting. Scope is `src/history_store.rs` only; no Agent, API or panel change.
+The persisted-history restart candidate remains **blocked on #607**: on `main`, `LongHistory::load` rejects the whole file for a bucket with `b.t > now`, while `view`/`alerts` still lack #607's current-window predicate; accepting the future bucket before #607 lands would expose it as current evidence. No divergent predicate was added.
 
-Local evidence on the branch: history suite 8/8 (both new tests fail on the parent — the stepped-back view counted 2 future probes and 120/30 bytes, and the future bucket raised `availability_1h`), full Rust 514 passed/8 ignored plus 6 protocol tests, `cargo fmt --check` and Clippy pass. This is test-level evidence only: no real clock change, Agent, browser, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed by this checkpoint.
+The independent `fix/update-tag-normalization` branch (PR opened against `main`) canonicalizes the accepted `latest_tag` to exactly `vMAJOR.MINOR.PATCH` before the `/v1/update` display and installer command. The previous code accepted any parseable tag beginning with `v` and interpolated the raw text, so a hand-edited `v01.02.003` produced a noncanonical tag and URL. Missing `v`, double-`v`, prerelease and malformed tags remain rejected.
+
+Local evidence: the endpoint test is red on the parent (`latest_tag` and command both carried `v01.02.003`) and green after the fix; boundary assertions cover canonical, leading-zero, `+`, missing-`v`, double-`v`, prerelease and injection forms. Full Rust 514 passed/8 ignored plus 6 protocol tests; `cargo fmt --check` and Clippy pass. This is test-level evidence only: no network, GitHub API, `update-check.sh`, Agent, panel, LAB or host execution. `main` remains `e3083b63fd9eb228836a682dcbcac0f0f4983e40`; nothing is merged, released or deployed.
 
