@@ -4988,6 +4988,9 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
                     reason,
                     json!({"sessions": shared, "at_unix": at, "window_seconds": DATA_WINDOW_S, "unattributed": true}),
                 );
+                // Its own code: `diag.data_path.unknown` is the no-traffic wording, and traffic was
+                // observed here — the panels would otherwise replace the reason with that claim.
+                t["code"] = json!("diag.data_path.unattributed");
             }
             let mut h = Value::Null;
             for t in &tiers {
@@ -5020,7 +5023,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     for t in &mut tiers {
         if t["id"] == "data_path" && t["params"]["unattributed"] == true {
             t["next"] = json!(
-                "this unit holds more than one session, so its counters cannot show which one relayed the payload: run diagnostics again when one session is authorized on this unit"
+                "the counters of this unit cannot be attributed to one session: run diagnostics again when the unit publishes exactly one authorized session"
             );
             t["next_code"] = json!("diag.next.data_path.attribution");
         }
@@ -8713,6 +8716,10 @@ mod tests {
             .clone();
         assert_eq!(path["result"], "unknown", "{path}");
         assert_eq!(path["params"]["sessions"], 2, "{path}");
+        assert_eq!(
+            path["code"], "diag.data_path.unattributed",
+            "the no-traffic wording would deny the growth this refusal just refused: {path}"
+        );
         assert_eq!(
             path["next_code"], "diag.next.data_path.attribution",
             "the generic 'send traffic' step cannot clear a session-count refusal: {path}"
