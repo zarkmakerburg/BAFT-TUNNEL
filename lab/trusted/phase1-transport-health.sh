@@ -629,10 +629,10 @@ done
 # The classification threshold is untouched: the unit must still report unavailable for probe
 # loss at or above 50% of sampling intervals.
 echo "TH_LOSS_ARM_START"
-ssh_host iran "timeout 150 python3 '$REMOTE_BASE/payload.py' 94371840 '$LOCAL_PORT' 2097152" >"$LOCAL_TMP/loss-load.out" 2>&1 &
+ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152" >"$LOCAL_TMP/loss-load.out" 2>&1 &
 LOSS_LOAD_JOB=$!
 sleep 2
-ssh_host iran "tc qdisc replace dev lo root netem loss 30% delay 20ms"
+ssh_host iran "tc qdisc replace dev lo root netem loss 45% delay 20ms"
 for offset in 15 30 45; do
   sleep 15
   echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json" | tr '\n' ' ' | cut -c1-320)"
