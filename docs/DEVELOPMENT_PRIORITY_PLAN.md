@@ -3,7 +3,7 @@
 تاریخ بازبینی: 2026-12-02 (نسخه اول: 2026-11-30)
 مبنای محصول: نسخه منتشرشده v0.5.0 (`Cargo.toml` = `0.5.0`؛ تگ annotated `v0.5.0` روی `aa6cb43`)؛ `v0.6.0` فقط هدف برنامه‌ریزی است و منتشر نشده.
 مأموریت اجرایی: [Issue #543 — M06 Operational Readiness & Trustworthy Dataplane](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543)
-مبنای وضعیت این برنامه: main در بازبینی مورخ 2026-12-02 با SHA `e3083b63fd9eb228836a682dcbcac0f0f4983e40` (آخرین merge: PR #604). مبنای تاریخی نسخه اول این سند `dbdd453d40e1a6010b2106365f5fd903a5e94349` (2026-11-30) بود. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
+مبنای وضعیت این برنامه: `main` در بازبینی 2026-12-02 با SHA `6fac91639df35cd1fc3a4b86de16f2dfc0840d26` (ادغام PR #626). baselineهای `e3083b6` و `dbdd453` تاریخی‌اند و دیگر مبنای وضعیت زنده نیستند. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
 
 ## تصمیم راهبردی
 
@@ -15,12 +15,14 @@
 
 | مورد | وضعیت واقعی در 2026-12-02 | معنا برای این برنامه |
 |---|---|---|
-| main | `e3083b63fd9eb228836a682dcbcac0f0f4983e40` | مبنای همه بررسی‌ها؛ در این بازبینی هیچ merge انجام نشد |
-| نسخه | `v0.5.0` آخرین release (تگ روی `aa6cb43`) و `Cargo.toml` = `0.5.0` | مسیر `v0.6.0` بدون تغییر باقی است |
-| امنیت وابستگی | `RUSTSEC-2026-0626` روی `snow 0.9.6`؛ رفع در #614 (`snow 0.9.7`، باز و merge‌نشده) | تا merge و اجرای مجدد CI، job الزامی `rust` در هر PR روی مرحله `cargo audit -D warnings` قرمز می‌ماند؛ این قرمزی از diff هیچ PR نمی‌آید |
-| پایش data path | #613 (`observe::last_bidirectional`) باز است و commit امنیتی #614 را روی خود دارد تا CI آن سبز شود | پس از merge شدن #614، diff آن نسبت به main فقط `src/observe.rs` است |
-| Fleet | #445 باز و `mergeable_state=dirty` (تعارض با main زنده) | همگام‌سازی آن حالا پیش‌نیاز است، نه کار تشریفاتی |
-| LAB CRL | پنجره هشدار 2026-12-01 گذشته؛ وضعیت زنده دو میزبان **UNKNOWN (NOT VERIFIED)** | در این بازبینی هیچ بررسی، SSH یا تغییری روی میزبان انجام نشد |
+| main | `6fac91639df35cd1fc3a4b86de16f2dfc0840d26`؛ شاخه protected | چهار اجرای push روی همین SHA: phase0، phase1-rust، Same-SHA package/signature و CodSpeed همگی SUCCESS؛ runها در §9.16 Roadmap ثبت شده‌اند |
+| نسخه | `v0.5.0` آخرین release (تگ روی `aa6cb43`) و `Cargo.toml` = `0.5.0` | `v0.6.0` فقط هدف برنامه‌ریزی است؛ هیچ release جدیدی از این checkpoint نتیجه نمی‌شود |
+| امنیت وابستگی | #614 (`snow 0.9.7` برای رفع `RUSTSEC-2026-0626`) merged؛ #613 (`observe::last_bidirectional`) نیز merged | مانع قبلی audit از main رفع شده؛ وضعیت هر PR باز باید با CI همان head سنجیده شود |
+| صحت زمان/شواهد | #610 (future-dated health → unknown) merged؛ #611/#607/#609/#612 هنوز open | موارد باز مستقل‌اند و تا merge/CI دقیقاً همان وضعیت باز را دارند |
+| UDP status/counters | #620–#623 merged؛ publisher status، frozen-sample refusal و counter truthfulness در main هستند | رفتار افزایشی است؛ UDP همچنان Preview، Direct-only و opt-in است و path performance را اثبات نمی‌کند |
+| heavy-loss harness | #625 و #626 merged؛ arm تزریق heavy-loss و اصلاح quoting در `lab/trusted/phase1-transport-health.sh` روی main است | وجود harness و CI سبز، اجرای واقعی این arm روی دو میزبان نیست؛ نتیجه LAB برای این سناریو **UNKNOWN (NOT VERIFIED)** |
+| Fleet | #445 باز؛ stack باید با main زنده reconcile شود و recovery gap خودش را ببندد | پیش از پذیرش، mergeability و تست اختصاصی Fleet دوباره بررسی شود |
+| LAB CRL | هشدار انقضای حدود 2026-12-01 گذشته؛ وضعیت زنده دو میزبان **UNKNOWN (NOT VERIFIED)** | در این بازبینی هیچ SSH یا تغییری روی میزبان انجام نشد؛ renewal/push فقط با مجوز task-specific |
 
 ## اولویت صفر — سلامت پیش‌نیازهای LAB (فوری و مسدودکننده)
 
@@ -73,8 +75,8 @@
 - همگام‌سازی README، quickstart فارسی، ARCHITECTURE، Roadmap، Release docs و همین برنامه با کد و نسخه واقعی.
 - تفکیک دقیق Stable، Preview و Experimental.
 - تعیین تکلیف ناسازگاری metadata مجوز بین ریشه پروژه (proprietary/All Rights Reserved) و `panel-react` (AGPL-3.0-only) پیش از توزیع.
-- پس از اولویت‌های Core و React، PR #445 را با main زنده همگام و مسیر expired-offer / queue-restart recovery را رفع کن؛ سپس پذیرش اختصاصی Fleet دو‌سروری اجرا شود. در 2026-12-02 این PR با main (`e3083b6`) تعارض دارد و `mergeable_state=dirty` است، پس همگام‌سازی پیش‌نیاز پذیرش Fleet است.
-- PR #498 در 2026-11-30 merge شد و فقط یک قابلیت دستی است؛ این برنامه مجوز dispatch یا استفاده روی میزبان واقعی را صادر نمی‌کند.
+- پس از اولویت‌های Core و React، PR #445 را با main زنده همگام و مسیر expired-offer / queue-restart recovery را رفع کن؛ سپس پذیرش اختصاصی Fleet دو‌سروری اجرا شود. وضعیت mergeability آن باید روی head و base زنده دوباره خوانده شود؛ گزارش تعارض قدیمی روی `e3083b6` به‌تنهایی وضعیت فعلی را اثبات نمی‌کند.
+- PR #498 با merge commit `139e3649` ادغام شده و قابلیت آن همچنان دستی است؛ این برنامه مجوز dispatch یا استفاده روی میزبان واقعی را صادر نمی‌کند.
 
 ## اولویت ۵ — ممیزی مستقل و آمادگی امنیتی
 
