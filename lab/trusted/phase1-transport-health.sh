@@ -234,6 +234,27 @@ for side in iran abroad; do
   done
 done
 
+# The heavy-loss arm installs netem on Iran's loopback. A run that is cancelled, killed or that
+# loses its runner after injection can leave that qdisc behind, and a lossy loopback then breaks
+# every later run in a way that looks like a WAN fault: the TCP connect to the abroad serve succeeds
+# (that leg is not on lo) but the tunnel's TLS handshake, whose bytes cross 127.0.0.1 twice through
+# the relay, times out at both ends and only occasionally completes. Remove only netem from lo,
+# which is the one qdisc this harness itself installs, and record the baseline either way.
+for side in iran abroad; do
+  loopback_qdisc="$(ssh_host "$side" "tc qdisc show dev lo")"
+  echo "TH_LOOPBACK_QDISC host=$side baseline=$(printf '%s' "$loopback_qdisc" | tr '\n' ';')"
+  if printf '%s\n' "$loopback_qdisc" | grep -q 'netem'; then
+    echo "TH_LOOPBACK_QDISC_STALE host=$side action=clear"
+    ssh_host "$side" "tc qdisc del dev lo root"
+    loopback_qdisc="$(ssh_host "$side" "tc qdisc show dev lo")"
+    if printf '%s\n' "$loopback_qdisc" | grep -q 'netem'; then
+      echo "stale netem on lo survived cleanup: host=$side" >&2
+      exit 2
+    fi
+    echo "TH_LOOPBACK_QDISC_CLEAN host=$side value=$(printf '%s' "$loopback_qdisc" | tr '\n' ';')"
+  fi
+done
+
 # Build tiny trusted echo and payload fixtures; neither reads nor receives SSH credentials.
 cat > "$LOCAL_TMP/echo.py" <<'PY'
 import json, os, socket, sys, threading
@@ -541,13 +562,26 @@ print("TH_STATE side=%s label=%s %s" % (side, label, doc.get("state")))
 ' "$side" "$label" "$pid"
 }
 
-# 1. The data path must work first.
+# 1. The data path must work first. Each failed attempt keeps its payload output, so a timeout,
+# truncated echo or refused forwarder is distinguishable instead of collapsing into one message.
 ok=0
+last_payload_output=''
 for attempt in {1..15}; do
-  if ssh_host iran "timeout 40 python3 '$REMOTE_BASE/payload.py' $PAYLOAD '$LOCAL_PORT' 0" 2>&1 | grep -Eq "^DATA_PATH_OK bytes=$PAYLOAD sha256=[0-9a-f]{64} "; then ok=1; break; fi
+  if attempt_output="$(ssh_host iran "timeout 40 python3 '$REMOTE_BASE/payload.py' $PAYLOAD '$LOCAL_PORT' 0" 2>&1)" \
+    && printf '%s\n' "$attempt_output" | grep -Eq "^DATA_PATH_OK bytes=$PAYLOAD sha256=[0-9a-f]{64} "; then
+    ok=1
+    break
+  fi
+  last_payload_output="$attempt_output"
+  echo "TH_DATA_PATH_ATTEMPT attempt=$attempt ready=0 output=$(printf '%s' "$attempt_output" | tr '\n' ';' | cut -c1-200)"
   sleep 2
 done
-(( ok )) || { echo 'data path never came up' >&2; exit 1; }
+if (( ! ok )); then
+  echo "TH_DATA_PATH_LAST output=${last_payload_output:-none}" >&2
+  echo "TH_ECHO_STATS $(ssh_host abroad "cat '$ECHO_STATE/stats.json'" 2>/dev/null || printf '%s' unavailable)" >&2
+  echo 'data path never came up' >&2
+  exit 1
+fi
 
 # 2. Paced traffic (1 MiB/s for 30 s) so the 5 s kernel TCP_INFO sampler sees busy intervals; read health under load.
 ssh_host iran "timeout 120 python3 '$REMOTE_BASE/payload.py' 31457280 '$LOCAL_PORT' 1048576" >"$LOCAL_TMP/load.out" 2>&1 &
