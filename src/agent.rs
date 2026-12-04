@@ -6112,6 +6112,79 @@ mod tests {
         let _ = other.wait();
     }
 
+    /// A stopped unit leaves `session.json` behind when it is killed. systemd then reports it
+    /// inactive with no main PID, so even a record that would match a live writer — here the PID the
+    /// unit had, now held by an unrelated process — must not become this unit's session, state or
+    /// data path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_units_leftover_session_is_not_credited_to_a_recycled_pid() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("recycled-state");
+        let run = state_dir("recycled-run");
+        let mut unrelated = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let recycled = unrelated.id();
+        let start = proc_start(recycled);
+        let now = unix_now();
+        // The record names a PID that is live right now and the start time the kernel reports for
+        // it, so liveness alone would credit it; only the missing main PID refuses it.
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": recycled, "proc_start": start,
+                   "since_unix": now - 30})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": recycled, "proc_start": start,
+                   "started_unix": now - 60, "sampled_unix": now,
+                   "bytes_from_peer": 100, "bytes_to_peer": 50,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("stopped".into()), Some(run.clone()))
+            .with_units(units_with(0, "inactive"), state.clone());
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(recycled),
+                proc_start: start,
+                from_peer,
+                to_peer,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["tiers"]["unit"]["result"], "inactive");
+        assert_eq!(st["tunnel"]["state"], "down");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"],
+            "not_observed"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["tiers"][4]["id"], "session");
+        assert_eq!(d["tiers"][4]["result"], "unknown");
+        assert_eq!(d["tiers"][5]["id"], "data_path");
+        assert_eq!(d["tiers"][5]["result"], "unknown");
+        assert!(
+            d["highest_passed_tier"].is_null(),
+            "no tier passed on a recycled PID's record: {d}"
+        );
+        assert_eq!(d["verified"], false);
+
+        unrelated.kill().unwrap();
+        let _ = unrelated.wait();
+    }
+
     /// A PID the unit held before a `SIGKILL` can be reused. The leftover records then name a live
     /// process, but one that started after they were written, so they cannot describe this unit —
     /// and once the restarted unit publishes its own records the surfaces recover on their own.

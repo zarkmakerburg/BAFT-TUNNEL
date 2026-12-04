@@ -148,6 +148,12 @@ pub fn read(dir: &Path, expected_pid: Option<u32>) -> Evidence {
     let owner = owner_of(expected_pid);
     let o = owner.as_ref();
     Evidence {
+        // The session record is an identity claim: it is evidence only when the reader knows which
+        // process must have written it. `owned` fails closed without the unit's main PID — and,
+        // unlike liveness alone, it also requires that process's kernel start time — because
+        // `session.json` outlives a `SIGKILL`ed unit, and a recycled PID would otherwise become
+        // this unit's `session_authorized` / `carrying_traffic`, a passing session tier and a
+        // `data_path` claim. Counters, health and the datagram plane are judged the same way.
         session: read_json(dir, SESSION_FILE).filter(|v| v["state"] == "authorized" && owned(v, o)),
         counters: read_json(dir, COUNTERS_FILE)
             .filter(|v| v["counters_version"] == 1 && owned(v, o)),
