@@ -66,7 +66,10 @@ the same suite runs **678 passed / 0 failed / 8 ignored** — #599 adds one test
 production behavior; everything else in this table still holds there. `verify/rc-plus-597` adds #597 on top of
 that branch: Rust stays at 678 (the PR is panel and docs only), the panel runs **93 passed / 0 failed**
 (84 + 8 enrollment + 1 doc-claim check) and serves a rebuilt bundle (`app.js` 387,749 B); every gate in
-this table was re-run there and passed.
+this table was re-run there and passed. `verify/rc-plus-602` then adds #602 (the shared fail-closed
+systemd resolver): Rust runs **692 passed / 0 failed / 8 ignored** (+14 resolver and policy tests) and the
+same seven harnesses pass; #602's own `scripts/pki/test-systemd-dropin-precedence.sh` needs systemd 249, so it
+is CI-only evidence here — this host has no `systemd` binary, and the script exits 127 rather than hanging.
 
 CI and local results are not LAB evidence. No host was contacted for this record.
 
