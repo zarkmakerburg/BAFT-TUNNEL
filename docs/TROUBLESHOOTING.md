@@ -61,6 +61,15 @@
 - Check the configured destination and port on both nodes. The remote peer cannot choose an arbitrary destination.
 - A session without bidirectional payload evidence is not a passing data path.
 
+### The datagram plane reads unknown
+
+- `unknown` with `configured: true` means the unit published no `udp.json`: check `systemctl is-active baft-tunnel@NAME`, then that the instance's `RUNTIME_DIRECTORY` still holds `udp.json` and its `pid` matches `MainPID`.
+- A sample whose `age_s` keeps growing, or a `publisher.state` of `dead`, means the writer — not the plane — is in trouble: check `journalctl -u baft-tunnel@NAME` for `could not publish udp.json` / `publisher stopped unexpectedly`, and the runtime directory (disk full, read-only mount, permissions). The last published state is not current evidence, so do not read its counters as live.
+- A binary published before `v0.5.0` does not publish the file at all; a binary built without `--features udp-carrier` cannot serve the plane. Neither case is a fault in the tunnel.
+- `not-configured` is not an error: it means this node's config has no `udp` block, so no datagram socket is bound and no endpoint is opened.
+- Once it reads `listening` or `serving`, a nonzero `dropped_oversize` points at the sender (payload above 1181 bytes); `dropped_no_session` at traffic arriving before the session came up; `dropped_malformed` at something that is not this plane's framing. The counters are datagrams, not bytes, and are not a throughput measurement.
+- A counter listed in `not_applicable` cannot move in this node's mode: `dropped_rate` stays `0` on a `forward` node (no token bucket there) and `dropped_no_session` stays `0` on a `serve` node (no datagram path before a session). A zero in those is not a sign of healthy traffic — and not a fault.
+
 ### Integrity is Unknown
 
 This is expected in ordinary product diagnostics. The current diagnostics API does not perform an authenticated payload-integrity challenge; do not relabel a successful TCP probe or session as integrity PASS. U7 separately verified 64 KiB and approximately 2 MiB payload hashes in the trusted LAB. B2 (an in-product integrity probe) remains future work.

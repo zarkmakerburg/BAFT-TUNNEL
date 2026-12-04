@@ -119,7 +119,7 @@ diagnose() {
   ssh_host "$side" "journalctl --no-pager -n 100 -u '$(tunnel_unit_for "$side")' -u '$(agent_unit_for "$side")' -u '$ECHO_UNIT' 2>/dev/null || true; ss -lntp || true" || true
 }
 cleanup() {
-  local rc=$? prepared units extra_active
+  local rc=$? prepared units extra_unit ready attempt
   trap - EXIT
   for side in iran abroad; do
     prepared=0
@@ -128,25 +128,46 @@ cleanup() {
     if (( prepared )); then
       if (( rc != 0 )); then diagnose "$side"; fi
       units="'$(agent_unit_for "$side")' '$(tunnel_unit_for "$side")'"
-      [[ "$side" == abroad ]] && units="$units '$ECHO_UNIT'"
-      [[ "$side" == iran ]] && units="$units '$RELAY_UNIT'"
-      extra_active=""
+      extra_unit=""
       if [[ "$side" == abroad ]]; then
-        extra_active=" || systemctl is-active --quiet '$ECHO_UNIT'"
+        units="$units '$ECHO_UNIT'"
+        extra_unit="$ECHO_UNIT"
       else
-        extra_active=" || systemctl is-active --quiet '$RELAY_UNIT'"
+        units="$units '$RELAY_UNIT'"
+        extra_unit="$RELAY_UNIT"
       fi
-      if ! ssh_host "$side" "
-        systemctl stop $units 2>/dev/null || true
-        sleep 1
-        if systemctl is-active --quiet '$(agent_unit_for "$side")' || systemctl is-active --quiet '$(tunnel_unit_for "$side")' $extra_active; then
-          echo 'LAB units remain active; preserving their runtime files' >&2
-          exit 1
+      # The loss qdisc is removed from the runner side, before any strict check below can abort
+      # cleanup: a nested ssh_host call inside the remote command string never executes, which is
+      # how a failed arm leaked netem on lo and poisoned the following runs.
+      if [[ "$side" == iran ]]; then
+        ssh_host "$side" "if tc qdisc show dev lo | grep -q netem; then tc qdisc del dev lo root; fi" || true
+      fi
+      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true"; then
+        echo "could not stop LAB units on $side; temporary files were preserved" >&2
+        rc=1
+        continue
+      fi
+      # systemd removes a transient unit's RuntimeDirectory asynchronously; wait for both the unit
+      # and the directory instead of failing on the first second.
+      ready=0
+      for attempt in {1..20}; do
+        if ssh_host "$side" "
+          if systemctl is-active --quiet '$(agent_unit_for "$side")'; then exit 1; fi
+          if systemctl is-active --quiet '$(tunnel_unit_for "$side")'; then exit 1; fi
+          if systemctl is-active --quiet '$extra_unit'; then exit 1; fi
+          test ! -e '/run/baft-tunnel/$INSTANCE'
+        "; then
+          ready=1
+          break
         fi
-        test ! -e '/run/baft-tunnel/$INSTANCE' || { echo 'systemd runtime directory remains; preserving files' >&2; exit 1; }
-        systemctl reset-failed $units 2>/dev/null || true
-        rm -rf '$REMOTE_BASE'
-      "; then
+        sleep 1
+      done
+      if (( ! ready )); then
+        echo "LAB units or the systemd runtime directory remain on $side; temporary files were preserved" >&2
+        rc=1
+        continue
+      fi
+      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
         echo "LAB cleanup incomplete on $side; temporary files were preserved" >&2
         rc=1
       fi
@@ -173,6 +194,7 @@ for side in iran abroad; do
     test "$(uname -m)" = x86_64
     command -v timeout >/dev/null
     command -v findmnt >/dev/null
+    command -v tc >/dev/null
     test -d /opt && test ! -L /opt
     test \$(stat -c '%U:%G' /opt) = root:root
     opt_mode=\$(stat -c '%a' /opt)
@@ -229,6 +251,27 @@ for side in iran abroad; do
   done
 done
 
+# The heavy-loss arm installs netem on Iran's loopback. A run that is cancelled, killed or that
+# loses its runner after injection can leave that qdisc behind, and a lossy loopback then breaks
+# every later run in a way that looks like a WAN fault: the TCP connect to the abroad serve succeeds
+# (that leg is not on lo) but the tunnel's TLS handshake, whose bytes cross 127.0.0.1 twice through
+# the relay, times out at both ends and only occasionally completes. Remove only netem from lo,
+# which is the one qdisc this harness itself installs, and record the baseline either way.
+for side in iran abroad; do
+  loopback_qdisc="$(ssh_host "$side" "tc qdisc show dev lo")"
+  echo "TH_LOOPBACK_QDISC host=$side baseline=$(printf '%s' "$loopback_qdisc" | tr '\n' ';')"
+  if printf '%s\n' "$loopback_qdisc" | grep -q 'netem'; then
+    echo "TH_LOOPBACK_QDISC_STALE host=$side action=clear"
+    ssh_host "$side" "tc qdisc del dev lo root"
+    loopback_qdisc="$(ssh_host "$side" "tc qdisc show dev lo")"
+    if printf '%s\n' "$loopback_qdisc" | grep -q 'netem'; then
+      echo "stale netem on lo survived cleanup: host=$side" >&2
+      exit 2
+    fi
+    echo "TH_LOOPBACK_QDISC_CLEAN host=$side value=$(printf '%s' "$loopback_qdisc" | tr '\n' ';')"
+  fi
+done
+
 # Build tiny trusted echo and payload fixtures; neither reads nor receives SSH credentials.
 cat > "$LOCAL_TMP/echo.py" <<'PY'
 import json, os, socket, sys, threading
@@ -263,48 +306,82 @@ PY
 cat > "$LOCAL_TMP/payload.py" <<'PY'
 import hashlib, socket, sys, threading, time
 size, port, rate = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])  # rate in bytes/second, 0 = unpaced
-payload = bytes((i * 7 + i // 251) % 256 for i in range(size))
-end = time.monotonic() + 40
-while True:
+# Parallel streams keep segments in flight in every sampling interval. A single socket spends
+# most of a heavily lossy interval in RTO backoff with nothing to retransmit, so the probe
+# window sees intervals without retransmissions even though the path really is losing packets.
+streams = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+if streams < 1:
+    streams = 1
+per_stream = size // streams
+payload = bytes((i * 7 + i // 251) % 256 for i in range(per_stream))
+results = [None] * streams
+
+def run_stream(index):
+    end = time.monotonic() + 40
+    while True:
+        try:
+            stream = socket.create_connection(("127.0.0.1", port), timeout=2)
+            break
+        except OSError as error:
+            if time.monotonic() >= end:
+                results[index] = (None, f"CONNECT_FAILED error={error}", 0.0)
+                return
+            time.sleep(.5)
+    stream.settimeout(120)
+    received = bytearray()
+    def reader():
+        try:
+            while len(received) < per_stream:
+                part = stream.recv(65536)
+                if not part:
+                    break
+                received.extend(part)
+        except OSError:
+            pass
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    start = time.monotonic()
+    sent = 0
+    chunk = 16384
+    stream_rate = rate / streams if rate else 0
     try:
-        stream = socket.create_connection(("127.0.0.1", port), timeout=2)
-        break
-    except OSError:
-        if time.monotonic() >= end:
-            raise
-        time.sleep(.5)
-stream.settimeout(120)
-received = bytearray()
-def reader():
-    try:
-        while len(received) < size:
-            part = stream.recv(65536)
-            if not part:
-                break
-            received.extend(part)
-    except OSError:
-        pass
-thread = threading.Thread(target=reader, daemon=True)
-thread.start()
-start = time.monotonic()
-sent = 0
-chunk = 16384
-try:
-    while sent < size:
-        stream.sendall(payload[sent:sent + chunk])
-        sent += min(chunk, size - sent)
-        if rate:
-            ahead = sent / rate - (time.monotonic() - start)
-            if ahead > 0:
-                time.sleep(ahead)
-except OSError as error:
-    print(f"SEND_FAILED sent={sent} error={error}")
-thread.join(timeout=120)
-elapsed = time.monotonic() - start
-if bytes(received) != payload:
-    print(f"PAYLOAD_MISMATCH received={len(received)} expected={size} secs={elapsed:.1f}")
+        while sent < per_stream:
+            stream.sendall(payload[sent:sent + chunk])
+            sent += min(chunk, per_stream - sent)
+            if stream_rate:
+                ahead = sent / stream_rate - (time.monotonic() - start)
+                if ahead > 0:
+                    time.sleep(ahead)
+    except OSError as error:
+        results[index] = (None, f"SEND_FAILED sent={sent} error={error}", 0.0)
+        return
+    thread.join(timeout=120)
+    elapsed = time.monotonic() - start
+    if bytes(received) != payload:
+        results[index] = (None, f"PAYLOAD_MISMATCH received={len(received)} expected={per_stream} secs={elapsed:.1f}", elapsed)
+        return
+    results[index] = (hashlib.sha256(bytes(received)).hexdigest(), None, elapsed)
+
+if streams == 1:
+    run_stream(0)
+    if results[0][1]:
+        print(results[0][1])
+        raise SystemExit(1)
+    print(f"DATA_PATH_OK bytes={per_stream} sha256={results[0][0]} secs={results[0][2]:.1f}")
+    raise SystemExit(0)
+
+workers = [threading.Thread(target=run_stream, args=(i,)) for i in range(streams)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+failed = [msg for _, msg, _ in results if msg]
+if failed:
+    for msg in failed:
+        print(msg)
     raise SystemExit(1)
-print(f"DATA_PATH_OK bytes={len(received)} sha256={hashlib.sha256(received).hexdigest()} secs={elapsed:.1f}")
+combined = hashlib.sha256(b"".join(bytes.fromhex(digest) for digest, _, _ in results)).hexdigest()
+print(f"DATA_PATH_OK bytes={per_stream * streams} sha256={combined} secs={max(elapsed for _, _, elapsed in results):.1f}")
 PY
 # Loopback relay between the Iran forwarder and the abroad server. SIGUSR1 closes every relayed
 # connection (a clean TCP cut of the path); the relay keeps listening so the forwarder can redial.
@@ -536,13 +613,26 @@ print("TH_STATE side=%s label=%s %s" % (side, label, doc.get("state")))
 ' "$side" "$label" "$pid"
 }
 
-# 1. The data path must work first.
+# 1. The data path must work first. Each failed attempt keeps its payload output, so a timeout,
+# truncated echo or refused forwarder is distinguishable instead of collapsing into one message.
 ok=0
+last_payload_output=''
 for attempt in {1..15}; do
-  if ssh_host iran "timeout 40 python3 '$REMOTE_BASE/payload.py' $PAYLOAD '$LOCAL_PORT' 0" 2>&1 | grep -Eq "^DATA_PATH_OK bytes=$PAYLOAD sha256=[0-9a-f]{64} "; then ok=1; break; fi
+  if attempt_output="$(ssh_host iran "timeout 40 python3 '$REMOTE_BASE/payload.py' $PAYLOAD '$LOCAL_PORT' 0" 2>&1)" \
+    && printf '%s\n' "$attempt_output" | grep -Eq "^DATA_PATH_OK bytes=$PAYLOAD sha256=[0-9a-f]{64} "; then
+    ok=1
+    break
+  fi
+  last_payload_output="$attempt_output"
+  echo "TH_DATA_PATH_ATTEMPT attempt=$attempt ready=0 output=$(printf '%s' "$attempt_output" | tr '\n' ';' | cut -c1-200)"
   sleep 2
 done
-(( ok )) || { echo 'data path never came up' >&2; exit 1; }
+if (( ! ok )); then
+  echo "TH_DATA_PATH_LAST output=${last_payload_output:-none}" >&2
+  echo "TH_ECHO_STATS $(ssh_host abroad "cat '$ECHO_STATE/stats.json'" 2>/dev/null || printf '%s' unavailable)" >&2
+  echo 'data path never came up' >&2
+  exit 1
+fi
 
 # 2. Paced traffic (1 MiB/s for 30 s) so the 5 s kernel TCP_INFO sampler sees busy intervals; read health under load.
 ssh_host iran "timeout 120 python3 '$REMOTE_BASE/payload.py' 31457280 '$LOCAL_PORT' 1048576" >"$LOCAL_TMP/load.out" 2>&1 &
@@ -558,7 +648,65 @@ for st in "$LOAD_STATE_IRAN" "$LOAD_STATE_ABROAD"; do
   [[ "$st" == healthy || "$st" == authenticated || "$st" == degraded ]] || { echo "unexpected health state under load: $st" >&2; exit 1; }
 done
 
-# 3. Negative control: stop the carrier relay; the forwarder must leave healthy/authenticated.
+# 3. Heavy-loss arm: put packet loss on the Iran loopback (forwarder <-> relay) so the carrier
+# socket's probe window fills with retransmitting intervals. ADR-0041 says heavy loss outranks a
+# stale RTT sample: the link must be reported unavailable with a probe-loss reason, not healthy
+# or "quality unknown".
+#
+# Two details decide whether this arm can reach that verdict at all:
+#  - The verdict needs ten 5 s probe intervals, so the carrier must stay authenticated for ~50 s.
+#    Dropping 60% while the carrier is idle kills the Yamux session on RTO at ~43 s, and the unit
+#    then truthfully reports "link is down" (the negative control below), never the probe-loss
+#    branch. A sustained flow plus a loss level TCP can recover from keeps the session up.
+#  - probe_loss is the share of sampling intervals that saw retransmissions, so an idle carrier
+#    records few intervals at all. The flow below puts segments in every interval.
+#  - The share also grows one interval per 5 s, because each new sampling interval either does or
+#    does not count. The carrier lives roughly 40-60 s at 30% loss, so the ramp and the lifetime
+#    race each other. 20% loss keeps every lossy interval counting while leaving the carrier more
+#    life than the 30% runs that died near 40 s, and the window is polled every 2 s so the reads
+#    land inside the few seconds where the share is at or above 50% and the carrier is still up.
+# The classification threshold is untouched: the unit must still report unavailable for probe
+# loss at or above 50% of sampling intervals.
+echo "TH_LOSS_ARM_START"
+# Eight parallel streams: with one socket most intervals sit in RTO backoff with nothing in
+# flight, so they never count as retransmitting intervals and the share stalls near 40%.
+ssh_host iran "timeout 240 python3 '$REMOTE_BASE/payload.py' 134217728 '$LOCAL_PORT' 2097152 8" >"$LOCAL_TMP/loss-load.out" 2>&1 &
+LOSS_LOAD_JOB=$!
+sleep 2
+ssh_host iran "tc qdisc replace dev lo root netem loss 20% delay 20ms"
+# The probe-loss verdict is transient: once the window saturates the carrier gives up on RTO and
+# the unit truthfully switches to "link is down", which drops the probe-loss reason. Sample the
+# window while it is open and require that at least one sample carried the verdict, instead of
+# depending on where the final read happens to land.
+# Poll every 2 s: the share crosses 50% within a few seconds of the carrier's own RTO death, and a
+# 15 s cadence can miss the only reads where the verdict is visible. Stop as soon as it is seen.
+LOSS_PROBE_OK=0
+for tick in $(seq 1 60); do
+  sleep 2
+  offset=$((tick * 2))
+  loss_doc="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
+  if (( tick % 5 == 0 )); then
+    echo "TH_LOSS_PROGRESS offset=${offset}s doc=$(printf '%s' "$loss_doc" | tr '\n' ' ' | cut -c1-320)"
+  fi
+  if printf '%s' "$loss_doc" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("state") == "unavailable" and any("probe loss" in r for r in d.get("reasons") or []) else 1)'; then
+    LOSS_PROBE_OK=1
+    echo "TH_LOSS_VERDICT offset=${offset}s state=unavailable reason=probe-loss"
+    break
+  fi
+done
+LOSS_HEALTH="$(ssh_host iran "cat /run/baft-tunnel/$INSTANCE/health.json")"
+printf '%s\n' "$LOSS_HEALTH" | tee "$LOCAL_TMP/h-iran-loss.out"
+LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+LOSS_PROBE="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("probe_loss"))')"
+LOSS_REASONS="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("reasons")))')"
+echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_REASONS observed_probe_verdict=$LOSS_PROBE_OK"
+[[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
+(( LOSS_PROBE_OK )) || { echo 'heavy loss never reported unavailable for probe loss' >&2; exit 1; }
+ssh_host iran "tc qdisc del dev lo root" || true
+wait "$LOSS_LOAD_JOB" || true
+cat "$LOCAL_TMP/loss-load.out" || true
+sleep 30
+# 4. Negative control: stop the carrier relay; the forwarder must leave healthy/authenticated.
 echo "TH_FAILURE_INJECTED unit=$RELAY_UNIT"
 ssh_host iran "systemctl stop '$RELAY_UNIT'"
 LEFT=0
@@ -572,5 +720,5 @@ done
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD after_cut=$state"
-echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD after_cut=$state"
+echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"
+echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"

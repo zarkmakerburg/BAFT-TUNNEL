@@ -129,8 +129,13 @@ grep -F "'\$REMOTE_DIR/ap-echo.log'" "$auto_pair" >/dev/null
 grep -F 'journalctl -u baft-tunnel@' "$auto_pair" >/dev/null
 grep -F 'AUTO_PAIR_CLEANUP_HOST side=$side result=pass' "$auto_pair" >/dev/null
 grep -F 'ap_cleanup "$ap_status"' "$auto_pair" >/dev/null
+grep -F 'auto-pair teardown failed; refusing to start the next round' "$auto_pair" >/dev/null
 grep -F 'ap_cleanup_status=$?; if (( ap_status == 0 && ap_cleanup_status != 0 ))' "$auto_pair" >/dev/null
 grep -F 'echo2.log agent.log' "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
 grep -F 'E2E_REMOTE_TMP_CLEANUP side=$side result=pass' "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
+grep -F 'E2E_REMOTE_TMP_STATE=already_absent' "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
+grep -F "pkill -TERM -f" "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
+grep -F 'LAB port preflight failed on side=$side' "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
+grep -F 'side={side}' "$root/lab/real-hosts/phase1-two-host-e2e.sh" >/dev/null
 
 echo 'Phase 1 two-host E2E orchestration tests: PASS (mock SSH/SCP only; no network connections made)'

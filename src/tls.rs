@@ -237,7 +237,7 @@ fn normalize_legacy_p256_sec1(explicit_der: &[u8]) -> Result<Vec<u8>> {
     der_encode(0x30, &content)
 }
 
-fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+pub(crate) fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
     let file =
         File::open(path).with_context(|| format!("open private key file {}", path.display()))?;
     let key =

@@ -56,6 +56,7 @@ mod resume_tunnel;
 mod resume_wire;
 #[allow(dead_code)] // manifest API is consumed by packaging and the registry (ADR-0020)
 mod runtime_host;
+mod security_cli;
 mod session_status;
 mod setup;
 mod setup_helper;
@@ -70,6 +71,8 @@ mod udp_carrier;
 #[cfg(all(test, feature = "udp-carrier"))]
 #[allow(dead_code)] // Gate-(d) harness: test-only, so no default build or test list changes.
 mod udp_carrier_bench;
+#[cfg(feature = "udp-carrier")]
+mod udp_relay;
 
 use anyhow::{Context, Result, bail};
 use authorization::ConnectionDirection;
@@ -147,6 +150,20 @@ enum Command {
         /// Permit a non-loopback --listen address (unauthenticated local clients can then use the tunnel).
         #[arg(long)]
         allow_non_loopback_listen: bool,
+    },
+    /// Trust state of the local agent's engine, read-only: the certificate and CRL states the agent
+    /// publishes on `GET /v1/security`, with the seconds it reports. Exits 0 healthy or warning,
+    /// 1 when a state needs action now, 2 when the agent did not publish a state this build reads.
+    Security {
+        /// Local agent origin; must be loopback.
+        #[arg(long, default_value = policy_cli::DEFAULT_AGENT)]
+        agent: String,
+        /// Agent token file (default: the installed agent's token).
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// Machine-readable output: the agent's object plus this command's ranking.
+        #[arg(long)]
+        json: bool,
     },
     /// Read-only checks of one config file on this host (PASS/WARNING/FAIL/UNKNOWN).
     Doctor {
@@ -707,6 +724,7 @@ async fn run() -> Result<()> {
             max_streams,
         } => {
             let config = config::RuntimeConfig::Serve {
+                udp: None,
                 listen,
                 target,
                 ingress: String::new(),
@@ -748,6 +766,7 @@ async fn run() -> Result<()> {
             allow_non_loopback_listen,
         } => {
             let config = config::RuntimeConfig::Forward {
+                udp: None,
                 listen,
                 target: String::new(),
                 remote,
@@ -929,6 +948,10 @@ async fn run() -> Result<()> {
             if unsafe { libc::geteuid() } != 0 {
                 bail!("the tunnel helper runs as root from its systemd unit only");
             }
+            let unit_roots: Vec<std::path::PathBuf> = tunnel_helper::SYSTEMD_UNIT_ROOTS
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect();
             let receipt = tunnel_helper::serve(
                 &instance,
                 &tunnel_helper::Dirs {
@@ -937,6 +960,7 @@ async fn run() -> Result<()> {
                     backups: std::path::Path::new(tunnel_helper::BACKUP_ROOT),
                     run: std::path::Path::new(tunnel_helper::RUN_ROOT),
                     units: std::path::Path::new(tunnel_helper::UNIT_ROOT),
+                    unit_roots: &unit_roots,
                     service: &tunnel_helper::SystemService,
                 },
             )?;
@@ -1061,6 +1085,33 @@ async fn run() -> Result<()> {
                 },
             )
             .await
+        }
+        Command::Security {
+            agent,
+            token_file,
+            json,
+        } => {
+            let token = token_file.unwrap_or_else(|| PathBuf::from(policy_cli::DEFAULT_TOKEN));
+            let security = match security_cli::read(&agent, &token).await {
+                Ok(security) => security,
+                Err(error) => {
+                    // A read that did not happen is inconclusive, never a healthy report.
+                    eprintln!("security: {error:#}");
+                    std::process::exit(2);
+                }
+            };
+            let (level, findings) = security_cli::verdict(&security);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&security_cli::render_json(
+                        &security, level, &findings
+                    ))?
+                );
+            } else {
+                print!("{}", security_cli::render(&security, level, &findings));
+            }
+            std::process::exit(level.exit_code());
         }
         Command::Policy { command } => {
             if let PolicyCommand::Status(target) = &command {

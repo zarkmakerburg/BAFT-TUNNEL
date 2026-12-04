@@ -1,9 +1,11 @@
 //! Observable session indicator (ADR-0022, P0-2) and unit-side operational evidence (ADR-0024, P1).
 //!
 //! While at least one *authenticated and authorized* session exists, the running unit writes
-//! `$RUNTIME_DIRECTORY/session.json`; it is removed when the last session ends. The agent reads it
-//! to tell "listener is up" apart from "a peer session was authorized". It says nothing about data
-//! integrity: that stays Unknown until a data-path probe observes it.
+//! `$RUNTIME_DIRECTORY/session.json`; it is removed when the last session ends. The record names one
+//! of the sessions that are still held and counts exactly those, so it never names a session that
+//! has ended. The agent reads it to tell "listener is up" apart from "a peer session was
+//! authorized". It says nothing about data integrity: that stays Unknown until a data-path probe
+//! observes it.
 //!
 //! The unit also publishes `counters.json` (cumulative relayed payload bytes per direction, stream
 //! and session totals, sampled every [`COUNTER_SECONDS`]) and `last_failure.json` (the stage of
@@ -13,7 +15,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static ACTIVE: Mutex<u32> = Mutex::new(0);
+/// One authorized session that is still held. `session.json` reports the identity of a session from
+/// this set, never one that has already ended, so identity and `authorized_sessions` can never
+/// describe different sessions.
+struct LiveSession {
+    id: u64,
+    tunnel: String,
+    peer: String,
+    direction: String,
+}
+/// The live sessions of this unit process, in the order they were authorized.
+static ACTIVE: Mutex<Vec<LiveSession>> = Mutex::new(Vec::new());
+static NEXT_MARK: AtomicU64 = AtomicU64::new(1);
 static BYTES_FROM_PEER: AtomicU64 = AtomicU64::new(0);
 static BYTES_TO_PEER: AtomicU64 = AtomicU64::new(0);
 static STREAMS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -30,10 +43,16 @@ static LINK_SWITCHES: AtomicU64 = AtomicU64::new(0);
 static LAST_ROTATION: AtomicU64 = AtomicU64::new(0);
 static LAST_SWITCH: AtomicU64 = AtomicU64::new(0);
 static PUBLISHER: std::sync::Once = std::sync::Once::new();
+/// Where and since when the publisher writes, recorded once per process so a session transition
+/// can republish `health.json` immediately instead of leaving the surface on the previous state.
+static PUBLISHING: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
 
 pub const FILE: &str = "session.json";
 pub const COUNTERS_FILE: &str = "counters.json";
 pub const FAILURE_FILE: &str = "last_failure.json";
+/// The datagram plane's operator-visible status (ADR-0046 amendment 2), written by
+/// `udp_relay` only when the plane is configured and running.
+pub const UDP_FILE: &str = "udp.json";
 /// Transport health (ADR-0041), separate from Integrity (ADR-0028).
 pub const HEALTH_FILE: &str = "health.json";
 /// How often the unit rewrites `counters.json`.
@@ -97,17 +116,55 @@ pub(crate) fn runtime_dir() -> Option<PathBuf> {
     dir()
 }
 
-/// Atomically publish one evidence file into the unit's runtime directory.
-pub(crate) fn publish_json(dir: &Path, name: &str, body: &serde_json::Value) {
-    write_json(dir, name, body);
-}
-
-fn write_json(dir: &Path, name: &str, body: &serde_json::Value) {
+/// Atomically publish one evidence file into the unit's runtime directory: write then rename, so a
+/// reader never sees a partial document. The result is returned, not discarded — a publisher whose
+/// write failed has to say so itself, because the file still holds the previous sample and only the
+/// caller knows the new one never arrived. A failed write or rename leaves no temporary file
+/// behind, so a permanently failing publisher does not accumulate them.
+pub(crate) fn write_json(dir: &Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let tmp = dir.join(format!(".{name}.tmp"));
-    if std::fs::write(&tmp, body.to_string()).is_ok() {
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
-        let _ = std::fs::rename(&tmp, dir.join(name));
+    if let Err(error) = std::fs::write(&tmp, body.to_string()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    // 0644 so the agent can read what the unit wrote; the runtime directory's 0750 is the boundary.
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+    if let Err(error) = std::fs::rename(&tmp, dir.join(name)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Publish one evidence file and report a failed write where an operator will see it. The first
+/// failure of a streak and its recovery are printed, plus one reminder a minute: silence would
+/// leave a frozen evidence file with no explanation anywhere, and printing every 5-second tick
+/// would bury the line.
+pub(crate) fn publish_or_report(
+    dir: &Path,
+    name: &str,
+    body: &serde_json::Value,
+    streak: &mut u64,
+) {
+    match write_json(dir, name, body) {
+        Ok(()) => {
+            if *streak > 0 {
+                eprintln!(
+                    "evidence: {name} published again after {} failed writes",
+                    *streak
+                );
+                *streak = 0;
+            }
+        }
+        Err(error) => {
+            *streak += 1;
+            if *streak == 1 || *streak % 60 == 0 {
+                eprintln!(
+                    "evidence: could not publish {name} ({error}); readers see its last successful sample"
+                );
+            }
+        }
     }
 }
 
@@ -121,7 +178,8 @@ fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
         "pid": std::process::id(),
         "since_unix": now(),
     });
-    write_json(dir, FILE, &body);
+    let mut streak = 0;
+    publish_or_report(dir, FILE, &body, &mut streak);
 }
 
 /// Count payload bytes relayed from the peer (tunnel → local side).
@@ -260,7 +318,7 @@ fn read_tcp_info(_: i32, _: std::net::SocketAddr) -> Option<crate::transport_hea
 /// Take one kernel sample of the current carrier and feed the health model. No carrier, no
 /// session or an unreadable socket feeds nothing, so quality stays Unknown.
 fn sample_link() {
-    let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) > 0;
+    let active = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
     let carrier = *CARRIER.lock().unwrap_or_else(|e| e.into_inner());
     let (true, Some((fd, peer))) = (active, carrier) else {
         return;
@@ -286,9 +344,15 @@ fn new_health() -> HealthState {
 /// samples of the carrier socket (smoothed RTT, retransmitting intervals, delivery rate while
 /// busy); with none, an authorized session reports `authenticated` and the numbers are null.
 /// Not Integrity.
-fn health_body(started: u64) -> serde_json::Value {
+///
+/// `at_unix` is the wall-clock second this report is judged at. Every
+/// [`crate::transport_health::LinkSample`] stamps its `at` from the same wall clock, so staleness
+/// must be measured in that base: an elapsed-since-start value here would sit below every sample
+/// stamp, `saturating_sub` would yield zero, and a sample from an hour ago would be published as
+/// current.
+fn health_body(at_unix: u64) -> serde_json::Value {
     use crate::transport_health::{HealthState as S, Phase};
-    let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) > 0;
+    let active = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
     let phase = if active {
         Phase::Authenticated
     } else if SESSIONS_TOTAL.load(Ordering::Relaxed) > 0 {
@@ -298,7 +362,7 @@ fn health_body(started: u64) -> serde_json::Value {
     };
     let mut guard = HEALTH.lock().unwrap_or_else(|e| e.into_inner());
     let h = guard.get_or_insert_with(new_health);
-    let elapsed = std::time::Duration::from_secs(now().saturating_sub(started));
+    let elapsed = std::time::Duration::from_secs(at_unix);
     let throttled = h.feed.watch.throttled_rate();
     let r = h
         .tracker
@@ -315,7 +379,7 @@ fn health_body(started: u64) -> serde_json::Value {
     serde_json::json!({
         "health_version": 1,
         "pid": std::process::id(),
-        "sampled_unix": now(),
+        "sampled_unix": at_unix,
         "state": state,
         "reasons": r.reasons,
         "rtt_ms": r.rtt_ms,
@@ -334,18 +398,43 @@ pub fn start_publisher() {
     let Some(d) = dir() else { return };
     PUBLISHER.call_once(|| {
         let started = now();
-        write_json(&d, COUNTERS_FILE, &counters_body(started));
-        write_json(&d, HEALTH_FILE, &health_body(started));
+        *PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.clone(), started));
+        let mut counters_streak = 0;
+        let mut health_streak = 0;
+        publish_or_report(
+            &d,
+            COUNTERS_FILE,
+            &counters_body(started),
+            &mut counters_streak,
+        );
+        publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(COUNTER_SECONDS));
             loop {
                 tick.tick().await;
                 sample_link();
-                write_json(&d, COUNTERS_FILE, &counters_body(started));
-                write_json(&d, HEALTH_FILE, &health_body(started));
+                publish_or_report(
+                    &d,
+                    COUNTERS_FILE,
+                    &counters_body(started),
+                    &mut counters_streak,
+                );
+                publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
             }
         });
     });
+}
+
+/// Republish `health.json` for the unit's current session state. The periodic publisher only runs
+/// every [`COUNTER_SECONDS`]; a link that appeared or disappeared in between would otherwise be
+/// described by a state that is no longer true — an operator surface claiming a live authorized
+/// session after the exit side is gone, or reporting a working link as still `connecting`.
+/// Outside a systemd unit (no publisher, no runtime directory) this is a no-op.
+fn publish_health_now() {
+    let target = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((d, _)) = target else { return };
+    let mut streak = 0;
+    publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut streak);
 }
 
 /// Record the stage of a failed connection attempt, if the error carries one. Only the stage
@@ -355,52 +444,84 @@ pub fn record_failure(error: &anyhow::Error) {
         return;
     };
     if let Some(d) = dir() {
-        write_json(
+        let mut streak = 0;
+        publish_or_report(
             &d,
             FAILURE_FILE,
             &serde_json::json!({"stage": stage.as_str(), "at_unix": now(), "pid": std::process::id()}),
+            &mut streak,
         );
     }
 }
 
 /// Held for the lifetime of one authorized session.
 pub struct SessionMark {
-    tunnel: String,
-    peer: String,
-    direction: String,
+    id: u64,
 }
 
 impl SessionMark {
     pub fn open(tunnel: &str, peer: &str, direction: impl std::fmt::Debug) -> Self {
         let direction = format!("{direction:?}").to_lowercase();
+        let id = NEXT_MARK.fetch_add(1, Ordering::Relaxed);
         SESSIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
-        let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        *n += 1;
-        if let Some(d) = dir() {
-            write(&d, tunnel, peer, &direction, *n);
+        {
+            let mut live = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            live.push(LiveSession {
+                id,
+                tunnel: tunnel.to_owned(),
+                peer: peer.to_owned(),
+                direction: direction.clone(),
+            });
+            let count = count(&live);
+            if let Some(d) = dir() {
+                write(&d, tunnel, peer, &direction, count);
+            }
         }
-        Self {
-            tunnel: tunnel.to_owned(),
-            peer: peer.to_owned(),
-            direction,
-        }
+        // The link is authenticated from this moment; do not keep advertising the state that was
+        // true before it existed (ADR-0041: the surface describes the link, not the last tick).
+        publish_health_now();
+        Self { id }
     }
+}
+
+/// `authorized_sessions` is a `u32` in the published record; a unit cannot hold more sessions than
+/// this, so the conversion never truncates in practice.
+fn count(live: &[LiveSession]) -> u32 {
+    u32::try_from(live.len()).unwrap_or(u32::MAX)
 }
 
 impl Drop for SessionMark {
     fn drop(&mut self) {
-        let mut n = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        if *n == 0 {
-            clear_carrier();
-        }
-        if let Some(d) = dir() {
-            if *n == 0 {
-                let _ = std::fs::remove_file(d.join(FILE));
-            } else {
-                write(&d, &self.tunnel, &self.peer, &self.direction, *n);
+        {
+            let mut live = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(position) = live.iter().position(|session| session.id == self.id) {
+                live.remove(position);
+            }
+            if live.is_empty() {
+                clear_carrier();
+            }
+            if let Some(d) = dir() {
+                // The identity and the count come from the same set of sessions that are still held:
+                // this mark is gone, so the record may only describe a survivor, and if there is no
+                // survivor there is no record. Publishing this mark's own ids here would name a
+                // session that has ended next to a count that does not include it.
+                match live.first() {
+                    Some(survivor) => write(
+                        &d,
+                        &survivor.tunnel,
+                        &survivor.peer,
+                        &survivor.direction,
+                        count(&live),
+                    ),
+                    None => {
+                        let _ = std::fs::remove_file(d.join(FILE));
+                    }
+                }
             }
         }
+        // The session is gone: publish that before anyone reads the file, so a dead link is never
+        // reported with the state it had while the session existed.
+        publish_health_now();
     }
 }
 
@@ -447,21 +568,63 @@ mod tests {
         assert_eq!(c["units"], "bytes");
         // Health: no session left -> unavailable; with a session -> authenticated and quality
         // stays unknown (null), never healthy without samples.
-        let down = health_body(1);
+        let down = health_body(now());
         assert_eq!(down["state"], "unavailable");
         let live = SessionMark::open("t1", "abroad", "Direct");
-        let up = health_body(1);
+        let up = health_body(now());
         assert_eq!(up["state"], "authenticated");
         assert!(up["rtt_ms"].is_null() && up["jitter_ms"].is_null() && up["probe_loss"].is_null());
         drop(live);
         // Events are counted and timestamped; they are not a quality signal.
         rotation_completed();
         link_switched();
-        let ev = health_body(1)["events"].clone();
+        let ev = health_body(now())["events"].clone();
         assert!(ev["rotations_total"].as_u64().unwrap() >= 1);
         assert!(ev["link_switches_total"].as_u64().unwrap() >= 1);
         assert!(ev["last_rotation_unix"].is_u64() && ev["last_link_switch_unix"].is_u64());
         unsafe { std::env::remove_var("RUNTIME_DIRECTORY") };
+    }
+
+    /// A write that cannot happen is an error, not a silent no-op: the datagram publisher has to
+    /// report it, and a reader must never be handed a document that was never written.
+    #[test]
+    fn a_failed_publish_is_an_error_and_leaves_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("baft-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir(d.join("blocked.json")).unwrap();
+        assert!(write_json(&d, "blocked.json", &serde_json::json!({"ok": true})).is_err());
+        assert!(!d.join("blocked.json").is_file());
+        assert!(
+            !d.join(".blocked.json.tmp").exists(),
+            "a failed publish must not leave its temporary file behind"
+        );
+        assert!(write_json(&d, "ok.json", &serde_json::json!({"ok": true})).is_ok());
+        assert!(d.join("ok.json").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `LinkSample.at` is stamped from the wall clock, so the freshness check has to run on that
+    /// clock too. An elapsed-since-start value sits below every sample stamp, `saturating_sub`
+    /// yields zero, and a sample from an hour ago is published as current — the surface then
+    /// claims a live RTT for a link that stopped producing samples.
+    #[test]
+    fn a_stale_rtt_sample_is_not_published_as_current() {
+        let mut g = HEALTH.lock().unwrap_or_else(|e| e.into_inner());
+        let mut h = new_health();
+        h.feed.rtt.record(
+            std::time::Duration::from_millis(12),
+            std::time::Duration::from_secs(now().saturating_sub(3600)),
+        );
+        *g = Some(h);
+        drop(g);
+
+        let body = health_body(now());
+        HEALTH.lock().unwrap_or_else(|e| e.into_inner()).take();
+        assert!(
+            body["rtt_ms"].is_null() && body["jitter_ms"].is_null(),
+            "an hour-old sample must not be reported as current: {body}"
+        );
     }
 
     #[cfg(target_os = "linux")]

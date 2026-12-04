@@ -10,6 +10,10 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 **Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
+<img alt="release" src="https://img.shields.io/badge/release-v0.4.0-blue">
+<img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
+<img alt="UDP datagram plane" src="https://img.shields.io/badge/UDP%20datagram%20plane-preview%20%C2%B7%20opt--in%20%C2%B7%20Direct%20only-yellow">
+
 <a href="https://app.codspeed.io/zarkmakerburg/BAFT-TUNNEL?utm_source=badge"><img src="https://img.shields.io/endpoint?url=https://codspeed.io/badge.json" alt="CodSpeed"/></a>
 
 </div>
@@ -29,7 +33,23 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 
 ## Project status
 
-<sub>Updated: 26 November 2026 · source baseline: `main` `3b8bcde` (at time of writing) · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+<sub>Updated: 29 November 2026 · source baseline: `main` at the `v0.5.0` tag · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+
+> **`v0.5.0` released 29 November 2026 (annotated tag on `aa6cb43`, latest, not a prerelease); the datagram
+> plane is Preview and the product is not production-ready.** Its one product change is that the opt-in UDP
+> datagram plane becomes **observable**: `udp.json` in the instance `RUNTIME_DIRECTORY`, the `udp` member of
+> `GET /v1/status`, and the panel's Overview card (ADR-0046 decision 19). A configured plane whose unit says
+> nothing reads `unknown` — never `off`, never `working` — and `transport.udp` stays `Unknown`. Evidence: LAB run
+> [46295076602](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46295076602) on `main` `9b61b53` passed
+> all nine rows; the release's own artifacts were then installed and measured in `release_tag` mode (run
+> [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974), same nine rows), and an
+> independent audit of this tag recomputed all eight asset digests, `cosign verify-blob` → `Verified OK`, and
+> installed the published tarball on both LAB hosts through its own installer before the pass — see
+> [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and [docs/RELEASE.md](docs/RELEASE.md).
+>
+> **What it does not claim:** no independent security review of the datagram plane (ADR-0046 decision 14), no UDP
+> in Reverse (15), no real-path loss/jitter (16), no performance claim (17). Full text:
+> [docs/RELEASE_NOTES_0.5.0.md](docs/RELEASE_NOTES_0.5.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
 > **Stable `v0.3.1` released 26 November 2026 (signed, `latest`); not production-ready.** It ships the same commit as the signed prerelease `v0.3.1-rc.2`. Evidence for this tag is **hosted CI only**: `rust`, `ubuntu-2204-baseline` and `lab-config` were green on the tagged commit. The two-host Iran/Turkey LAB is suspended by owner order, so no two-host LAB acceptance is claimed for `v0.3.1`.
 >
@@ -59,22 +79,22 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 | PKI | Offline CA, certificate issuance/revocation, multi-CA/CRL overlap, operator CRL renewal and SSH push |
 | Agent / panel | Per-host loopback Agent. React panel is the default at `/` (decision [ADR-0054](docs/ADR-0054-react-local-agent-panel.md), merged in [PR #350](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/350)); the classic static JavaScript panel stays at `/classic` for one release. Persian RTL and English LTR |
 | Control plane / Fleet | Report transport LAB PASS (one run, [44338843969](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/44338843969), throwaway openssl PKI). Enrollment ([#384](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/384)) and operator API ([#388](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/388)) on `main`; Add-server UI ([#393](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/393)) confirm/sign untested; root signer helper is in draft [#394](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/394), not on `main`. SSH enrollment and remote update not enabled |
-| Release | Stable `v0.3.1` (signed, 26 November 2026, hosted-CI evidence only); previous Stable `v0.3.0`; Reverse, BAFT engine and stream resume remain Preview |
+| Release | `v0.5.0` (29 November 2026, latest, not a prerelease; datagram plane opt-in and Preview); last Stable-by-maturity `v0.3.1` (signed); Reverse, BAFT engine and stream resume remain Preview |
 
 Project record: [HQ control board](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 
 ## Quick install (Ubuntu 22.04, x86_64)
 
-One line installs the latest **signed stable** release (currently `v0.3.1`). The script is pinned to the release tag, not `main`. Before it extracts or runs anything it verifies the release's keyless Sigstore signature and SHA-256 checksums, and it stops if either check fails. It installs the panel agent only; no tunnel is started.
+One line installs the latest published release on the stable channel (currently `v0.5.0`). The script is pinned to a release tag, not `main`, resolves the newest non-prerelease release unless you pass `--tag`, and before it extracts or runs anything it verifies the release's keyless Sigstore signature and SHA-256 checksums and stops if either check fails. It installs the panel agent only; no tunnel is started, and the datagram plane inside the package stays off until a config enables it. For an older or exact version, add `--tag vX.Y.Z`; a prerelease needs `--channel prerelease`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.3.1/scripts/quick-install.sh | sudo bash -s -- --register t1
+curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.5.0/scripts/quick-install.sh | sudo bash -s -- --register t1
 ```
 
 `t1` is your instance name (letters, digits, `_`, `-`). To inspect the script first, download it, read it, then run it:
 
 ```bash
-curl -fsSL -o quick-install.sh https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.3.1/scripts/quick-install.sh
+curl -fsSL -o quick-install.sh https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.5.0/scripts/quick-install.sh
 less quick-install.sh
 sudo bash quick-install.sh --register t1
 ```
@@ -188,6 +208,8 @@ The authoritative phase model and delivery order are maintained in [docs/PRODUCT
 ## Repository access and use
 
 The source is publicly viewable on GitHub, but this is an owner-controlled project and **no open-source license is granted**: all rights are reserved. Do not redistribute, sublicense, or reuse this code without the owner's explicit written permission.
+
+One metadata mismatch is open and tracked: `panel-react/package.json` still declares `AGPL-3.0-only` for the operator panel, which this statement and `Cargo.toml`'s `LicenseRef-Proprietary` contradict. The verified facts, the options and the owner decision they need are in [docs/LICENSING_METADATA.md](docs/LICENSING_METADATA.md); nothing is relicensed until that decision is recorded.
 
 ---
 

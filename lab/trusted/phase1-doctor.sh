@@ -80,8 +80,12 @@ user_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_USER" || printf '%s' "$ABR
 port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_PORT" || printf '%s' "$ABROAD_PORT"; }
 side_dir() { printf '%s/%s' "$REMOTE_BASE" "$1"; }
 agent_state_dir() { printf '%s/agent-state-%s' "$REMOTE_BASE" "$1"; }
-tunnel_unit_for() { printf 'baft-tunnel@%s.service' "$INSTANCE"; }
-agent_unit_for() { printf 'baft-tunnel-agent@%s.service' "$INSTANCE"; }
+# The lab units must not borrow the product's template names. Loading 'baft-tunnel@<x>.service' on a
+# host that has baft-tunnel@.service installed instantiates that on-disk template, so systemd-run
+# refuses its transient unit with 'already exists'. Plain lab-only names are neither template nor
+# instance, and they keep the Doctor runnable on bare and installed hosts alike.
+tunnel_unit_for() { printf 'baft-dc-lab-%s.service' "$INSTANCE"; }
+agent_unit_for() { printf 'baft-dc-lab-agent-%s.service' "$INSTANCE"; }
 
 ssh_host() {
   local side="$1" command="$2" host
@@ -164,8 +168,17 @@ for side in iran abroad; do
     id -nG baft-tunnel-agent | grep -Eq '(^| )baft-tunnel( |\$)'
     test ! -e '$REMOTE_BASE' && test ! -L '$REMOTE_BASE'
     test ! -e '/run/baft-tunnel/$INSTANCE' && test ! -L '/run/baft-tunnel/$INSTANCE'
-    ! systemctl is-active --quiet '$(agent_unit_for "$side")'
-    ! systemctl is-active --quiet '$(tunnel_unit_for "$side")'
+    # A query with a unit name loads it, and a loaded name makes systemd-run refuse its transient
+    # unit. List already-loaded units instead: that reads systemd's memory without loading
+    # anything, and a leftover lab unit from an earlier run is still refused with a reason.
+    if systemctl list-units --all --no-legend '$(agent_unit_for "$side")' | grep -q .; then
+      echo 'a lab agent unit is already loaded on this host; refusing to shadow it' >&2
+      exit 2
+    fi
+    if systemctl list-units --all --no-legend '$(tunnel_unit_for "$side")' | grep -q .; then
+      echo 'a lab tunnel unit is already loaded on this host; refusing to shadow it' >&2
+      exit 2
+    fi
     if systemctl list-units --type=service --state=running --no-legend 'baft-tunnel@*.service' | grep -q .; then
       echo 'existing BAFT-TUNNEL data-plane unit found; refusing shared-host candidate execution' >&2
       exit 2
@@ -185,9 +198,27 @@ for side in iran abroad; do
       python3 -c 'import sys; assert int(sys.argv[1], 8) & 0o022 == 0' \"\$parent_mode\"
       for entry in /run/baft-tunnel/*; do
         [ -e \"\$entry\" ] || [ -L \"\$entry\" ] || continue
+        # The two host-wide entries the product itself documents in
+        # systemd/control/baft-tunnel-control.conf are already there on a host with an installed
+        # pair; their documented ownership is asserted here, and any other entry still refuses.
+        # The control directory is root:baft-tunnel-agent 0770 (migrate-agent-control-dir.sh
+        # expects exactly that; the older root:baft-tunnel 0770 layout is accepted until migrated).
         if [ \"\$entry\" = '/run/baft-tunnel/control' ]; then
           test -d \"\$entry\" && test ! -L \"\$entry\"
-          test \$(stat -c '%U:%G:%a' \"\$entry\") = root:baft-tunnel:770
+          control_owner=\$(stat -c '%U:%G:%a' \"\$entry\")
+          if [ \"\$control_owner\" != 'root:baft-tunnel-agent:770' ] && [ \"\$control_owner\" != 'root:baft-tunnel:770' ]; then
+            echo 'unsafe /run/baft-tunnel/control ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
+          continue
+        fi
+        if [ \"\$entry\" = '/run/baft-tunnel/manage' ]; then
+          test -d \"\$entry\" && test ! -L \"\$entry\"
+          manage_owner=\$(stat -c '%U:%G:%a' \"\$entry\")
+          if [ \"\$manage_owner\" != 'root:root:755' ]; then
+            echo 'unsafe /run/baft-tunnel/manage ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
           continue
         fi
         echo 'existing BAFT-TUNNEL runtime path found; refusing shared-host candidate execution' >&2

@@ -13,7 +13,13 @@
 //! |---|---|
 //! | unset, empty, `off` | pack off; today's data path, byte for byte |
 //! | `window-cap[:<bytes>]` | only the per-stream window bound (decision 4) |
-//! | `sched[:<quantum>[:<cap>]]` | window bound **and** the per-direction DRR scheduler |
+//! | `sched[:<quantum>[:<cap>]]` | 256 KiB window **and** the per-direction DRR scheduler |
+//! | `window-sched:<bytes>[:<quantum>[:<cap>]]` | an explicit window **and** the scheduler |
+//!
+//! `window-sched` exists so one measurement can hold the window at a profile row's size and vary
+//! only the scheduler run underneath it. Without it the two knobs move together, and a row that
+//! differs from its window-only twin in both the window and the quantum cannot say which one the
+//! difference came from (LAB arm `winsched/<window>/<quantum>/<cap>`).
 //!
 //! `sched` uses the 256 KiB window, a 16 KiB quantum and a 64 KiB per-flow queue cap. Under `sched`
 //! each relay direction gets one [`Arbiter`] per session; the relay asks it before every write, so
@@ -99,7 +105,17 @@ impl PolicyRelay {
     /// no profile this is exactly the switch's own numbers, so the default path is unchanged.
     pub(crate) fn from_env_and_profile(profile: Option<PolicyProfile>) -> Option<Self> {
         let value = std::env::var(ENV_POLICY).ok()?;
-        Self::resolve(&value, profile)
+        let relay = Self::resolve(&value, profile)?;
+        // A configured profile prints its own line from [`PolicySession`], which knows the
+        // adaptive flag. A switch used without a profile has no session (and `window-cap` has no
+        // scheduler at all), so it states its numbers here: without that, "the bound applied" and
+        // "the switch was ignored" look identical from outside, which is exactly what a
+        // mechanism measurement has to tell apart.
+        if profile.is_none() {
+            static SWITCH: std::sync::Once = std::sync::Once::new();
+            SWITCH.call_once(|| eprintln!("{}", relay.switch_summary()));
+        }
+        Some(relay)
     }
 
     /// Pure form of [`Self::from_env_and_profile`]: the switch decides *whether* the pack runs, a
@@ -153,6 +169,44 @@ impl PolicyRelay {
                 scheduler: None,
             });
         }
+        // The window and the scheduler in one value: an explicit in-flight bound plus the
+        // scheduler that runs under it, so a measurement can hold the window at a row's size and
+        // vary only the quantum/cap. `sched` cannot do this because its window is fixed at the
+        // default. The same bounds apply, with the quantum checked against *this* window rather
+        // than the default one: a quantum larger than the in-flight bound would outlive it.
+        if name.eq_ignore_ascii_case("window-sched") {
+            let mut parts = argument
+                .into_iter()
+                .flat_map(|argument| argument.split(':'));
+            let window: u32 = parts.next()?.trim().parse().ok()?;
+            if window < tokio_yamux::config::INITIAL_STREAM_WINDOW {
+                return None;
+            }
+            let quantum = match parts.next() {
+                None => DEFAULT_QUANTUM_BYTES,
+                Some(argument) => argument.trim().parse::<usize>().ok()?,
+            };
+            let cap = match parts.next() {
+                None => (quantum * 4).clamp(quantum, MAX_QUEUE_CAP_BYTES),
+                Some(argument) => argument.trim().parse::<usize>().ok()?,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            if quantum < 1024 || quantum > window as usize || cap < quantum {
+                return None;
+            }
+            if cap > MAX_QUEUE_CAP_BYTES {
+                return None;
+            }
+            return Some(Self {
+                stream_window: window,
+                scheduler: Some(SchedulerConfig {
+                    quantum_bytes: quantum,
+                    max_queued_bytes: cap,
+                }),
+            });
+        }
         if !name.eq_ignore_ascii_case("sched") {
             return None;
         }
@@ -189,6 +243,33 @@ impl PolicyRelay {
     }
 }
 
+impl PolicyRelay {
+    /// The line for a switch that runs the pack **without** a configured profile: the mechanism and
+    /// the numbers actually in use. A profile row's line comes from [`engaged_summary`]; this one
+    /// deliberately leaves `profile` as `none` so no reader can mistake it for a measured row.
+    pub(crate) fn switch_summary(&self) -> String {
+        let (quantum, cap) = match self.scheduler {
+            Some(config) => (
+                config.quantum_bytes.to_string(),
+                config.max_queued_bytes.to_string(),
+            ),
+            None => ("none".to_string(), "none".to_string()),
+        };
+        format!(
+            "policy pack engaged: profile=none window_bytes={} quantum_bytes={} max_queued_bytes={} \
+             adaptive=off mechanism={}",
+            self.stream_window,
+            quantum,
+            cap,
+            if self.scheduler.is_some() {
+                "sched"
+            } else {
+                "window-cap"
+            }
+        )
+    }
+}
+
 /// One tunnel session's scheduling state: one arbiter per relay direction and the flow ids that
 /// name a stream in both of them. Created by `tunnel`, never by payload.
 #[derive(Debug)]
@@ -216,6 +297,22 @@ pub(crate) struct PolicySession {
     scripted: Mutex<VecDeque<(Option<Counters>, Option<Counters>)>>,
 }
 
+/// The single line that says which row the pack engaged, with the numbers it is running.
+///
+/// Operators had no way to tell a compiled-in, engaged pack from a configured profile that the
+/// build ignores, and the LAB cannot treat such a run as evidence. The line names the row it
+/// resolved: the versioned id and the window/quantum/cap the relay is actually using.
+pub(crate) fn engaged_summary(profile: PolicyProfile, adaptive: bool) -> String {
+    format!(
+        "policy pack engaged: profile={} window_bytes={} quantum_bytes={} max_queued_bytes={} adaptive={}",
+        profile.id(),
+        profile.window_bytes(),
+        profile.quantum_bytes(),
+        profile.max_queued_bytes(),
+        if adaptive { "on" } else { "off" }
+    )
+}
+
 impl PolicySession {
     /// `Some` only when the switch enables the pack and a scheduler applies; a `window-cap` switch
     /// with no configured profile keeps today's unscheduled path (ADR-0048). `adaptive` is the
@@ -235,6 +332,11 @@ impl PolicySession {
             }
             return Some(Self::with_config(config));
         };
+        // Once per process: a session is built per tunnel stream, so an unbounded print would
+        // repeat this line for every stream. The LAB (and an operator reading the journal) needs
+        // exactly one positive statement that this build resolved this profile.
+        static ENGAGED: std::sync::Once = std::sync::Once::new();
+        ENGAGED.call_once(|| eprintln!("{}", engaged_summary(profile, adaptive)));
         Some(Self::new(config, profile, adaptive))
     }
 
@@ -668,6 +770,56 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_without_a_profile_states_its_own_numbers_and_claims_no_row() {
+        // The LAB isolates a profile's numbers by running the same bound with no profile at all,
+        // so this line has to name the mechanism and the real numbers while saying plainly that
+        // no row was involved.
+        let window = PolicyRelay::parse("window-cap:524288").expect("window-cap");
+        assert_eq!(
+            window.switch_summary(),
+            "policy pack engaged: profile=none window_bytes=524288 quantum_bytes=none \
+             max_queued_bytes=none adaptive=off mechanism=window-cap"
+        );
+        let sched = PolicyRelay::parse("sched:2048:8192").expect("sched");
+        assert_eq!(
+            sched.switch_summary(),
+            "policy pack engaged: profile=none window_bytes=262144 quantum_bytes=2048 \
+             max_queued_bytes=8192 adaptive=off mechanism=sched"
+        );
+        // It must never be mistakable for a profile row: the profile arms' line names the id.
+        assert!(
+            sched
+                .switch_summary()
+                .starts_with("policy pack engaged: profile=none ")
+        );
+        assert_ne!(
+            sched.switch_summary(),
+            engaged_summary(PolicyProfile::Balanced, false)
+        );
+    }
+
+    #[test]
+    fn the_engaged_line_names_the_row_the_pack_actually_uses() {
+        // The LAB treats this line as the positive proof that the build resolved this profile,
+        // so it must carry the row's real numbers and change with the row.
+        assert_eq!(
+            engaged_summary(PolicyProfile::Gaming, false),
+            "policy pack engaged: profile=gaming/1 window_bytes=262144 quantum_bytes=4096 \
+             max_queued_bytes=16384 adaptive=off"
+        );
+        assert_eq!(
+            engaged_summary(PolicyProfile::Bulk, false),
+            "policy pack engaged: profile=bulk/1 window_bytes=2097152 quantum_bytes=65536 \
+             max_queued_bytes=262144 adaptive=off"
+        );
+        assert!(engaged_summary(PolicyProfile::Trading, true).ends_with("adaptive=on"));
+        assert_ne!(
+            engaged_summary(PolicyProfile::Balanced, false),
+            engaged_summary(PolicyProfile::Streaming, false)
+        );
+    }
+
+    #[test]
     fn sched_switch_selects_the_scheduler_with_bounded_queues() {
         let default = PolicyRelay::parse("sched").expect("sched");
         assert_eq!(default.stream_window, DEFAULT_STREAM_WINDOW);
@@ -700,6 +852,67 @@ mod tests {
             PolicyRelay::parse("sched").map(|p| p.stream_window),
             Some(DEFAULT_STREAM_WINDOW)
         );
+    }
+
+    #[test]
+    fn window_sched_holds_the_window_and_sets_only_the_scheduler() {
+        // The LAB separates `bulk/1` from `window/2097152` by holding the window at 2 MiB and
+        // running the row's scheduler pair underneath it with no profile, so this arm has to be
+        // able to hold a window that is *not* the default while the scheduler changes.
+        let arm = PolicyRelay::parse("window-sched:2097152:65536:262144").expect("window-sched");
+        assert_eq!(arm.stream_window, 2_097_152);
+        assert_eq!(
+            arm.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: 64 * 1024,
+                max_queued_bytes: 256 * 1024,
+            })
+        );
+        // Its numbers are the Bulk row's numbers, which is what makes the pair comparable.
+        assert_eq!(arm.stream_window, PolicyProfile::Bulk.window_bytes());
+        assert_eq!(
+            arm.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: PolicyProfile::Bulk.quantum_bytes(),
+                max_queued_bytes: PolicyProfile::Bulk.max_queued_bytes(),
+            })
+        );
+        // Omitted quantum/cap fall back exactly as `sched` does; only the window is explicit.
+        let defaults = PolicyRelay::parse("window-sched:1048576").expect("window-sched defaults");
+        assert_eq!(defaults.stream_window, 1_048_576);
+        assert_eq!(
+            defaults.scheduler,
+            Some(SchedulerConfig {
+                quantum_bytes: DEFAULT_QUANTUM_BYTES,
+                max_queued_bytes: DEFAULT_QUANTUM_BYTES * 4,
+            })
+        );
+        // It is not `sched`: the same quantum under the default window is a different arm, which
+        // is the whole reason the branch exists.
+        assert_ne!(
+            arm,
+            PolicyRelay::parse("sched:65536:262144").expect("sched")
+        );
+        assert_ne!(arm.stream_window, DEFAULT_STREAM_WINDOW);
+        // Bounds: a window below the carrier floor, a quantum above *this* window, a cap below the
+        // quantum, an over-large cap, a fourth argument, a non-numeric window and a bare name are
+        // all refused rather than guessed.
+        assert_eq!(PolicyRelay::parse("window-sched:131072:16384:65536"), None);
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:4194304:8388608"),
+            None
+        );
+        assert_eq!(PolicyRelay::parse("window-sched:2097152:65536:16384"), None);
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:65536:2097152"),
+            None
+        );
+        assert_eq!(
+            PolicyRelay::parse("window-sched:2097152:16384:65536:1"),
+            None
+        );
+        assert_eq!(PolicyRelay::parse("window-sched:lots"), None);
+        assert_eq!(PolicyRelay::parse("window-sched"), None);
     }
 
     #[tokio::test]

@@ -17,7 +17,9 @@ two-host LAB evidence, and only with the owner's explicit approval of the tag pu
 releases (v0.2.0 onward) ship with their known issues listed below; evidence levels (CI, VM,
 LAB, Production) are never merged into one claim.
 
-The workflow builds the Linux binary (Rust 1.88.0, `--locked`), writes
+The workflow builds the Linux binary (Rust 1.88.0, `--locked --release --features udp-carrier`, ADR-0046
+decision 18) and refuses to stage it unless the datagram plane's ALPN is present in both the bare binary and the
+package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
 (GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
 
@@ -47,32 +49,86 @@ requires the selected tag to point to a commit already contained in `main` (SA-0
 Legacy releases signed from `refs/heads/main` are intentionally rejected by the hardened
 installer and verifier; publish a new tag after this change is merged.
 
-## Next release: v0.4.0 (Adaptive Traffic Policy Pack) — not yet gated
+## v0.4.0 — released 2026-11-29 (Preview surface, dataset: datagram plane)
 
-`v0.3.1` is the latest Stable. Between its tag and `main` only documentation and the
-`policy-pack` work merged (#448-#452 and the scheduler-wiring PR), so no `v0.3.2` is planned: a
-Stable tag has to carry a product change. The next Stable is `v0.4.0` (roadmap §9.5). It is **not
-taggable yet**:
+`v0.4.0` is the next release after `v0.3.1`. It ships two things a user of the published artifacts can use:
+the **UDP datagram plane, compiled in and off by default** (`udp` config block, Direct only, `--features
+udp-carrier` at build time), and the release-hygiene changes that make that true of the artifacts rather
+than of a source build. Everything else on `main` between `v0.3.1` and this tag is documentation, the
+`policy-pack` work that stays behind its own non-default feature, and LAB/harness work.
 
-- the policy pack lives behind the `policy-pack` cargo feature, is off by default, and only its
-  in-flight window bound (`BAFT_TUNNEL_POLICY_PACK=window-cap[:<bytes>]`, 256 KiB) and its
-  scheduler (`BAFT_TUNNEL_POLICY_PACK=sched[:<quantum>[:<cap>]]`) reach the relay; unset means
-  today's 4 MiB window, today's pump and today's data path. The scheduler was measured as neither
-  a win nor a regression in the two-flow harness scenario, per-MB CPU is unmeasured, and no
-  profile has measured evidence, so there is nothing to ship;
-- no profile has measured evidence against Balanced and Baseline; the two-host LAB stays
-  suspended, so any number produced before an owner-authorized window is harness or CI level
-  and must keep the `simulated` label; it is never LAB evidence;
-- the gate is the acceptance table in
-  [ADAPTIVE_TRAFFIC_POLICY_PACK.md](ADAPTIVE_TRAFFIC_POLICY_PACK.md). A profile that cannot
-  beat Balanced is dropped or documented as limited, not shipped as a claim.
+Evidence for this tag:
 
-When those gates are met the release follows the same train as `v0.3.1`: a signed release
-candidate on a reviewed `main`, independent verification of the published assets, then Stable.
-A hosted-CI-only evidence level is acceptable only as a recorded residual risk, exactly as for
-`v0.3.1`, and never as a substitute for LAB evidence.
+| Item | Record |
+|---|---|
+| Acceptance (pre-tag, from source) | run [46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main` `74e3b76`, `UDP_LAB_RESULT result=pass rows=1 2 3 4 5 6 7` |
+| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer, runs row 0 (default config: no datagram socket) and rows 1-8 (opt-in, with row 8 reading the plane's published `udp.json` under traffic). Run id recorded in [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) |
+| Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert) |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit (enforced by `release.yml` for a stable tag) |
+
+Release notes: [RELEASE_NOTES_0.4.0.md](RELEASE_NOTES_0.4.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
+
+**The policy pack is not part of this release's surface.** It stays behind the non-default `policy-pack`
+feature; its profiles have two-host measurements (run [46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605)
+and the four repeats that followed) but the pack remains off by default and is not advertised here.
+
+## v0.5.0 — released 2026-11-29 (Preview surface, dataset: datagram-plane observability)
+
+`v0.5.0` is the release after `v0.4.0` (tag `v0.5.0` → `aa6cb4321823267c800c7b7e44a87753017764c8`, annotated,
+marked `latest`, not a prerelease). Its one product change is that the opt-in datagram plane becomes
+**observable from the product**: `udp.json` in the instance `RUNTIME_DIRECTORY`, the `udp` member of
+`GET /v1/status` and the panel's Overview card (ADR-0046 decision 19). Everything else on `main` between
+`v0.4.0` and this tag is that feature's tests/docs, the RUSTSEC-2026-0620 audit fix and LAB/harness work.
+
+Evidence for this tag:
+
+| Item | Record |
+|---|---|
+| Acceptance (pre-tag, from source) | run [46295076602](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46295076602) on `main` `9b61b53`, `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9 ... status_file=udp.json`, `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1` |
+| Artifact-level acceptance (from this release) | `.github/workflows/udp-lab.yml` in `release_tag` mode on `v0.5.0`: downloads this release, verifies `SHA256SUMS`, installs it with the package's own installer (build step skipped), and runs rows 0-8 — run [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974), `result=pass`, same nine-row verdict |
+| Signature | `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle --certificate-identity ".../release.yml@refs/tags/v0.5.0"` → `Verified OK`, exit 0 (cosign v2.5.3); `sha256sum -c` over the downloaded assets → all `OK` |
+| Install | the package's `scripts/install.sh --binary ... --baft-engine ... --destdir ...` → `baft-tunnel 0.5.0`, engine digest `e4f04837…3647` verified as `current`, datagram ALPN `baft-udp-datagram/1` present in the installed binary |
+| Install on both LAB hosts (post-release audit) | run [46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216) on `main` `5f97087` in `release_tag` mode ships this release's tarball to both hosts and installs it there with the package's own `scripts/install.sh --destdir <run>/install-root/<side>`: `UDP_LAB_HOST_INSTALL side=iran result=pass installed_version=baft-tunnel_0.5.0 sha256=786a4898…1872` and the same line for `side=abroad`, with the installed path required to be byte-identical (`cmp`) to the binary the rows then ran. The same nine rows passed, both hosts were left clean (`3/3` TCP, `2/2` UDP, `fw_rules=0`, `run_procs=0`) and both run directories were removed (`UDP_LAB_TMP_CLEANUP pass`). |
+| Gate decisions | ADR-0046 decisions 14 (no independent review; risk accepted for a Preview, opt-in plane), 15 (Direct only), 16 (injected loss is labelled), 17 (no performance claim), 18 (plane inside the artifact, runtime inert), 19 (status surface, row 8) |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the tagged commit `aa6cb43` (enforced by `release.yml` for a stable tag) |
+
+### Assets of `v0.5.0` (sha256 computed from the downloaded files)
+
+Eight assets, and every digest below was recomputed on 2026-11-29 from the files downloaded from the
+release page — not copied from the release metadata — and each one equals the `SHA256SUMS` line and the
+`digest` GitHub stores for the asset:
+
+| Asset | sha256 |
+|---|---|
+| `baft-tunnel-v0.5.0-linux-x86_64` | `786a4898bc951782edd95a6a0925f8a1151af3a33834dd0ff81d9121e5981872` |
+| `baft-tunnel-v0.5.0-linux-x86_64.tar.gz` | `b2845765919c57f60e74e24a4d6a91a2567724f69f6a737c1053af0505cf48d2` |
+| `baft-engine-v0.5.0-linux-amd64` | `e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647` |
+| `baft-engine-v0.5.0-licenses.tar.gz` | `2e1e5f82f3a47c1cf95dac132e53f55fa06900950a7f37b88a767d1d12f4eb63` |
+| `engine-manifest-v0.5.0.json` | `b0a664d6d43599a5585f023a86ea7583b55c366407b29ce736453062fb344c3a` | `baft-tunnel-v0.5.0.sbom.cdx.json` | `e256c42a120e8297ee367e1681439aa64c90c79dad66c856326495a45da8db42` |
+| `SHA256SUMS` | `b643ff88b56f139b23fb2f0167d625f9df5b6a134f36e4de414bf195cfc74ef3` |
+| `SHA256SUMS.cosign.bundle` | `37a4276dbf1b5c84c3a1e96d815e56184fda0d30da124d38a238bc927ae41680` |
+
+Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
 ## Known issues (Stable)
+
+### v0.5.0 (released 29 November 2026)
+
+- **Preview surface, no production-readiness claim.** The plane still ships opt-in and off, reverse-direction
+  datagrams (#244), real-path loss/NAT/PMTU, persisted counters across restarts and the independent review
+  (decision 14) remain open, and `udp.json` is last-writer-wins status rather than an audit log.
+
+### v0.4.0 (released 29 November 2026)
+
+- **Preview surface, no production-readiness claim.** The datagram plane ships opt-in and off; `ready` stays
+  Unknown; the release notes carry the same wording as ADR-0046 decisions 14-18.
+- **No independent security review** of the datagram plane (decision 14, accepted residual risk).
+- **Direct only.** A Reverse tunnel with a `udp` block is refused at validation (decision 15).
+- **Loss/jitter evidence is endpoint-injected** (row 5: 100 sent / 80 received / 80 byte-exact,
+  `loss_pct=20.0`, `rtt_stdev_ms=12.32`), not measured on the Iran↔abroad path (decision 16).
+- **No performance claim** for the plane; the only carrier benchmark measured the prototype on loopback and showed
+  no benefit (decision 17).
+- S5 and the whole-`main` audit still have no independent human sign-off, as for `v0.3.1`.
 
 ### v0.3.1 (Stable, released 26 November 2026)
 

@@ -59,6 +59,11 @@ const INGRESS_QUEUE_MAX_WAIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
+/// Direct forward: how long a local connection may sit queued while no tunnel session is attached
+/// before it is closed. The direct path had no bound at all: the connection was accepted, buffered
+/// until the peer returned, and never closed — a client saw a successful TCP connect and then waited
+/// forever. Same value and same contract as the reverse ingress bound above.
+const FORWARD_QUEUE_MAX_WAIT: Duration = INGRESS_QUEUE_MAX_WAIT;
 
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -352,6 +357,20 @@ fn next_backoff(current: Duration) -> Duration {
     current.saturating_mul(2).min(MAX_BACKOFF)
 }
 
+/// ADR-0039 clause 7: the peer rejecting our identity, or refusing authorization, will not fix
+/// itself, so that link belongs at the backoff cap instead of being retried like a transient
+/// refusal. Every other stage — TCP, secure channel, or an error that carries no stage — is a
+/// network failure. The dial error already names its stage (`session_status::Stage`).
+fn failure_kind(error: &anyhow::Error) -> crate::link_policy::FailureKind {
+    use crate::link_policy::FailureKind;
+    use crate::session_status::Stage;
+    match error.downcast_ref::<Stage>() {
+        Some(Stage::Identity) => FailureKind::IdentityMismatch,
+        Some(Stage::Authorization) => FailureKind::Auth,
+        Some(Stage::Tcp | Stage::SecureChannel) | None => FailureKind::Network,
+    }
+}
+
 /// Ordered links of one tunnel (ADR-0039): `remote` first, then `backup_remotes`. Wraps the pure
 /// `LinkPolicy`; failback is off (it would close a healthy session, and resume does not exist yet).
 struct LinkSet {
@@ -410,14 +429,28 @@ impl LinkSet {
     }
 
     fn up(&mut self) {
-        self.policy.session_up(self.current, self.start.elapsed());
+        self.established(self.start.elapsed());
     }
 
-    fn failed(&mut self) {
+    /// A session is serving on `self.current`. A replacement session (ADR-0049) counts here too:
+    /// it is a new session, so its own age is what `session_lost` scores against `stable_after`.
+    /// Inheriting the replaced session's uptime would wipe the link's failure history and skip its
+    /// backoff whenever a replacement dies young.
+    fn established(&mut self, now: Duration) {
+        self.policy.session_up(self.current, now);
+    }
+
+    /// The policy's view of the active session: `(link, when it was scored as started)`.
+    #[cfg(test)]
+    fn active_since(&self) -> Option<(usize, Duration)> {
+        self.policy.active_since()
+    }
+
+    fn failed(&mut self, error: &anyhow::Error) {
         let jitter = OsRng.next_u32() % 1000;
         self.policy.dial_failed(
             self.current,
-            crate::link_policy::FailureKind::Network,
+            failure_kind(error),
             self.start.elapsed(),
             jitter,
         );
@@ -459,6 +492,60 @@ impl Drop for SessionPresence {
         self.0
             .present
             .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+/// Counts one attached tunnel session for the direct forwarder, so the accept loop can tell "queued
+/// and about to be served" from "queued and nobody is serving".
+struct ForwardPresence(watch::Sender<usize>);
+
+impl ForwardPresence {
+    fn attach(present: &watch::Sender<usize>) -> Self {
+        present.send_modify(|count| *count += 1);
+        Self(present.clone())
+    }
+}
+
+impl Drop for ForwardPresence {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+/// Closes every local connection still waiting for the session that has just ended. They were
+/// admitted because presence said a session was attached, so they never entered the bounded wait;
+/// left in the queue they would hold the client past `FORWARD_QUEUE_MAX_WAIT` with nothing to serve
+/// it. Returns how many were closed, so the caller can journal it.
+fn close_unserved_local(receiver: &mut Receiver<TcpStream>) -> usize {
+    let mut closed = 0usize;
+    while receiver.try_recv().is_ok() {
+        closed += 1;
+    }
+    if closed > 0 {
+        eprintln!(
+            "local connections closed: {closed} queued behind a session that ended before serving them"
+        );
+    }
+    closed
+}
+
+/// Direct forward: holds a local connection until a session attaches, then queues it; closes it
+/// after `FORWARD_QUEUE_MAX_WAIT` with a reason in the journal instead of leaving the client to
+/// hang. `_permit` bounds how many connections may wait at once.
+async fn hold_local_until_session(
+    conn: TcpStream,
+    sender: mpsc::Sender<TcpStream>,
+    mut present: watch::Receiver<usize>,
+    _permit: OwnedSemaphorePermit,
+) {
+    let attached = matches!(
+        timeout(FORWARD_QUEUE_MAX_WAIT, present.wait_for(|count| *count > 0)).await,
+        Ok(Ok(_))
+    );
+    if !attached {
+        eprintln!("local connection closed: no tunnel session within {FORWARD_QUEUE_MAX_WAIT:?}");
+    } else if sender.try_send(conn).is_err() {
+        eprintln!("local connection rejected: bounded pending queue is full");
     }
 }
 
@@ -789,7 +876,9 @@ async fn server_session_versioned<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let session = Session::new_server(stream, yamux_config_for(max, profile));
-    let _mark = crate::session_status::SessionMark::open(&tunnel, &peer, direction);
+    // The session mark belongs to the serving loop: it must be released before that loop drains the
+    // streams left over from this carrier, or the cleanup would still be published as a live session.
+    let mark = crate::session_status::SessionMark::open(&tunnel, &peer, direction);
     serve_streams_versioned(
         session,
         target,
@@ -802,6 +891,7 @@ async fn server_session_versioned<S>(
         shutdown,
         profile,
         adaptive,
+        mark,
     )
     .await;
 }
@@ -822,6 +912,7 @@ async fn serve_streams_versioned<S>(
     mut shutdown: watch::Receiver<bool>,
     profile: Option<PolicyProfile>,
     adaptive: bool,
+    mark: crate::session_status::SessionMark,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -948,6 +1039,11 @@ async fn serve_streams_versioned<S>(
             }
         }
     }
+    // This carrier is gone; whatever streams it left behind are being cleaned up, and that cleanup is
+    // not a live session. Release the mark first so the operational surface (`session.json`,
+    // `health.json`) stops describing the link the moment it stops existing — the same ordering the
+    // forwarder uses (ADR-0041: a session existed is not a session exists).
+    drop(mark);
     drain_stream_tasks(&mut stream_tasks, "server").await;
 }
 
@@ -1184,7 +1280,7 @@ async fn run_forward_session_core(
 ) -> Result<()> {
     let _probe_guard_and_rx = probe_control.begin_session();
     let (_probe_guard, mut probe_rx) = _probe_guard_and_rx;
-    let _mark = crate::session_status::SessionMark::open(tunnel, peer, direction);
+    let mark = crate::session_status::SessionMark::open(tunnel, peer, direction);
     let mut control = session.control();
     let mut stream_tasks = JoinSet::new();
     let policy = policy_session(profile, adaptive);
@@ -1292,6 +1388,9 @@ async fn run_forward_session_core(
                             let _ = driver.await;
                         }
                     }
+                    // No session can serve local connections from here on; the surface must not
+                    // keep describing this link as up while the last streams are cleaned up.
+                    drop(mark);
                     drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                     return Ok(());
                 };
@@ -1364,6 +1463,8 @@ async fn run_forward_session_core(
                         driver.abort();
                         let _ = driver.await;
                     }
+                    // The unit is stopping: publish the link as gone before the drain.
+                    drop(mark);
                     drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                     return Ok(());
                 }
@@ -1375,6 +1476,12 @@ async fn run_forward_session_core(
                     Err(error) => Err(anyhow::anyhow!("yamux driver task failed: {error}")),
                 };
                 control.close().await;
+                // The carrier is gone. Streams left over from it are cleaned up below, but their
+                // cleanup is not a live session: release the mark first so the health surface
+                // (`health.json`, ADR-0041) reports the link down instead of advertising the state
+                // it had while the carrier was alive. This is the difference between "a session
+                // existed" and "a session exists".
+                drop(mark);
                 drain_stream_tasks(&mut stream_tasks, "forwarder").await;
                 return outcome;
             }
@@ -1388,6 +1495,7 @@ async fn run_forward_session_core(
 async fn supervise_forward_resume(
     options: ForwardOptions,
     mut receiver: Receiver<TcpStream>,
+    present: watch::Sender<usize>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     use crate::resume_tunnel::{ClientResume, Limits, new_budget};
@@ -1458,22 +1566,29 @@ async fn supervise_forward_resume(
                 }
             }
         }
+        // Only a session that can actually serve may report presence: a failed resume above leaves
+        // it at zero through the backoff, so a waiting connection keeps its bounded wait instead of
+        // being queued for a session that does not exist yet.
+        let _presence = ForwardPresence::attach(&present);
         eprintln!("authenticated tunnel session established (resumable)");
         backoff = INITIAL_BACKOFF;
         loop {
             tokio::select! {
                 _ = &mut driver => {
+                    close_unserved_local(&mut receiver);
                     eprintln!("tunnel session lost; reconnecting");
                     break;
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
+                        close_unserved_local(&mut receiver);
                         driver.abort();
                         break 'outer;
                     }
                 }
                 local = receiver.recv() => {
                     let Some(local) = local else {
+                        close_unserved_local(&mut receiver);
                         driver.abort();
                         break 'outer;
                     };
@@ -1490,10 +1605,12 @@ async fn supervise_forward_resume(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one spawn call site; the parts are the forwarder's wiring
 async fn supervise_forward(
     mut options: ForwardOptions,
     mut receiver: Receiver<TcpStream>,
     slots: Arc<Semaphore>,
+    present: watch::Sender<usize>,
     protocol_version: u16,
     probe_control: Arc<crate::integrity_probe::ProbeControl>,
     probe_limiter: Arc<crate::integrity_probe::ProbeLimiter>,
@@ -1523,7 +1640,6 @@ async fn supervise_forward(
                 }
             }
         }
-        let rotated_in = carried.is_some();
         let connection = match carried.take() {
             Some(session) => Ok(session),
             None => {
@@ -1541,13 +1657,15 @@ async fn supervise_forward(
             Ok(session) => {
                 eprintln!("authenticated tunnel session established");
                 backoff = INITIAL_BACKOFF;
-                if !rotated_in {
-                    if let Some(set) = links.as_mut() {
-                        set.up();
-                    }
+                // The replacement of a rotation is a new session: it is scored from its own start.
+                if let Some(set) = links.as_mut() {
+                    set.up();
                 }
                 let (rotate_tx, rotate_rx) = watch::channel(false);
                 let (outcome, replacement) = {
+                    // Held for as long as this session can serve local connections, so the accept
+                    // loop queues instead of holding when a session is attached.
+                    let _presence = ForwardPresence::attach(&present);
                     let run = run_forward_session_core(
                         session,
                         &mut receiver,
@@ -1608,6 +1726,7 @@ async fn supervise_forward(
                     drop(dial);
                     (outcome, replacement)
                 };
+                close_unserved_local(&mut receiver);
                 if let Err(error) = outcome {
                     if !receiver.is_closed() {
                         eprintln!("tunnel session lost: {error:#}");
@@ -1631,7 +1750,7 @@ async fn supervise_forward(
                 }
                 eprintln!("tunnel connection attempt failed: {error:#}");
                 if let Some(set) = links.as_mut() {
-                    set.failed();
+                    set.failed(&error);
                 }
             }
         }
@@ -1769,7 +1888,7 @@ async fn supervise_reverse_service(
                 if let Some(set) = links.as_mut() {
                     set.up();
                 }
-                let _mark = crate::session_status::SessionMark::open(
+                let mark = crate::session_status::SessionMark::open(
                     &options.tunnel_id,
                     &options.peer_id,
                     options.direction,
@@ -1786,6 +1905,7 @@ async fn supervise_reverse_service(
                     shutdown.clone(),
                     options.profile,
                     options.adaptive,
+                    mark,
                 )
                 .await;
                 if let Some(set) = links.as_mut() {
@@ -1800,7 +1920,7 @@ async fn supervise_reverse_service(
             Err(error) => {
                 eprintln!("tunnel connection attempt failed: {error:#}");
                 if let Some(set) = links.as_mut() {
-                    set.failed();
+                    set.failed(&error);
                 }
             }
         }
@@ -1860,6 +1980,10 @@ pub async fn forward_versioned(options: ForwardOptions, protocol_version: u16) -
     let control_server = configured_control_server();
     let (sender, receiver) = mpsc::channel(options.max_streams);
     let slots = Arc::new(Semaphore::new(options.max_streams));
+    // Tells the accept loop whether a session is attached, so a connection that arrives during an
+    // outage waits for a bounded time instead of being buffered forever.
+    let present = watch::channel(0usize).0;
+    let waiters = Arc::new(Semaphore::new(options.max_streams));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let control_task = control_server.map(|server| {
         tokio::spawn(server.run(
@@ -1872,12 +1996,18 @@ pub async fn forward_versioned(options: ForwardOptions, protocol_version: u16) -
         if options.session_rotate.is_some() || !options.backup_remotes.is_empty() {
             bail!("protocol v3 (stream resume) does not support rotation or backup links yet");
         }
-        tokio::spawn(supervise_forward_resume(options, receiver, shutdown_rx))
+        tokio::spawn(supervise_forward_resume(
+            options,
+            receiver,
+            present.clone(),
+            shutdown_rx,
+        ))
     } else {
         tokio::spawn(supervise_forward(
             options,
             receiver,
             slots,
+            present.clone(),
             protocol_version,
             probe_control,
             probe_limiter,
@@ -1903,8 +2033,19 @@ pub async fn forward_versioned(options: ForwardOptions, protocol_version: u16) -
                         continue;
                     }
                 };
-                if sender.try_send(local).is_err() {
-                    eprintln!("local connection rejected: bounded pending queue is full");
+                if *present.borrow() > 0 {
+                    if sender.try_send(local).is_err() {
+                        eprintln!("local connection rejected: bounded pending queue is full");
+                    }
+                } else if let Ok(permit) = waiters.clone().try_acquire_owned() {
+                    tokio::spawn(hold_local_until_session(
+                        local,
+                        sender.clone(),
+                        present.subscribe(),
+                        permit,
+                    ));
+                } else {
+                    eprintln!("local connection rejected: too many connections waiting for a tunnel session");
                 }
             }
         }
@@ -1970,6 +2111,13 @@ mod tests {
             )
             .await
         });
+        // A serving loop always runs under a real session mark; this test drives the loop directly,
+        // so it takes the mark the way an authenticated session's caller would.
+        let server_mark = crate::session_status::SessionMark::open(
+            "tunnel-probe",
+            "peer-b",
+            ConnectionDirection::Direct,
+        );
         let server_task = tokio::spawn(serve_streams_versioned(
             server_session,
             target,
@@ -1982,6 +2130,7 @@ mod tests {
             server_stop_rx,
             None,
             false,
+            server_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
@@ -2052,6 +2201,11 @@ mod tests {
             )
             .await
         });
+        let service_mark = crate::session_status::SessionMark::open(
+            "tunnel-rev-probe",
+            "peer-b",
+            responder_direction,
+        );
         let service_task = tokio::spawn(serve_streams_versioned(
             service_session,
             target,
@@ -2064,6 +2218,7 @@ mod tests {
             service_stop_rx,
             None,
             false,
+            service_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
@@ -2366,6 +2521,11 @@ mod tests {
             )
             .await
         });
+        let server_mark = crate::session_status::SessionMark::open(
+            "tunnel-uds-probe",
+            "peer-b",
+            ConnectionDirection::Direct,
+        );
         let server_task = tokio::spawn(serve_streams_versioned(
             server_session,
             target,
@@ -2378,6 +2538,7 @@ mod tests {
             server_stop_rx,
             None,
             false,
+            server_mark,
         ));
 
         timeout(Duration::from_secs(2), async {
@@ -2820,7 +2981,12 @@ mod tests {
         };
         let (sender, receiver) = mpsc::channel(8);
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        let supervisor = tokio::spawn(supervise_forward_resume(options, receiver, shutdown_rx));
+        let supervisor = tokio::spawn(supervise_forward_resume(
+            options,
+            receiver,
+            watch::channel(0usize).0,
+            shutdown_rx,
+        ));
         let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local_address = local_listener.local_addr().unwrap();
         let client = TcpStream::connect(local_address).await.unwrap();
@@ -2963,6 +3129,7 @@ mod tests {
             options,
             receiver,
             Arc::new(Semaphore::new(8)),
+            watch::channel(0usize).0,
             PROTOCOL_V1,
             Arc::new(crate::integrity_probe::ProbeControl::default()),
             Arc::new(crate::integrity_probe::ProbeLimiter::default()),
@@ -3763,17 +3930,254 @@ mod tests {
         let mut set = LinkSet::new(&options).unwrap();
         assert_eq!(set.pick(), Ok(0));
         assert_eq!(set.remote(0), "127.0.0.1:1");
-        set.failed();
+        set.failed(&anyhow::anyhow!("connection refused"));
         assert_eq!(
             set.pick(),
             Ok(1),
             "a failed primary moves on to the backup at once"
         );
         assert_eq!(set.remote(1), "127.0.0.1:2");
-        set.failed();
+        set.failed(&anyhow::anyhow!("connection refused"));
         assert!(
             set.pick().is_err(),
             "both links penalized: wait, do not spin"
         );
+    }
+
+    /// ADR-0039 clause 7: a peer that rejects our identity will not start accepting it, so that
+    /// link belongs at the backoff cap. Treating the rejection as a transient refusal retries a
+    /// misconfigured or impersonating peer every second and keeps it ahead of a healthy backup.
+    #[test]
+    fn an_identity_rejection_parks_the_link_at_the_backoff_cap() {
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: "127.0.0.1:1".to_owned(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec!["127.0.0.1:2".to_owned()],
+            session_rotate: None,
+        };
+        let mut set = LinkSet::new(&options).unwrap();
+        assert_eq!(set.pick(), Ok(0));
+        let rejected = anyhow::anyhow!("peer presented a different identity")
+            .context(crate::session_status::Stage::Identity);
+        set.failed(&rejected);
+        assert_eq!(
+            set.pick(),
+            Ok(1),
+            "the backup is dialed, not the rejected peer"
+        );
+        set.failed(&rejected);
+        let wait = set.pick().expect_err("both links parked");
+        assert!(
+            wait >= Duration::from_secs(50),
+            "an identity rejection must sit at the cap (60 s), waited {wait:?}"
+        );
+    }
+
+    /// ADR-0049: a replacement session is a *new* session. Its own age is what `session_lost`
+    /// scores against `stable_after`, so a link whose replacement died in two seconds must not
+    /// inherit the uptime of the session it replaced — that would wipe its failure history and
+    /// skip the backoff exactly when the link keeps breaking.
+    #[test]
+    fn a_replacement_session_starts_its_own_stability_clock() {
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: "127.0.0.1:1".to_owned(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec!["127.0.0.1:2".to_owned()],
+            session_rotate: None,
+        };
+        let mut set = LinkSet::new(&options).unwrap();
+        set.established(Duration::from_secs(10));
+        assert_eq!(set.active_since(), Some((0, Duration::from_secs(10))));
+        // The rotation replaced that session at t=310; the replacement is what is serving now.
+        set.established(Duration::from_secs(310));
+        assert_eq!(
+            set.active_since(),
+            Some((0, Duration::from_secs(310))),
+            "a replacement session must start its own stability clock"
+        );
+    }
+
+    /// Direct forward, no session: the local connection must be closed at the bound instead of being
+    /// buffered until the peer happens to return. Before this bound existed the client's TCP connect
+    /// succeeded and then nothing happened for as long as the outage lasted.
+    #[tokio::test]
+    async fn a_queued_direct_connection_is_closed_once_the_wait_bound_passes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, mut receiver) = mpsc::channel::<TcpStream>(4);
+        let present = watch::channel(0usize).0;
+        let waiters = Arc::new(Semaphore::new(4));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let permit = waiters.clone().try_acquire_owned().unwrap();
+        let started = tokio::time::Instant::now();
+        let holder = tokio::spawn(hold_local_until_session(
+            accepted,
+            sender,
+            present.subscribe(),
+            permit,
+        ));
+        let mut byte = [0u8; 1];
+        let closed = timeout(
+            FORWARD_QUEUE_MAX_WAIT + Duration::from_secs(5),
+            client.read(&mut byte),
+        )
+        .await
+        .expect("the local connection was held open past the bound");
+        assert!(
+            matches!(closed, Ok(0) | Err(_)),
+            "the client received data without a session"
+        );
+        assert!(started.elapsed() >= FORWARD_QUEUE_MAX_WAIT - Duration::from_millis(100));
+        holder.await.unwrap();
+        assert!(
+            receiver.try_recv().is_err(),
+            "nothing may be queued for a session that never attached"
+        );
+    }
+
+    /// Direct forward, session attaches inside the bound: the connection that was waiting is queued
+    /// and then carried, so a short reconnect keeps the user's connection instead of failing it.
+    #[tokio::test]
+    async fn a_queued_direct_connection_is_served_when_a_session_attaches_in_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, mut receiver) = mpsc::channel::<TcpStream>(4);
+        let present = watch::channel(0usize).0;
+        let waiters = Arc::new(Semaphore::new(4));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let permit = waiters.clone().try_acquire_owned().unwrap();
+        let holder = tokio::spawn(hold_local_until_session(
+            accepted,
+            sender,
+            present.subscribe(),
+            permit,
+        ));
+        let attaching = present.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(200)).await;
+            attaching.send_modify(|count| *count += 1);
+        });
+        let mut queued = timeout(
+            FORWARD_QUEUE_MAX_WAIT + Duration::from_secs(5),
+            receiver.recv(),
+        )
+        .await
+        .expect("the waiting connection was not queued after the session attached")
+        .expect("the queue closed");
+        holder.await.unwrap();
+        queued.write_all(b"hello-direct").await.unwrap();
+        let mut buffer = [0u8; 12];
+        client.read_exact(&mut buffer).await.unwrap();
+        assert_eq!(&buffer, b"hello-direct");
+    }
+
+    /// A socket queued on the strength of an attached session that ends before dequeuing it must be
+    /// closed, not carried to the next session: the bounded wait never applied to it. This is the
+    /// attachment-then-failure-before-dequeue case.
+    #[tokio::test]
+    async fn a_connection_queued_behind_a_lost_session_is_closed_not_left_waiting() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, mut receiver) = mpsc::channel::<TcpStream>(4);
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        sender.try_send(accepted).unwrap();
+        assert_eq!(
+            close_unserved_local(&mut receiver),
+            1,
+            "the queued connection must be closed, not left in the queue"
+        );
+        assert!(receiver.try_recv().is_err(), "nothing may stay queued");
+        let mut byte = [0u8; 1];
+        let closed = timeout(Duration::from_secs(5), client.read(&mut byte))
+            .await
+            .expect("the client was left waiting for a session that was already gone");
+        assert!(
+            matches!(closed, Ok(0) | Err(_)),
+            "the client received data with no session"
+        );
+    }
+
+    /// Presence must mean "a session can serve right now". A forwarder that cannot establish one
+    /// keeps it at zero, so accepted connections stay on the bounded wait instead of being queued.
+    #[tokio::test]
+    async fn a_forwarder_without_a_session_never_reports_one_present() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let dropper = tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                drop(conn);
+            }
+        });
+        let (_sender, receiver) = mpsc::channel::<TcpStream>(4);
+        let present = watch::channel(0usize).0;
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: address.to_string(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec![],
+            session_rotate: None,
+        };
+        let supervisor = tokio::spawn(supervise_forward_resume(
+            options,
+            receiver,
+            present.clone(),
+            shutdown_rx,
+        ));
+        sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            *present.borrow(),
+            0,
+            "presence claimed a session that was never established"
+        );
+        supervisor.abort();
+        dropper.abort();
     }
 }

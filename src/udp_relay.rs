@@ -1,0 +1,2770 @@
+//! Product datagram plane (ADR-0046), behind the non-default `udp-carrier` feature.
+//!
+//! ADR-0046 decision 11 makes UDP a required product capability carried on its **own** datagram
+//! path: each datagram keeps its boundary and length, nothing converts UDP into the TCP stream, and
+//! authentication is the tunnel's own model (pinned peer identity plus a CA-issued chain with CRL).
+//! This module is that path:
+//!
+//! * `serve` owns the exit-side QUIC endpoint (`udp.listen`) and a per-flow UDP socket towards the
+//!   configured `udp.target`. A datagram arriving on a session is written to the target socket as
+//!   one datagram; each reply is one datagram back with the same flow id.
+//! * `forward` owns the user-facing UDP socket (`udp.listen`), maps a client address to a flow id,
+//!   and carries those datagrams over an authenticated QUIC session to the exit side.
+//!
+//! Decisions this module implements, recorded in ADR-0046 decision 12:
+//!
+//! 1. **Payload protection is the QUIC/TLS 1.3 AEAD**: no second encryption layer inside, because
+//!    the tunnel's TCP carrier already relies on TLS 1.3 for confidentiality and both planes use
+//!    the same identity. A sequence number is carried for loss accounting, not replay defence.
+//! 2. **Address validation is delegated to `quinn`'s handshake and bounded by our own accounting**:
+//!    a handshake slot is taken before any per-source state exists, the per-source cap is applied on
+//!    `Incoming::remote_address`, and no application work happens before the handshake completes.
+//! 3. **Flood control is ours**: one token bucket per session bounds the datagrams the application
+//!    parses, and excess is dropped and counted rather than queued.
+//! 4. **Bounded accept**: at most `MAX_SESSIONS` live sessions and `MAX_PENDING_HANDSHAKES`
+//!    concurrent handshakes, at most `MAX_PENDING_PER_IP` per source address, at most
+//!    `MAX_FLOWS_PER_SESSION` flows per session, each flow idle-expired.
+//! 5. **Fail closed, never fall back to TCP**: a rejected datagram (over the ceiling, undecodable,
+//!    over the rate, unknown flow) is dropped with a log line and a counter; a lost session is
+//!    re-established as a fresh QUIC session and nothing here ever opens a TCP stream.
+//! 6. **Tunnel authorization is explicit**: the control hello carries the tunnel id, the direction,
+//!    the protocol generation and both peer ids, and both sides refuse a mismatch before any
+//!    datagram is forwarded.
+
+use crate::session_status::Stage;
+use anyhow::{Context, Result, bail, ensure};
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::WebPkiClientVerifier;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{Semaphore, mpsc, watch};
+
+/// Distinct ALPN: a misdirected client (or a TCP carrier) cannot complete this handshake.
+pub const ALPN: &[u8] = b"baft-udp-datagram/1";
+/// Assumed minimum path MTU (ADR-0046 decision 5); the application never fragments.
+pub const MAX_DATAGRAM: usize = 1200;
+/// magic(4) + version(1) + flow(4) + sequence(8) + payload length(2).
+pub const HEADER_LEN: usize = 19;
+/// Largest payload one datagram can carry. Anything above this is refused visibly, never truncated.
+pub const MAX_PAYLOAD: usize = MAX_DATAGRAM - HEADER_LEN;
+/// Bounded control-plane hello; a longer stream is refused before parsing.
+pub const MAX_HELLO: usize = 256;
+pub const NONCE_LEN: usize = 16;
+const FRAME_MAGIC: &[u8; 4] = b"BUD2";
+const HELLO_MAGIC: &[u8; 4] = b"BUH2";
+const VERSION: u8 = 2;
+
+/// Concurrent authenticated sessions one exit-side process serves.
+pub const MAX_SESSIONS: usize = 8;
+/// Concurrent handshakes; each also holds a per-source slot before it can allocate flow state.
+pub const MAX_PENDING_HANDSHAKES: usize = 8;
+/// Concurrent handshakes from one source address.
+pub const MAX_PENDING_PER_IP: usize = 2;
+/// Flows (distinct client addresses) one session may carry.
+pub const MAX_FLOWS_PER_SESSION: usize = 256;
+/// A flow with no traffic for this long is expired and its socket closed.
+pub const FLOW_IDLE: Duration = Duration::from_secs(60);
+/// Application-level datagram rate per session, and the burst it allows.
+pub const DATAGRAMS_PER_SECOND: u32 = 4096;
+pub const DATAGRAMS_BURST: u32 = 512;
+/// Datagrams a forwarder may hold for a disconnected session before dropping new ones.
+pub const SESSION_QUEUE: usize = 512;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const RECONNECT_MIN_MS: u64 = 200;
+const RECONNECT_MAX_MS: u64 = 5_000;
+
+// ---------------------------------------------------------------------------
+// Wire format
+// ---------------------------------------------------------------------------
+
+/// One application datagram: `BUD2 | version | flow | sequence | len | payload`.
+pub fn encode_datagram(flow: u32, sequence: u64, payload: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        payload.len() <= MAX_PAYLOAD,
+        "datagram of {} bytes exceeds the {MAX_PAYLOAD}-byte payload ceiling of a {MAX_DATAGRAM}-byte MTU",
+        payload.len()
+    );
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.extend_from_slice(FRAME_MAGIC);
+    out.push(VERSION);
+    out.extend_from_slice(&flow.to_be_bytes());
+    out.extend_from_slice(&sequence.to_be_bytes());
+    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Parse one datagram frame. Every malformed form fails closed with an error, never a panic.
+pub fn decode_datagram(bytes: &[u8]) -> Result<(u32, u64, &[u8])> {
+    ensure!(
+        bytes.len() >= HEADER_LEN,
+        "frame of {} bytes is shorter than the {HEADER_LEN}-byte header",
+        bytes.len()
+    );
+    ensure!(&bytes[0..4] == FRAME_MAGIC, "frame magic mismatch");
+    ensure!(bytes[4] == VERSION, "frame version {} refused", bytes[4]);
+    let flow = u32::from_be_bytes(bytes[5..9].try_into().expect("4-byte slice"));
+    let sequence = u64::from_be_bytes(bytes[9..17].try_into().expect("8-byte slice"));
+    let len = u16::from_be_bytes(bytes[17..19].try_into().expect("2-byte slice")) as usize;
+    ensure!(
+        len <= MAX_PAYLOAD,
+        "declared payload {len} exceeds the {MAX_PAYLOAD}-byte ceiling"
+    );
+    ensure!(
+        bytes.len() == HEADER_LEN + len,
+        "declared payload {len} does not match the {} frame bytes",
+        bytes.len()
+    );
+    Ok((flow, sequence, &bytes[HEADER_LEN..]))
+}
+
+/// Which side of the handshake a hello comes from. Both values are checked by the other side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Client,
+    Server,
+}
+
+impl Role {
+    fn code(self) -> u8 {
+        match self {
+            Role::Client => 1,
+            Role::Server => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self> {
+        match code {
+            1 => Ok(Role::Client),
+            2 => Ok(Role::Server),
+            other => bail!("hello carries unknown role {other}"),
+        }
+    }
+}
+
+/// The control-plane hello: identity and authorization inputs, plus a liveness nonce.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Hello<'a> {
+    pub role: Role,
+    pub tunnel_id: &'a str,
+    pub peer_id: &'a str,
+    pub protocol_version: u16,
+    pub reverse: bool,
+    pub nonce: [u8; NONCE_LEN],
+}
+
+/// `BUH2 | version | role | reverse | protocol | nonce | tunnel_len | peer_len | tunnel | peer`.
+pub fn encode_hello(hello: &Hello<'_>) -> Result<Vec<u8>> {
+    validate_id(hello.tunnel_id, "tunnel id")?;
+    validate_id(hello.peer_id, "peer id")?;
+    let mut out = Vec::with_capacity(MAX_HELLO);
+    out.extend_from_slice(HELLO_MAGIC);
+    out.push(VERSION);
+    out.push(hello.role.code());
+    out.push(u8::from(hello.reverse));
+    out.extend_from_slice(&hello.protocol_version.to_be_bytes());
+    out.extend_from_slice(&hello.nonce);
+    out.push(hello.tunnel_id.len() as u8);
+    out.push(hello.peer_id.len() as u8);
+    out.extend_from_slice(hello.tunnel_id.as_bytes());
+    out.extend_from_slice(hello.peer_id.as_bytes());
+    ensure!(
+        out.len() <= MAX_HELLO,
+        "hello of {} bytes exceeds {MAX_HELLO}",
+        out.len()
+    );
+    Ok(out)
+}
+
+/// Parse a bounded hello. Unknown versions, roles, ids and trailing bytes are refused.
+pub fn decode_hello(bytes: &[u8]) -> Result<Hello<'_>> {
+    // magic(4) + version(1) + role(1) + reverse(1) + protocol(2) + nonce(16) + two lengths(2).
+    const FIXED: usize = 4 + 1 + 1 + 1 + 2 + NONCE_LEN + 2;
+    ensure!(bytes.len() >= FIXED, "hello is shorter than its header");
+    ensure!(bytes.len() <= MAX_HELLO, "hello exceeds {MAX_HELLO} bytes");
+    ensure!(&bytes[0..4] == HELLO_MAGIC, "hello magic mismatch");
+    ensure!(bytes[4] == VERSION, "hello version {} refused", bytes[4]);
+    let role = Role::from_code(bytes[5])?;
+    let reverse = match bytes[6] {
+        0 => false,
+        1 => true,
+        other => bail!("hello carries reserved direction byte {other}"),
+    };
+    let protocol_version = u16::from_be_bytes(bytes[7..9].try_into().expect("2-byte slice"));
+    let mut nonce = [0_u8; NONCE_LEN];
+    nonce.copy_from_slice(&bytes[9..9 + NONCE_LEN]);
+    let tunnel_len = bytes[9 + NONCE_LEN] as usize;
+    let peer_len = bytes[10 + NONCE_LEN] as usize;
+    let rest = &bytes[FIXED..];
+    ensure!(
+        rest.len() == tunnel_len + peer_len,
+        "hello lengths do not match its body"
+    );
+    let tunnel_id = std::str::from_utf8(&rest[..tunnel_len]).context("tunnel id is not UTF-8")?;
+    let peer_id = std::str::from_utf8(&rest[tunnel_len..]).context("peer id is not UTF-8")?;
+    validate_id(tunnel_id, "tunnel id")?;
+    validate_id(peer_id, "peer id")?;
+    Ok(Hello {
+        role,
+        tunnel_id,
+        peer_id,
+        protocol_version,
+        reverse,
+        nonce,
+    })
+}
+
+fn validate_id(value: &str, what: &str) -> Result<()> {
+    ensure!(!value.is_empty(), "{what} is empty");
+    ensure!(value.len() <= 63, "{what} is longer than 63 bytes");
+    ensure!(
+        value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'),
+        "{what} contains a byte outside [A-Za-z0-9._-]"
+    );
+    Ok(())
+}
+
+/// Lowercase hex SHA-256 of a DER certificate: the pin compared against `peer_fingerprint`.
+pub fn pin_of(der: &[u8]) -> String {
+    hex::encode(Sha256::digest(der))
+}
+
+/// Refuse a session whose peer certificate does not match the pinned fingerprint.
+fn verify_peer_pin(connection: &quinn::Connection, expected: &str) -> Result<()> {
+    let identity = connection
+        .peer_identity()
+        .context("peer presented no certificate")?;
+    let chain = identity
+        .downcast::<Vec<CertificateDer<'static>>>()
+        .map_err(|_| anyhow::anyhow!("peer identity is not a certificate chain"))?;
+    let leaf = chain.first().context("peer certificate chain is empty")?;
+    let got = pin_of(leaf.as_ref());
+    ensure!(
+        got.eq_ignore_ascii_case(expected),
+        "peer certificate pin {got} does not match the configured {expected}"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// QUIC configuration: mutual auth, CA chain, CRL, pinned leaf, datagrams on
+// ---------------------------------------------------------------------------
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn roots_of(path: &Path) -> Result<Arc<rustls::RootCertStore>> {
+    let mut store = rustls::RootCertStore::empty();
+    for cert in crate::tls::certificates(path)? {
+        store.add(cert).context("add trust anchor")?;
+    }
+    ensure!(!store.is_empty(), "trust anchor file has no certificates");
+    Ok(Arc::new(store))
+}
+
+fn owned_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+    PrivateKeyDer::from_pem_file(path)
+        .with_context(|| format!("parse private key {}", path.display()))
+}
+
+fn transport_config() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.datagram_receive_buffer_size(Some(256 * 1024));
+    transport.datagram_send_buffer_size(256 * 1024);
+    transport.max_idle_timeout(Some(
+        Duration::from_secs(30)
+            .try_into()
+            .expect("valid idle timeout"),
+    ));
+    // One bidirectional stream carries the hello; nothing else needs a stream.
+    transport.max_concurrent_bidi_streams(quinn::VarInt::from_u32(4));
+    transport
+}
+
+/// CRL policy: when a CRL file is supplied it is enforced with an expiry requirement, exactly as
+/// the TCP carrier does; without one the chain and the pinned leaf are the only checks, which is
+/// the documented `udp_carrier_crl=absent` behaviour of ADR-0046 decision 12.
+fn revocation(
+    path: Option<&Path>,
+) -> Result<Option<Vec<rustls::pki_types::CertificateRevocationListDer<'static>>>> {
+    match path {
+        Some(path) => Ok(Some(crate::tls::revocation_lists(path)?)),
+        None => Ok(None),
+    }
+}
+
+fn server_config(
+    cert: &Path,
+    key: &Path,
+    ca: &Path,
+    crl: Option<&Path>,
+) -> Result<quinn::ServerConfig> {
+    let builder = WebPkiClientVerifier::builder_with_provider(roots_of(ca)?, provider());
+    let builder = match revocation(crl)? {
+        Some(lists) => builder.with_crls(lists).enforce_revocation_expiration(),
+        None => builder,
+    };
+    let verifier = builder
+        .build()
+        .context("build client certificate verifier")?;
+    let mut crypto = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(crate::tls::certificates(cert)?, owned_key(key)?)
+        .context("build TLS 1.3 mutual-auth server configuration")?;
+    crypto.alpn_protocols = vec![ALPN.to_vec()];
+    let quic = QuicServerConfig::try_from(crypto)?;
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    config.transport_config(Arc::new(transport_config()));
+    Ok(config)
+}
+
+fn client_config(
+    cert: &Path,
+    key: &Path,
+    ca: &Path,
+    crl: Option<&Path>,
+) -> Result<quinn::ClientConfig> {
+    let builder = WebPkiServerVerifier::builder_with_provider(roots_of(ca)?, provider());
+    let builder = match revocation(crl)? {
+        Some(lists) => builder.with_crls(lists).enforce_revocation_expiration(),
+        None => builder,
+    };
+    let verifier = builder
+        .build()
+        .context("build server certificate verifier")?;
+    let mut crypto = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_webpki_verifier(verifier)
+        .with_client_auth_cert(crate::tls::certificates(cert)?, owned_key(key)?)
+        .context("build TLS 1.3 mutual-auth client configuration")?;
+    crypto.alpn_protocols = vec![ALPN.to_vec()];
+    crypto.enable_early_data = false;
+    let quic = QuicClientConfig::try_from(crypto)?;
+    let mut config = quinn::ClientConfig::new(Arc::new(quic));
+    config.transport_config(Arc::new(transport_config()));
+    Ok(config)
+}
+
+// ---------------------------------------------------------------------------
+// Limits and accounting
+// ---------------------------------------------------------------------------
+
+/// Token bucket: bounds the datagrams the application parses per session.
+pub struct TokenBucket {
+    tokens: f64,
+    per_second: f64,
+    burst: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    pub fn new(per_second: u32, burst: u32) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            per_second: f64::from(per_second),
+            burst: f64::from(burst),
+            last: Instant::now(),
+        }
+    }
+
+    /// True when this datagram may be processed; false means it is dropped and counted.
+    pub fn allow(&mut self) -> bool {
+        self.allow_at(Instant::now())
+    }
+
+    fn allow_at(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * self.per_second).min(self.burst);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// One process's datagram counters. One instance is shared by every session the plane carries,
+/// so `udp.json` reports the plane, not the last session; each session still logs its own delta.
+#[derive(Default)]
+struct SessionStats {
+    received: AtomicU64,
+    dropped_rate: AtomicU64,
+    dropped_malformed: AtomicU64,
+    dropped_oversize: AtomicU64,
+    dropped_no_session: AtomicU64,
+    forwarded: AtomicU64,
+    replied: AtomicU64,
+    refused_flows: AtomicU64,
+    last_activity: AtomicU64,
+    /// Reply workers this process is running right now. Not published in `udp.json`: it exists so a
+    /// test can prove a session that ends really stops the workers it owns
+    /// (`ending_a_session_stops_its_reply_workers`).
+    live_reply_workers: AtomicU64,
+}
+
+impl SessionStats {
+    fn snapshot(&self) -> Counters {
+        Counters {
+            received: self.received.load(Ordering::Relaxed),
+            dropped_rate: self.dropped_rate.load(Ordering::Relaxed),
+            dropped_malformed: self.dropped_malformed.load(Ordering::Relaxed),
+            dropped_oversize: self.dropped_oversize.load(Ordering::Relaxed),
+            dropped_no_session: self.dropped_no_session.load(Ordering::Relaxed),
+            forwarded: self.forwarded.load(Ordering::Relaxed),
+            replied: self.replied.load(Ordering::Relaxed),
+            refused_flows: self.refused_flows.load(Ordering::Relaxed),
+            last_activity: self.last_activity.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Mark that a datagram was handled; `udp.json` reports it as an age, never as an address.
+    fn touch(&self) {
+        self.last_activity.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// For the per-session log line: this session's own counts, never the plane's totals.
+    ///
+    /// Every counter named here is one a serving session can actually move, so a `0` on this line
+    /// always means "it did not happen" — never "this mode cannot count it". That is why
+    /// `dropped_no_session` is absent: it is the forwarding plane's counter, and a serving plane has
+    /// no datagram path that exists before a session. `dropped_oversize` belongs here because an
+    /// oversized reply is discarded inside the session's own reply loop.
+    fn summary(&self, session: usize, since: &Counters) -> String {
+        format!(
+            "UDP_CARRIER_SESSION session={session} received={} forwarded={} replied={} dropped_rate={} dropped_malformed={} dropped_oversize={} refused_flows={}",
+            self.received
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.received),
+            self.forwarded
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.forwarded),
+            self.replied
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.replied),
+            self.dropped_rate
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_rate),
+            self.dropped_malformed
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_malformed),
+            self.dropped_oversize
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.dropped_oversize),
+            self.refused_flows
+                .load(Ordering::Relaxed)
+                .saturating_sub(since.refused_flows),
+        )
+    }
+}
+
+/// Counters read at one moment; subtracting two of these gives one session's counts.
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    received: u64,
+    dropped_rate: u64,
+    dropped_malformed: u64,
+    dropped_oversize: u64,
+    dropped_no_session: u64,
+    forwarded: u64,
+    replied: u64,
+    refused_flows: u64,
+    last_activity: u64,
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Operator-visible plane status (ADR-0046 amendment 2)
+// ---------------------------------------------------------------------------
+
+const STATE_STARTING: u64 = 0;
+const STATE_LISTENING: u64 = 1;
+const STATE_SERVING: u64 = 2;
+const STATE_STOPPED: u64 = 3;
+
+/// What this process's datagram plane is doing, published as `udp.json` in the unit's runtime
+/// directory. Counters and state names only: no addresses, payload, identities or error text, by
+/// the same rule as `session.json`/`counters.json`. `pid` lets the agent drop a file left behind
+/// by a dead process, so a stopped plane is reported as unknown rather than as running.
+pub struct PlaneStatus {
+    mode: &'static str,
+    state: AtomicU64,
+    sessions_active: AtomicU64,
+    sessions_total: AtomicU64,
+    /// Stage of the most recent failed session attempt, recorded with the same names and the same
+    /// `{stage, at_unix}` shape as `last_failure.json`. A plane that keeps failing a handshake used
+    /// to be visible only on stderr, while `udp.json` said `listening`.
+    last_failure: Mutex<Option<(&'static str, u64)>>,
+    /// The status publisher's own health. A write that failed cannot be reported in the document it
+    /// failed to write, so every document that *is* written carries this: the next successful
+    /// sample names the lost writes, and a task that died leaves `state: dead` instead of a frozen
+    /// `serving` that looks current.
+    publisher: Mutex<PublisherReport>,
+}
+
+/// What the status publisher itself is doing, published under `publisher` in `udp.json`. Only
+/// states, counts and timestamps: no path, no error text.
+#[derive(Clone, Copy)]
+struct PublisherReport {
+    state: &'static str,
+    failed_writes: u64,
+    last_failure_unix: u64,
+    last_published_unix: u64,
+}
+
+impl Default for PublisherReport {
+    fn default() -> Self {
+        Self {
+            state: "starting",
+            failed_writes: 0,
+            last_failure_unix: 0,
+            last_published_unix: 0,
+        }
+    }
+}
+
+/// Counters whose meaning depends on the plane's mode. A serving plane has no datagram path that
+/// exists before a session, so `dropped_no_session` can never move there; a forwarding plane has no
+/// token bucket of its own, so `dropped_rate` can never move there. Publishing a bare zero for those
+/// tells an operator "this did not happen" when the truth is "this cannot happen in this mode",
+/// which is the same distinction the product already draws between `not-configured` and `unknown`.
+/// The counters keep their names and their numeric type: this list is additive, and a consumer that
+/// ignores it sees exactly the document it saw before.
+const SERVE_NOT_APPLICABLE: &[&str] = &["dropped_no_session"];
+const FORWARD_NOT_APPLICABLE: &[&str] = &["dropped_rate"];
+
+impl PlaneStatus {
+    fn new(mode: &'static str) -> Self {
+        Self {
+            mode,
+            state: AtomicU64::new(STATE_STARTING),
+            sessions_active: AtomicU64::new(0),
+            sessions_total: AtomicU64::new(0),
+            last_failure: Mutex::new(None),
+            publisher: Mutex::new(PublisherReport::default()),
+        }
+    }
+
+    fn set_state(&self, state: u64) {
+        self.state.store(state, Ordering::Relaxed);
+    }
+
+    /// Record the stage a datagram session failed at. Stages are `session_status::Stage`'s, so an
+    /// operator reads the same vocabulary the tunnel's `last_failure.json` uses; only the stage
+    /// name and the time are kept, never the error text (which may hold addresses).
+    fn record_failure(&self, stage: crate::session_status::Stage) {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((stage.as_str(), now_unix()));
+    }
+
+    fn session_started(&self) {
+        self.sessions_active.fetch_add(1, Ordering::Relaxed);
+        self.sessions_total.fetch_add(1, Ordering::Relaxed);
+        self.set_state(STATE_SERVING);
+    }
+
+    fn session_finished(&self) {
+        let active = self.sessions_active.load(Ordering::Relaxed);
+        if active > 0 {
+            self.sessions_active.fetch_sub(1, Ordering::Relaxed);
+        }
+        if self.sessions_active.load(Ordering::Relaxed) == 0 {
+            self.set_state(STATE_LISTENING);
+        }
+    }
+
+    /// The counters this mode cannot produce, named as they are published. An unrecognised mode
+    /// makes no claim rather than guessing.
+    fn not_applicable(&self) -> &'static [&'static str] {
+        match self.mode {
+            "serve" => SERVE_NOT_APPLICABLE,
+            "forward" => FORWARD_NOT_APPLICABLE,
+            _ => &[],
+        }
+    }
+
+    fn publisher_report(&self) -> std::sync::MutexGuard<'_, PublisherReport> {
+        self.publisher.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publisher_started(&self) {
+        self.publisher_report().state = "running";
+    }
+
+    /// A clean shutdown: the final document was written, the writer is leaving on purpose.
+    fn publisher_stopped(&self) {
+        self.publisher_report().state = "stopped";
+    }
+
+    /// The publishing task ended without being asked to (a panic or a cancellation). The plane may
+    /// still be serving; what is gone is its observer, and the document must say so.
+    fn publisher_died(&self) {
+        self.publisher_report().state = "dead";
+    }
+
+    fn note_published(&self) {
+        self.publisher_report().last_published_unix = now_unix();
+    }
+
+    /// Count a write that did not happen and record when. Returns the total lost writes.
+    fn note_publish_failure(&self) -> u64 {
+        let mut report = self.publisher_report();
+        report.failed_writes += 1;
+        report.last_failure_unix = now_unix();
+        report.failed_writes
+    }
+
+    /// The published document. Pure, so a test can assert every field without sockets.
+    fn body(&self, counters: &Counters, sampled: u64) -> serde_json::Value {
+        let publisher = *self.publisher_report();
+        let last_failure = self
+            .last_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(stage, at_unix)| serde_json::json!({"stage": stage, "at_unix": at_unix}));
+        serde_json::json!({
+            "udp_version": 1,
+            "pid": process_id(),
+            "mode": self.mode,
+            "state": match self.state.load(Ordering::Relaxed) {
+                STATE_LISTENING => "listening",
+                STATE_SERVING => "serving",
+                STATE_STOPPED => "stopped",
+                _ => "starting",
+            },
+            "sessions_active": self.sessions_active.load(Ordering::Relaxed),
+            "sessions_total": self.sessions_total.load(Ordering::Relaxed),
+            "received": counters.received,
+            "forwarded": counters.forwarded,
+            "replied": counters.replied,
+            "dropped_rate": counters.dropped_rate,
+            "dropped_malformed": counters.dropped_malformed,
+            "dropped_oversize": counters.dropped_oversize,
+            "dropped_no_session": counters.dropped_no_session,
+            "refused_flows": counters.refused_flows,
+            // Not a different value for these counters, but a statement that this mode cannot move
+            // them at all: `dropped_no_session` on a serving plane, `dropped_rate` on a forwarding
+            // one. Empty for a mode this build does not know.
+            "not_applicable": self.not_applicable(),
+            "last_activity_unix": (counters.last_activity > 0).then_some(counters.last_activity),
+            "last_failure": last_failure,
+            "max_datagram_bytes": MAX_DATAGRAM,
+            "max_payload_bytes": MAX_PAYLOAD,
+            // The writer's own state, additively: `failed_writes_total` names sample gaps a reader
+            // would otherwise blame on the plane, and `dead` says the last sample is not being
+            // refreshed because nothing is running to refresh it.
+            "publisher": {
+                "state": publisher.state,
+                "published_unix": (publisher.last_published_unix > 0)
+                    .then_some(publisher.last_published_unix),
+                "failed_writes_total": publisher.failed_writes,
+                "last_failure_unix": (publisher.last_failure_unix > 0)
+                    .then_some(publisher.last_failure_unix),
+            },
+            "sampled_unix": sampled,
+        })
+    }
+}
+
+/// Write the status document once, recording whether the write happened. The result is returned
+/// rather than discarded: swallowing it is what let `udp.json` freeze on `serving` with no record
+/// anywhere that the publisher had stopped writing it.
+fn publish_once(plane: &PlaneStatus, counters: &SessionStats, dir: &Path) -> std::io::Result<()> {
+    // The document carries the instant of this attempt as its publish time. A failed attempt writes
+    // nothing and the next one overwrites the value, so only a write that happened is ever read.
+    plane.note_published();
+    let body = plane.body(&counters.snapshot(), now_unix());
+    let result = crate::session_status::write_json(dir, crate::session_status::UDP_FILE, &body);
+    match &result {
+        Ok(()) => plane.note_published(),
+        Err(_) => {
+            plane.note_publish_failure();
+        }
+    }
+    result
+}
+
+/// Publish once and report a failure where an operator will see it. The first failure of a streak
+/// and its recovery go to the unit's journal, with one reminder a minute; the document itself
+/// cannot name the write that failed it, so the next one that succeeds reports
+/// `publisher.failed_writes_total` instead, and a publisher that never writes again leaves a sample
+/// the agent already refuses as stale.
+fn publish_and_report(plane: &PlaneStatus, counters: &SessionStats, dir: &Path, streak: &mut u64) {
+    match publish_once(plane, counters, dir) {
+        Ok(()) => {
+            if *streak > 0 {
+                eprintln!(
+                    "udp carrier: publishing udp.json recovered after {} failed writes",
+                    *streak
+                );
+                *streak = 0;
+            }
+        }
+        Err(error) => {
+            *streak += 1;
+            if *streak == 1 || *streak % 60 == 0 {
+                eprintln!(
+                    "udp carrier: could not publish udp.json ({error}); the published datagram-plane status is stale until a write succeeds"
+                );
+            }
+        }
+    }
+}
+
+/// Rewrite `udp.json` every [`crate::session_status::COUNTER_SECONDS`] and once more on
+/// shutdown, so an operator sees the plane's state within one sample interval of a change.
+/// Outside systemd (`RUNTIME_DIRECTORY` unset) nothing is published and status stays unknown.
+async fn publish_loop(
+    plane: Arc<PlaneStatus>,
+    counters: Arc<SessionStats>,
+    dir: PathBuf,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    plane.publisher_started();
+    let mut streak = 0;
+    let mut interval =
+        tokio::time::interval(Duration::from_secs(crate::session_status::COUNTER_SECONDS));
+    loop {
+        tokio::select! {
+            _ = interval.tick() => publish_and_report(&plane, &counters, &dir, &mut streak),
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    plane.set_state(STATE_STOPPED);
+                    publish_and_report(&plane, &counters, &dir, &mut streak);
+                    plane.publisher_stopped();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Watch the publishing task instead of dropping its handle. A panic in it used to leave
+/// `udp.json` frozen on the last state it wrote, with a live `pid` and nothing anywhere saying the
+/// writer had died; the supervisor republishes the plane's last known state with
+/// `publisher.state: dead`, so the document itself names its dead writer.
+async fn supervise_publisher(
+    task: tokio::task::JoinHandle<()>,
+    plane: Arc<PlaneStatus>,
+    counters: Arc<SessionStats>,
+    dir: PathBuf,
+) {
+    if let Err(error) = task.await {
+        plane.publisher_died();
+        eprintln!(
+            "udp carrier: the udp.json publisher stopped unexpectedly ({error}); its status may be stale"
+        );
+        let mut streak = 0;
+        publish_and_report(&plane, &counters, &dir, &mut streak);
+    }
+}
+
+/// Start publishing this plane's status when the unit gave us a runtime directory.
+fn spawn_publisher(
+    plane: &Arc<PlaneStatus>,
+    counters: &Arc<SessionStats>,
+    shutdown: &watch::Receiver<bool>,
+) {
+    if let Some(dir) = crate::session_status::runtime_dir() {
+        let plane = Arc::clone(plane);
+        let counters = Arc::clone(counters);
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let task = tokio::spawn(publish_loop(
+                Arc::clone(&plane),
+                Arc::clone(&counters),
+                dir.clone(),
+                shutdown,
+            ));
+            supervise_publisher(task, plane, counters, dir).await;
+        });
+    }
+}
+
+/// Counts one authorized datagram session for as long as it lives. Created only after the peer's
+/// hello is authorized, so `sessions_total` counts authorized sessions and a failed handshake no
+/// longer flashes `serving` or inflates the total.
+struct SessionFinish(Arc<PlaneStatus>);
+
+impl Drop for SessionFinish {
+    fn drop(&mut self) {
+        self.0.session_finished();
+    }
+}
+
+/// The exit-side plane.
+pub struct ServeParams {
+    pub listen: SocketAddr,
+    pub target: SocketAddr,
+    pub tunnel_id: String,
+    /// This node's own id, named in the hello reply.
+    pub local_id: String,
+    /// The connecting peer's id, which its hello must name.
+    pub peer_id: String,
+    pub reverse: bool,
+    pub protocol_version: u16,
+    pub peer_fingerprint: String,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    pub ca: PathBuf,
+    /// Enforced when present and non-empty; the product config always supplies one.
+    pub crl: Option<PathBuf>,
+    /// How long a flow may stay quiet before its socket is closed. The product passes
+    /// [`FLOW_IDLE`]; the end-to-end expiry test passes a short window so it can observe the
+    /// decision without waiting a minute.
+    pub flow_idle: Duration,
+    pub shutdown: watch::Receiver<bool>,
+}
+
+/// The user-facing plane.
+pub struct ForwardParams {
+    pub listen: SocketAddr,
+    pub remote: SocketAddr,
+    pub server_name: String,
+    pub tunnel_id: String,
+    pub peer_id: String,
+    pub local_id: String,
+    pub reverse: bool,
+    pub protocol_version: u16,
+    pub peer_fingerprint: String,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    pub ca: PathBuf,
+    /// Enforced when present and non-empty; the product config always supplies one.
+    pub crl: Option<PathBuf>,
+    /// How long a client-to-flow mapping may stay quiet before it is dropped. The product passes
+    /// [`FLOW_IDLE`]; the streaming test passes a short window so it can observe the decision
+    /// without waiting a minute.
+    pub flow_idle: Duration,
+    pub shutdown: watch::Receiver<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Exit side
+// ---------------------------------------------------------------------------
+
+/// Bind the exit-side endpoint and serve authenticated datagram sessions until shutdown.
+pub async fn serve(params: ServeParams) -> Result<()> {
+    serve_counting(params, Arc::new(SessionStats::default())).await
+}
+
+/// [`serve`] with counters the caller owns, so a test can read what a real session counted instead
+/// of trusting the code that increments them.
+async fn serve_counting(params: ServeParams, counters: Arc<SessionStats>) -> Result<()> {
+    let config = server_config(&params.cert, &params.key, &params.ca, params.crl.as_deref())?;
+    let endpoint = quinn::Endpoint::server(config, params.listen)
+        .with_context(|| format!("bind udp carrier endpoint on {}", params.listen))?;
+    let params = Arc::new(params);
+    let sessions = Arc::new(Semaphore::new(MAX_SESSIONS));
+    let pending = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+    let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    // One counter set and one status document for the whole plane: `udp.json` describes the
+    // process, and each session logs the delta it added (see `SessionStats::summary`).
+    let plane = Arc::new(PlaneStatus::new("serve"));
+    plane.set_state(STATE_LISTENING);
+    spawn_publisher(&plane, &counters, &params.shutdown);
+    let mut shutdown = params.shutdown.clone();
+    let mut session_index = 0_usize;
+    eprintln!(
+        "BAFT-TUNNEL udp carrier serving on {} -> target {}",
+        params.listen, params.target
+    );
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    eprintln!("udp carrier: shutdown requested; stopping new sessions");
+                    break;
+                }
+            }
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { break };
+                let address = incoming.remote_address();
+                let ip = address.ip();
+                // Per-source accounting happens before any handshake or flow state exists.
+                let over_source_cap = {
+                    let mut counts = per_ip.lock().expect("per-ip map");
+                    let count = counts.entry(ip).or_insert(0);
+                    if *count >= MAX_PENDING_PER_IP {
+                        true
+                    } else {
+                        *count += 1;
+                        false
+                    }
+                };
+                if over_source_cap {
+                    eprintln!("udp carrier: refusing handshake from {address}: per-source cap of {MAX_PENDING_PER_IP} reached");
+                    incoming.refuse();
+                    continue;
+                }
+                let Ok(pending_permit) = pending.clone().try_acquire_owned() else {
+                    let mut counts = per_ip.lock().expect("per-ip map");
+                    if let Some(count) = counts.get_mut(&ip) {
+                        *count = count.saturating_sub(1);
+                    }
+                    eprintln!("udp carrier: refusing handshake from {address}: {MAX_PENDING_HANDSHAKES} handshakes already in flight");
+                    incoming.refuse();
+                    continue;
+                };
+                let sessions_slot = sessions.clone();
+                let params = params.clone();
+                let per_ip = per_ip.clone();
+                let counters = counters.clone();
+                let plane = plane.clone();
+                session_index += 1;
+                let index = session_index;
+                tokio::spawn(async move {
+                    let permit = match sessions_slot.acquire_owned().await {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    };
+                    let since = counters.snapshot();
+                    let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
+                        Ok(Ok(connection)) => {
+                            serve_session(
+                                connection,
+                                &params,
+                                counters.clone(),
+                                plane.clone(),
+                            )
+                            .await
+                        }
+                        Ok(Err(error)) => Err(anyhow::anyhow!("handshake failed: {error}")
+                            .context(Stage::SecureChannel)),
+                        Err(_) => Err(anyhow::anyhow!(
+                            "handshake did not complete within {HANDSHAKE_TIMEOUT:?}"
+                        )
+                        .context(Stage::SecureChannel)),
+                    };
+                    drop(pending_permit);
+                    {
+                        let mut counts = per_ip.lock().expect("per-ip map");
+                        if let Some(count) = counts.get_mut(&ip) {
+                            *count = count.saturating_sub(1);
+                            if *count == 0 {
+                                counts.remove(&ip);
+                            }
+                        }
+                    }
+                    eprintln!("{}", counters.summary(index, &since));
+                    if let Err(error) = result {
+                        // The same stage names the tunnel's `last_failure.json` uses, published in
+                        // `udp.json` so a failing datagram plane is not stderr-only.
+                        if let Some(stage) = error.downcast_ref::<Stage>() {
+                            plane.record_failure(*stage);
+                        }
+                        eprintln!("udp carrier session {index} ended: {error:#}");
+                    }
+                    drop(permit);
+                });
+            }
+        }
+    }
+    endpoint.close(0_u32.into(), b"shutdown");
+    endpoint.wait_idle().await;
+    Ok(())
+}
+
+async fn serve_session(
+    connection: quinn::Connection,
+    params: &ServeParams,
+    stats: Arc<SessionStats>,
+    plane: Arc<PlaneStatus>,
+) -> Result<()> {
+    verify_peer_pin(&connection, &params.peer_fingerprint).context(Stage::Identity)?;
+    let (mut send, mut recv) = connection
+        .accept_bi()
+        .await
+        .context(Stage::SecureChannel)
+        .context("accept the control hello stream")?;
+    let request = recv
+        .read_to_end(MAX_HELLO)
+        .await
+        .context(Stage::SecureChannel)
+        .context("read the control hello")?;
+    let hello = decode_hello(&request).context(Stage::Authorization)?;
+    authorize_client_hello(&hello, params).context(Stage::Authorization)?;
+    let reply = Hello {
+        role: Role::Server,
+        tunnel_id: &params.tunnel_id,
+        peer_id: &params.local_id,
+        protocol_version: params.protocol_version,
+        reverse: params.reverse,
+        nonce: hello.nonce,
+    };
+    send.write_all(&encode_hello(&reply)?)
+        .await
+        .context(Stage::SecureChannel)
+        .context("write the control hello reply")?;
+    send.finish().context("finish the control hello")?;
+    // The hello is authorized and answered: this is a session. The guard keeps `session_finished`
+    // on every exit path, and a handshake that failed before this point never counts as one.
+    plane.session_started();
+    let _finish = SessionFinish(plane);
+    eprintln!(
+        "udp carrier: session authorized tunnel={} direction={} peer={}",
+        params.tunnel_id,
+        if params.reverse { "reverse" } else { "direct" },
+        hello.peer_id
+    );
+
+    let mut flows: HashMap<u32, Flow> = HashMap::new();
+    let mut bucket = TokenBucket::new(DATAGRAMS_PER_SECOND, DATAGRAMS_BURST);
+    loop {
+        let frame = match connection.read_datagram().await {
+            Ok(frame) => frame,
+            Err(error) => {
+                // The session is gone: no flow on it can deliver a reply any more. Stop each
+                // reply worker instead of leaving it to spin on a dead connection until its
+                // socket errors out on its own.
+                abort_flows(&mut flows);
+                return Err(anyhow::anyhow!("session read failed: {error}"));
+            }
+        };
+        stats.received.fetch_add(1, Ordering::Relaxed);
+        stats.touch();
+        if !bucket.allow() {
+            let dropped = stats.dropped_rate.fetch_add(1, Ordering::Relaxed) + 1;
+            if dropped == 1 || dropped % 1024 == 0 {
+                eprintln!(
+                    "udp carrier: rate limit at {DATAGRAMS_PER_SECOND}/s; {dropped} datagrams dropped so far"
+                );
+            }
+            continue;
+        }
+        let (flow_id, _sequence, payload) = match decode_datagram(&frame) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                stats.dropped_malformed.fetch_add(1, Ordering::Relaxed);
+                eprintln!("udp carrier: refused a datagram: {error:#}");
+                continue;
+            }
+        };
+        expire_flows(&mut flows, params.flow_idle).await;
+        if !flows.contains_key(&flow_id) {
+            if flows.len() >= MAX_FLOWS_PER_SESSION {
+                stats.refused_flows.fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "udp carrier: refusing flow {flow_id}: {MAX_FLOWS_PER_SESSION} flows already open on this session"
+                );
+                continue;
+            }
+            let socket = tokio::net::UdpSocket::bind(("0.0.0.0", 0))
+                .await
+                .context("bind a per-flow udp socket")?;
+            socket
+                .connect(params.target)
+                .await
+                .with_context(|| format!("connect a flow socket to {}", params.target))?;
+            let socket = Arc::new(socket);
+            let sequence = Arc::new(AtomicU64::new(0));
+            let clock = Arc::new(FlowClock::new());
+            let replies = tokio::spawn(reply_loop(
+                socket.clone(),
+                connection.clone(),
+                flow_id,
+                sequence.clone(),
+                stats.clone(),
+                clock.clone(),
+            ));
+            eprintln!(
+                "udp carrier: flow {flow_id} opened towards {target}",
+                target = params.target
+            );
+            flows.insert(
+                flow_id,
+                Flow {
+                    socket,
+                    replies,
+                    clock,
+                },
+            );
+        }
+        let Some(flow) = flows.get_mut(&flow_id) else {
+            continue;
+        };
+        flow.clock.touch();
+        // One write per datagram: the target sees exactly what the client sent.
+        match flow.socket.send(payload).await {
+            Ok(written) => {
+                stats.forwarded.fetch_add(1, Ordering::Relaxed);
+                if written != payload.len() {
+                    eprintln!(
+                        "udp carrier: short write on flow {flow_id}: {written} of {} bytes",
+                        payload.len()
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!("udp carrier: flow {flow_id} write to target failed: {error}");
+            }
+        }
+    }
+}
+
+struct Flow {
+    socket: Arc<tokio::net::UdpSocket>,
+    replies: tokio::task::JoinHandle<()>,
+    clock: Arc<FlowClock>,
+}
+
+/// One flow's idle clock, shared by the client-facing loop and the reply loop, so datagrams in
+/// **either** direction keep the flow alive. A flow whose target keeps pushing replies is carrying
+/// traffic even while the client is quiet, and must not be swept.
+struct FlowClock {
+    base: Instant,
+    last_millis: AtomicU64,
+}
+
+impl FlowClock {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            last_millis: AtomicU64::new(0),
+        }
+    }
+
+    /// Record traffic on this flow, in either direction.
+    fn touch(&self) {
+        self.last_millis
+            .store(self.base.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// How long this flow has been quiet, measured on its own monotonic base.
+    fn idle(&self) -> Duration {
+        self.base.elapsed().saturating_sub(Duration::from_millis(
+            self.last_millis.load(Ordering::Relaxed),
+        ))
+    }
+}
+
+/// Stop every reply worker on this session, whatever ended it.
+fn abort_flows(flows: &mut HashMap<u32, Flow>) {
+    for (_, flow) in flows.drain() {
+        flow.replies.abort();
+    }
+}
+
+async fn expire_flows(flows: &mut HashMap<u32, Flow>, idle: Duration) {
+    let expired: Vec<u32> = flows
+        .iter()
+        .filter(|(_, flow)| flow.clock.idle() > idle)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(flow) = flows.remove(&id) {
+            flow.replies.abort();
+            eprintln!("udp carrier: flow {id} expired after {idle:?} idle");
+        }
+    }
+}
+
+/// Counts one reply worker for as long as it runs — on `return`, on `abort` and on panic — so the
+/// plane can account for workers it still owns. The count is per plane, never a global.
+struct ReplyWorker(Arc<SessionStats>);
+
+impl ReplyWorker {
+    fn start(stats: Arc<SessionStats>) -> Self {
+        stats.live_reply_workers.fetch_add(1, Ordering::SeqCst);
+        Self(stats)
+    }
+}
+
+impl Drop for ReplyWorker {
+    fn drop(&mut self) {
+        self.0.live_reply_workers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Read replies from the target and put each one back on the session as one datagram.
+async fn reply_loop(
+    socket: Arc<tokio::net::UdpSocket>,
+    connection: quinn::Connection,
+    flow: u32,
+    sequence: Arc<AtomicU64>,
+    stats: Arc<SessionStats>,
+    clock: Arc<FlowClock>,
+) {
+    let _live = ReplyWorker::start(stats.clone());
+    let mut buf = vec![0_u8; 65_536];
+    loop {
+        let read = match socket.recv(&mut buf).await {
+            Ok(read) => read,
+            Err(error) => {
+                eprintln!("udp carrier: flow {flow} reply read failed: {error}");
+                return;
+            }
+        };
+        let seq = sequence.fetch_add(1, Ordering::Relaxed);
+        let frame = match encode_datagram(flow, seq, &buf[..read]) {
+            Ok(frame) => frame,
+            Err(error) => {
+                // This is the point where a reply is actually discarded: it came back from the
+                // target but does not fit one frame of the assumed MTU. `encode_datagram` only
+                // fails above the payload ceiling, so the drop belongs to `dropped_oversize`
+                // exactly here — otherwise `udp.json` advertises a counter that can never move.
+                stats.dropped_oversize.fetch_add(1, Ordering::Relaxed);
+                eprintln!("udp carrier: refusing a reply on flow {flow}: {error:#}");
+                continue;
+            }
+        };
+        if let Err(error) = connection.send_datagram(frame.into()) {
+            eprintln!("udp carrier: flow {flow} reply send failed: {error}");
+            return;
+        }
+        stats.replied.fetch_add(1, Ordering::Relaxed);
+        stats.touch();
+        // Reply traffic is traffic: a flow receiving replies is not idle.
+        clock.touch();
+    }
+}
+
+fn authorize_client_hello(hello: &Hello<'_>, params: &ServeParams) -> Result<()> {
+    ensure!(
+        hello.role == Role::Client,
+        "a serving session received a {:?} hello",
+        hello.role
+    );
+    ensure!(
+        hello.tunnel_id == params.tunnel_id,
+        "hello tunnel id {} does not match the configured {}",
+        hello.tunnel_id,
+        params.tunnel_id
+    );
+    ensure!(
+        hello.peer_id == params.peer_id,
+        "hello peer id {} does not match the configured {}",
+        hello.peer_id,
+        params.peer_id
+    );
+    ensure!(
+        hello.protocol_version == params.protocol_version,
+        "hello protocol {} does not match the configured {}",
+        hello.protocol_version,
+        params.protocol_version
+    );
+    ensure!(
+        hello.reverse == params.reverse,
+        "hello direction {} does not match the configured {}",
+        if hello.reverse { "reverse" } else { "direct" },
+        if params.reverse { "reverse" } else { "direct" }
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// User-facing side
+// ---------------------------------------------------------------------------
+
+/// Bind the user-facing UDP socket and carry its datagrams over an authenticated session.
+///
+/// The session is re-established after a cut with bounded backoff; a cut never switches carrier and
+/// never turns these datagrams into a TCP stream.
+pub async fn forward(params: ForwardParams) -> Result<()> {
+    let socket = Arc::new(
+        tokio::net::UdpSocket::bind(params.listen)
+            .await
+            .with_context(|| format!("bind udp carrier listener on {}", params.listen))?,
+    );
+    let params = Arc::new(params);
+    let config = client_config(&params.cert, &params.key, &params.ca, params.crl.as_deref())?;
+    let endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?)
+        .context("bind the udp carrier client endpoint")?;
+    let remote_routes: Arc<Mutex<HashMap<u32, SocketAddr>>> = Arc::new(Mutex::new(HashMap::new()));
+    let counters = Arc::new(SessionStats::default());
+    let plane = Arc::new(PlaneStatus::new("forward"));
+    plane.set_state(STATE_LISTENING);
+    spawn_publisher(&plane, &counters, &params.shutdown);
+    let mut shutdown = params.shutdown.clone();
+    let mut flows: HashMap<SocketAddr, (u32, Instant)> = HashMap::new();
+    let mut next_flow: u32 = 1;
+    let mut session: Option<SessionHandle> = None;
+    let mut backoff_ms = RECONNECT_MIN_MS;
+    let mut buffer = vec![0_u8; 65_536];
+    // Reap stale mappings on a cadence bound to the idle window: production keeps the historical
+    // five-second sweep of a sixty-second window, while a short window is swept in proportion so
+    // a test can observe the decision without waiting for the next sweep.
+    let sweep_every =
+        (params.flow_idle / 2).clamp(Duration::from_millis(100), Duration::from_secs(5));
+    let mut last_expiry = Instant::now();
+    eprintln!(
+        "BAFT-TUNNEL udp carrier forwarding on {} -> {} (tunnel {})",
+        params.listen, params.remote, params.tunnel_id
+    );
+
+    loop {
+        if session.as_ref().is_some_and(SessionHandle::finished) {
+            if let Some(handle) = session.take() {
+                handle.stop().await;
+                plane.session_finished();
+            }
+            eprintln!(
+                "udp carrier: session to {} lost; reconnecting in {backoff_ms} ms (no TCP fallback)",
+                params.remote
+            );
+        }
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    eprintln!("udp carrier: shutdown requested");
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            received = socket.recv_from(&mut buffer) => {
+                let (read, from) = match received {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        eprintln!("udp carrier: listener read failed: {error}");
+                        continue;
+                    }
+                };
+                counters.received.fetch_add(1, Ordering::Relaxed);
+                counters.touch();
+                if read > MAX_PAYLOAD {
+                    counters
+                        .dropped_oversize
+                        .fetch_add(1, Ordering::Relaxed);
+                    eprintln!(
+                        "udp carrier: refusing a datagram of {read} bytes from {from}: above the {MAX_PAYLOAD}-byte payload ceiling of a {MAX_DATAGRAM}-byte MTU"
+                    );
+                    continue;
+                }
+                if flows.len() >= MAX_FLOWS_PER_SESSION && !flows.contains_key(&from) {
+                    counters.refused_flows.fetch_add(1, Ordering::Relaxed);
+                    eprintln!("udp carrier: refusing client {from}: {MAX_FLOWS_PER_SESSION} flows already mapped");
+                    continue;
+                }
+                let flow = match flows.get_mut(&from) {
+                    Some((flow, last)) => {
+                        *last = Instant::now();
+                        *flow
+                    }
+                    None => {
+                        let flow = next_flow;
+                        next_flow = next_flow.wrapping_add(1).max(1);
+                        flows.insert(from, (flow, Instant::now()));
+                        remote_routes.lock().expect("routes").insert(flow, from);
+                        flow
+                    }
+                };
+                match session.as_mut() {
+                    Some(handle) => {
+                        if let Err(error) = handle.offer(flow, 0, buffer[..read].to_vec()) {
+                            counters
+                                .dropped_no_session
+                                .fetch_add(1, Ordering::Relaxed);
+                            eprintln!("udp carrier: dropping a datagram for flow {flow}: {error}");
+                        }
+                    }
+                    None => {
+                        // Connect on demand; the datagram that triggered it is dropped, which is
+                        // the honest behaviour of an unreliable plane (no queue, no retry).
+                        match connect_session(&endpoint, &params, config.clone(), &counters).await {
+                            Ok(handle) => {
+                                backoff_ms = RECONNECT_MIN_MS;
+                                session = Some(handle);
+                                plane.session_started();
+                                eprintln!("udp carrier: session to {} established", params.remote);
+                                if let Some(handle) = session.as_mut() {
+                                    let _ = handle.offer(flow, 0, buffer[..read].to_vec());
+                                }
+                            }
+                            Err(error) => {
+                                counters
+                                    .dropped_no_session
+                                    .fetch_add(1, Ordering::Relaxed);
+                                // Record the failing stage the way the tunnel does, so a plane that
+                                // cannot establish a session is visible in `udp.json` and not only
+                                // on stderr.
+                                if let Some(stage) = error.downcast_ref::<Stage>() {
+                                    plane.record_failure(*stage);
+                                }
+                                eprintln!(
+                                    "udp carrier: session to {} failed: {error:#}; retrying in {backoff_ms} ms",
+                                    params.remote
+                                );
+                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                backoff_ms = (backoff_ms * 2).min(RECONNECT_MAX_MS);
+                            }
+                        }
+                    }
+                }
+            }
+            reply = async {
+                match session.as_ref() {
+                    Some(handle) => handle.next_reply().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some((flow, payload)) = reply else { continue };
+                let target = remote_routes.lock().expect("routes").get(&flow).copied();
+                match target {
+                    Some(address) => {
+                        // Reply traffic is traffic: a mapping whose target is still streaming is
+                        // not stale while the client is quiet. Without this refresh a long-lived
+                        // stream loses its mapping after one idle window and every later reply is
+                        // dropped as an unknown flow, even though its target is still answering.
+                        if let Some((_, last)) = flows.get_mut(&address) {
+                            *last = Instant::now();
+                        }
+                        match socket.send_to(&payload, address).await {
+                            Ok(_) => {
+                                counters.replied.fetch_add(1, Ordering::Relaxed);
+                                counters.touch();
+                            }
+                            Err(error) => {
+                                eprintln!("udp carrier: reply to {address} failed: {error}")
+                            }
+                        }
+                    }
+                    None => {
+                        counters
+                            .dropped_no_session
+                            .fetch_add(1, Ordering::Relaxed);
+                        eprintln!("udp carrier: reply for unknown flow {flow} dropped");
+                    }
+                }
+            }
+        }
+        if last_expiry.elapsed() > sweep_every {
+            last_expiry = Instant::now();
+            let now = Instant::now();
+            let stale: Vec<SocketAddr> = flows
+                .iter()
+                .filter(|(_, (_, last))| now.duration_since(*last) > params.flow_idle)
+                .map(|(address, _)| *address)
+                .collect();
+            for address in stale {
+                if let Some((flow, _)) = flows.remove(&address) {
+                    remote_routes.lock().expect("routes").remove(&flow);
+                    eprintln!("udp carrier: mapping for {address} expired");
+                }
+            }
+        }
+    }
+    if let Some(handle) = session.take() {
+        handle.stop().await;
+        plane.session_finished();
+    }
+    endpoint.close(0_u32.into(), b"shutdown");
+    endpoint.wait_idle().await;
+    Ok(())
+}
+
+struct SessionHandle {
+    outbound: mpsc::Sender<(u32, u64, Vec<u8>)>,
+    replies: tokio::sync::Mutex<mpsc::Receiver<(u32, Vec<u8>)>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SessionHandle {
+    fn offer(&self, flow: u32, sequence: u64, payload: Vec<u8>) -> Result<()> {
+        self.outbound
+            .try_send((flow, sequence, payload))
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    async fn next_reply(&self) -> Option<(u32, Vec<u8>)> {
+        let mut replies = self.replies.lock().await;
+        replies.recv().await
+    }
+
+    fn finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    async fn stop(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
+
+async fn connect_session(
+    endpoint: &quinn::Endpoint,
+    params: &ForwardParams,
+    config: quinn::ClientConfig,
+    counters: &Arc<SessionStats>,
+) -> Result<SessionHandle> {
+    let connecting = endpoint
+        .connect_with(config, params.remote, &params.server_name)
+        .with_context(|| format!("dial udp carrier peer {}", params.remote))?;
+    let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting)
+        .await
+        .context(Stage::SecureChannel)
+        .context("udp carrier handshake timed out")?
+        .context(Stage::SecureChannel)
+        .context("udp carrier handshake failed")?;
+    verify_peer_pin(&connection, &params.peer_fingerprint).context(Stage::Identity)?;
+    let mut nonce = [0_u8; NONCE_LEN];
+    for (index, byte) in nonce.iter_mut().enumerate() {
+        *byte = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ (u64::from(process_id()) << (index % 8 * 8))
+            ^ (index as u64)) as u8;
+    }
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .context(Stage::Authorization)
+        .context("open the control hello stream")?;
+    let hello = Hello {
+        role: Role::Client,
+        tunnel_id: &params.tunnel_id,
+        peer_id: &params.local_id,
+        protocol_version: params.protocol_version,
+        reverse: params.reverse,
+        nonce,
+    };
+    send.write_all(&encode_hello(&hello)?)
+        .await
+        .context(Stage::Authorization)
+        .context("write the control hello")?;
+    send.finish()
+        .context(Stage::Authorization)
+        .context("finish the control hello")?;
+    let reply = recv
+        .read_to_end(MAX_HELLO)
+        .await
+        .context(Stage::Authorization)
+        .context("read the control hello reply")?;
+    let reply = decode_hello(&reply).context(Stage::Authorization)?;
+    let checks = (|| -> Result<()> {
+        ensure!(
+            reply.role == Role::Server,
+            "the serving side answered with a {:?} hello",
+            reply.role
+        );
+        ensure!(
+            reply.tunnel_id == params.tunnel_id,
+            "hello reply tunnel id {} does not match {}",
+            reply.tunnel_id,
+            params.tunnel_id
+        );
+        ensure!(
+            reply.peer_id == params.peer_id,
+            "hello reply peer id {} does not match {}",
+            reply.peer_id,
+            params.peer_id
+        );
+        ensure!(
+            reply.protocol_version == params.protocol_version,
+            "hello reply protocol {} does not match {}",
+            reply.protocol_version,
+            params.protocol_version
+        );
+        ensure!(
+            reply.reverse == params.reverse,
+            "hello reply direction does not match the configured direction"
+        );
+        ensure!(
+            reply.nonce == nonce,
+            "hello reply did not echo this session's nonce"
+        );
+        Ok(())
+    })();
+    checks.context(Stage::Authorization)?;
+
+    let (outbound, mut outbound_rx) = mpsc::channel::<(u32, u64, Vec<u8>)>(SESSION_QUEUE);
+    let (reply_tx, reply_rx) = mpsc::channel::<(u32, Vec<u8>)>(SESSION_QUEUE);
+    let sequence = Arc::new(AtomicU64::new(0));
+    let counters = counters.clone();
+
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                outbound = outbound_rx.recv() => {
+                    let Some((flow, _, payload)) = outbound else { break };
+                    let seq = sequence.fetch_add(1, Ordering::Relaxed);
+                    match encode_datagram(flow, seq, &payload) {
+                        Ok(frame) => {
+                            if let Err(error) = connection.send_datagram(frame.into()) {
+                                eprintln!("udp carrier: datagram send failed: {error}");
+                                break;
+                            }
+                            counters.forwarded.fetch_add(1, Ordering::Relaxed);
+                            counters.touch();
+                        }
+                        Err(error) => {
+                            counters
+                                .dropped_oversize
+                                .fetch_add(1, Ordering::Relaxed);
+                            eprintln!("udp carrier: refusing to encode a datagram: {error:#}");
+                        }
+                    }
+                }
+                received = connection.read_datagram() => {
+                    let frame = match received {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            eprintln!("udp carrier: session read failed: {error}");
+                            break;
+                        }
+                    };
+                    match decode_datagram(&frame) {
+                        Ok((flow, _seq, payload)) => {
+                            if reply_tx.send((flow, payload.to_vec())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            counters
+                                .dropped_malformed
+                                .fetch_add(1, Ordering::Relaxed);
+                            eprintln!("udp carrier: refusing an inbound datagram: {error:#}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(SessionHandle {
+        outbound,
+        replies: tokio::sync::Mutex::new(reply_rx),
+        task,
+    })
+}
+
+fn process_id() -> u32 {
+    std::process::id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn datagram_frames_preserve_flow_length_and_refuse_over_ceiling() {
+        let payload: Vec<u8> = (0..MAX_PAYLOAD).map(|value| value as u8).collect();
+        let frame = encode_datagram(7, 42, &payload).expect("encode at the ceiling");
+        assert_eq!(frame.len(), MAX_DATAGRAM);
+        let (flow, sequence, decoded) = decode_datagram(&frame).expect("decode");
+        assert_eq!((flow, sequence), (7, 42));
+        assert_eq!(decoded, payload.as_slice());
+
+        let error = encode_datagram(1, 1, &vec![0_u8; MAX_PAYLOAD + 1]).unwrap_err();
+        assert!(error.to_string().contains("exceeds"), "{error}");
+
+        assert!(decode_datagram(b"short").is_err());
+        assert!(decode_datagram(&frame[..frame.len() - 1]).is_err());
+        let mut trailing = frame.clone();
+        trailing.push(0);
+        assert!(decode_datagram(&trailing).is_err());
+    }
+
+    #[test]
+    fn hellos_round_trip_and_refuse_hostile_input() {
+        let nonce = [9_u8; NONCE_LEN];
+        let hello = Hello {
+            role: Role::Client,
+            tunnel_id: "lab-tunnel",
+            peer_id: "iran",
+            protocol_version: 2,
+            reverse: false,
+            nonce,
+        };
+        let encoded = encode_hello(&hello).expect("encode");
+        assert_eq!(decode_hello(&encoded).expect("decode"), hello);
+        assert!(decode_hello(&encoded[..encoded.len() - 1]).is_err());
+        let mut wrong_version = encoded.clone();
+        wrong_version[4] = 99;
+        assert!(decode_hello(&wrong_version).is_err());
+        let mut bad_id = encoded.clone();
+        let len = bad_id.len();
+        bad_id[len - 1] = b'/';
+        assert!(decode_hello(&bad_id).is_err());
+    }
+
+    #[test]
+    fn token_bucket_bounds_the_application_rate() {
+        let mut bucket = TokenBucket::new(10, 2);
+        let start = Instant::now();
+        assert!(bucket.allow_at(start));
+        assert!(bucket.allow_at(start));
+        assert!(!bucket.allow_at(start));
+        assert!(bucket.allow_at(start + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn plane_status_reports_counters_and_never_addresses_or_identities() {
+        let plane = PlaneStatus::new("serve");
+        let counters = SessionStats::default();
+        let idle = plane.body(&counters.snapshot(), 1_000);
+        assert_eq!(idle["udp_version"], 1);
+        assert_eq!(idle["mode"], "serve");
+        assert_eq!(idle["state"], "starting");
+        assert_eq!(idle["sessions_active"], 0);
+        assert_eq!(idle["last_activity_unix"], serde_json::Value::Null);
+        assert_eq!(idle["last_failure"], serde_json::Value::Null);
+        assert_eq!(idle["max_payload_bytes"], MAX_PAYLOAD);
+
+        plane.set_state(STATE_LISTENING);
+        plane.session_started();
+        counters.received.fetch_add(4, Ordering::Relaxed);
+        counters.forwarded.fetch_add(3, Ordering::Relaxed);
+        counters.replied.fetch_add(2, Ordering::Relaxed);
+        counters.dropped_oversize.fetch_add(1, Ordering::Relaxed);
+        counters.touch();
+        let body = plane.body(&counters.snapshot(), 1_100);
+        assert_eq!(body["state"], "serving");
+        assert_eq!(body["sessions_active"], 1);
+        assert_eq!(body["sessions_total"], 1);
+        assert_eq!(body["received"], 4);
+        assert_eq!(body["forwarded"], 3);
+        assert_eq!(body["replied"], 2);
+        assert_eq!(body["dropped_oversize"], 1);
+        assert!(body["last_activity_unix"].as_u64().unwrap() > 0);
+        let text = body.to_string();
+        for absent in ["127.0.0.1", "target", "peer_id", "tunnel"] {
+            assert!(!text.contains(absent), "{absent} leaked into udp.json");
+        }
+
+        plane.session_finished();
+        assert_eq!(
+            plane.body(&counters.snapshot(), 1_200)["state"],
+            "listening"
+        );
+
+        // A failure is published with the tunnel's own stage vocabulary and nothing else: no
+        // error text, no address, and the healthy counters are untouched.
+        plane.record_failure(Stage::Identity);
+        let failed = plane.body(&counters.snapshot(), 1_300);
+        assert_eq!(failed["last_failure"]["stage"], "identity");
+        assert!(failed["last_failure"]["at_unix"].as_u64().unwrap() > 0);
+        assert_eq!(failed["state"], "listening");
+        assert_eq!(failed["sessions_total"], 1);
+        let text = failed.to_string();
+        for absent in ["127.0.0.1", "target", "peer_id", "tunnel", "failed:"] {
+            assert!(!text.contains(absent), "{absent} leaked into udp.json");
+        }
+    }
+
+    /// A real handshake that fails identity must be recorded at that stage and must not be counted
+    /// as a session, so `udp.json` cannot say `serving` (or grow `sessions_total`) for a plane whose
+    /// peer never authenticated. Before the plane published failures, this ran to stderr only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_handshake_is_recorded_and_never_counted_as_a_session() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-pin-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let other_cert = self_signed(&dir, "other");
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let exit_address = probe.local_addr().expect("probe address");
+        drop(probe);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: "127.0.0.1:9".parse().unwrap(),
+            tunnel_id: "pin-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(self_signed(&dir, "entry").as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx,
+        }));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        // The forwarding side expects a pin that is not the certificate the exit side presents.
+        let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client");
+        let params = ForwardParams {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "pin-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(other_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: watch::channel(false).1,
+        };
+        let config =
+            client_config(&params.cert, &params.key, &params.ca, None).expect("client cfg");
+        let counters = Arc::new(SessionStats::default());
+        let error = match connect_session(&endpoint, &params, config, &counters).await {
+            Ok(_) => panic!("a pin mismatch must fail the session"),
+            Err(error) => error,
+        };
+        let plane = PlaneStatus::new("forward");
+        plane.set_state(STATE_LISTENING);
+        if let Some(stage) = error.downcast_ref::<Stage>() {
+            plane.record_failure(*stage);
+        } else {
+            panic!("the failure carries no stage: {error:#}");
+        }
+        let body = plane.body(&counters.snapshot(), now_unix());
+        assert_eq!(body["last_failure"]["stage"], "identity");
+        assert!(body["last_failure"]["at_unix"].as_u64().unwrap() > 0);
+        assert_eq!(body["sessions_total"], 0);
+        assert_eq!(body["sessions_active"], 0);
+        assert_eq!(body["state"], "listening");
+
+        endpoint.close(0_u32.into(), b"done");
+        serve_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = exit_cert;
+    }
+
+    #[test]
+    fn a_session_logs_its_own_delta_while_the_plane_counts_the_total() {
+        let counters = SessionStats::default();
+        let first = counters.snapshot();
+        counters.received.fetch_add(5, Ordering::Relaxed);
+        counters.forwarded.fetch_add(4, Ordering::Relaxed);
+        counters.replied.fetch_add(4, Ordering::Relaxed);
+        let line = counters.summary(1, &first);
+        assert!(line.starts_with("UDP_CARRIER_SESSION session=1 "), "{line}");
+        assert!(line.contains("received=5 forwarded=4 replied=4"), "{line}");
+        let second = counters.snapshot();
+        counters.received.fetch_add(1, Ordering::Relaxed);
+        let line = counters.summary(2, &second);
+        assert!(line.contains("received=1 forwarded=0 replied=0"), "{line}");
+    }
+
+    /// The per-session line is the only place a LAB or an operator sees one session's drops, so it
+    /// must name every drop reason that session can produce — `dropped_oversize` included, since an
+    /// oversized reply is discarded inside that session's reply loop — and it must not print a
+    /// counter the mode cannot move, which would put a "nothing dropped" zero in front of something
+    /// that cannot be dropped at all.
+    #[test]
+    fn the_session_line_names_exactly_the_drops_a_serving_session_can_produce() {
+        let counters = SessionStats::default();
+        let since = counters.snapshot();
+        counters.received.fetch_add(2, Ordering::Relaxed);
+        counters.forwarded.fetch_add(3, Ordering::Relaxed);
+        counters.replied.fetch_add(4, Ordering::Relaxed);
+        counters.dropped_rate.fetch_add(5, Ordering::Relaxed);
+        counters.dropped_malformed.fetch_add(6, Ordering::Relaxed);
+        counters.dropped_oversize.fetch_add(7, Ordering::Relaxed);
+        counters.dropped_no_session.fetch_add(8, Ordering::Relaxed);
+        counters.refused_flows.fetch_add(9, Ordering::Relaxed);
+
+        let line = counters.summary(9, &since);
+        assert_eq!(
+            line,
+            concat!(
+                "UDP_CARRIER_SESSION session=9 received=2 forwarded=3 replied=4 dropped_rate=5 ",
+                "dropped_malformed=6 dropped_oversize=7 refused_flows=9"
+            ),
+            "the line names this session's own deltas, field set pinned"
+        );
+
+        // Nothing the serving mode cannot move may appear, and `dropped_no_session` (8 above) is
+        // exactly that: it belongs to the forwarding plane.
+        let body = PlaneStatus::new("serve").body(&counters.snapshot(), now_unix());
+        let impossible: Vec<&str> = body["not_applicable"]
+            .as_array()
+            .expect("not_applicable must be an array")
+            .iter()
+            .map(|name| name.as_str().expect("a counter name"))
+            .collect();
+        assert!(
+            !impossible.is_empty(),
+            "a serving plane must name at least one counter it cannot move"
+        );
+        for (key, value) in line
+            .split_whitespace()
+            .filter_map(|field| field.split_once('='))
+        {
+            assert!(
+                !impossible.contains(&key),
+                "{key} cannot move in serve mode, so it must not appear on the session line"
+            );
+            assert_ne!(
+                key, "dropped_no_session",
+                "that is the forwarding plane's counter"
+            );
+            assert!(
+                value.parse::<u64>().is_ok(),
+                "{key}={value} must be a count"
+            );
+        }
+    }
+
+    /// The operator guide shows one example of the per-session line so a reader knows what to look
+    /// for in the journal. That example documents this code; it is not a second definition of the
+    /// line's shape. Its fields, in order, must be exactly what `summary()` prints, or an operator
+    /// learns a line the binary never writes. Proven against a stale example that lacked
+    /// `dropped_oversize`: this test fails on that wording and passes on the current one.
+    #[test]
+    fn the_operator_guide_example_names_the_fields_the_line_prints_in_order() {
+        fn fields(line: &str) -> Vec<&str> {
+            // The first token is the `UDP_CARRIER_SESSION` tag, which has no `=`; every later
+            // token is `name=value`.
+            line.split_whitespace()
+                .filter_map(|field| field.split_once('=').map(|(name, _)| name))
+                .collect()
+        }
+
+        let guide = include_str!("../docs/OPERATOR_GUIDE.md");
+        let example = guide
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("UDP_CARRIER_SESSION session="))
+            .expect("the operator guide must show one UDP_CARRIER_SESSION example line");
+        let counters = SessionStats::default();
+        let printed = counters.summary(1, &counters.snapshot());
+        assert_eq!(
+            fields(example),
+            fields(&printed),
+            "the guide's example line and the printed line disagree; fix the docs to the code"
+        );
+    }
+
+    #[test]
+    fn what_the_plane_publishes_is_what_the_agent_reads() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-status-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = PlaneStatus::new("forward");
+        let counters = SessionStats::default();
+        plane.session_started();
+        counters.received.fetch_add(2, Ordering::Relaxed);
+        counters.forwarded.fetch_add(2, Ordering::Relaxed);
+        counters.replied.fetch_add(1, Ordering::Relaxed);
+        counters.touch();
+        publish_once(&plane, &counters, &dir).expect("publish the plane's status");
+        let udp = crate::observe::read(&dir, None)
+            .udp
+            .expect("the agent must read what this plane publishes");
+        assert_eq!(udp["udp_version"], 1);
+        assert_eq!(udp["mode"], "forward");
+        assert_eq!(udp["state"], "serving");
+        assert_eq!(udp["sessions_active"], 1);
+        assert_eq!(udp["received"], 2);
+        assert_eq!(udp["replied"], 1);
+        assert!(udp["last_activity_unix"].as_u64().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A publisher whose write fails must not look healthy. The failure cannot be written into the
+    /// document that failed, so it is counted on the plane and reported to the journal at once, and
+    /// the next document that *does* get written names how many writes were lost. A reader can then
+    /// see that the sample gap was the publisher's, not the plane's.
+    #[test]
+    fn a_publisher_whose_writes_fail_is_visible_in_the_next_document() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-publish-fail-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = Arc::new(PlaneStatus::new("forward"));
+        let counters = Arc::new(SessionStats::default());
+        plane.publisher_started();
+        // Deterministic failure even as root: the target name is occupied by a directory, so the
+        // atomic rename cannot replace it.
+        std::fs::create_dir(dir.join(crate::session_status::UDP_FILE)).expect("blocking directory");
+        assert!(publish_once(&plane, &counters, &dir).is_err());
+        assert!(publish_once(&plane, &counters, &dir).is_err());
+        assert_eq!(plane.publisher_report().failed_writes, 2);
+        assert!(plane.publisher_report().last_failure_unix > 0);
+        assert!(
+            !dir.join(crate::session_status::UDP_FILE).is_file(),
+            "a failed publish must not leave a document behind"
+        );
+        assert!(
+            !dir.join(format!(".{}.tmp", crate::session_status::UDP_FILE))
+                .exists(),
+            "a failed publish must not leave its temporary file behind"
+        );
+
+        std::fs::remove_dir(dir.join(crate::session_status::UDP_FILE)).unwrap();
+        publish_once(&plane, &counters, &dir).expect("the write succeeds once the fault is gone");
+        let body: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(crate::session_status::UDP_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["publisher"]["state"], "running");
+        assert_eq!(body["publisher"]["failed_writes_total"], 2);
+        assert!(body["publisher"]["last_failure_unix"].as_u64().is_some());
+        assert!(body["publisher"]["published_unix"].as_u64().is_some());
+        // The plane's own state was never overwritten by the publisher's trouble.
+        assert_eq!(body["state"], "starting");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The registered P2: `spawn_publisher` used to drop the publishing task's handle, so a panic
+    /// inside it left `udp.json` frozen on `serving` with a live `pid` and no record anywhere that
+    /// the writer had died. The supervisor names it in the last document it leaves, so a dead
+    /// publisher is visible at once instead of only after the sample ages out.
+    #[tokio::test]
+    async fn a_dead_status_publisher_is_named_in_the_document_it_leaves() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-publish-dead-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plane = Arc::new(PlaneStatus::new("serve"));
+        plane.set_state(STATE_SERVING);
+        plane.publisher_started();
+        let counters = Arc::new(SessionStats::default());
+        publish_once(&plane, &counters, &dir).expect("the live publisher writes");
+
+        // A publishing task that dies the way a panic in `publish_loop` would.
+        let dead = tokio::spawn(async { panic!("status publisher died") });
+        supervise_publisher(dead, Arc::clone(&plane), Arc::clone(&counters), dir.clone()).await;
+
+        let body: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(crate::session_status::UDP_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["publisher"]["state"], "dead");
+        assert_eq!(
+            body["state"], "serving",
+            "the supervisor reports the plane's last known state, not a guessed one"
+        );
+        assert!(body["publisher"]["published_unix"].as_u64().is_some());
+        assert!(body["publisher"]["failed_writes_total"].as_u64().unwrap() == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `udp.json` publishes every drop counter in both modes, so a `0` has to be readable: a serving
+    /// plane can never count `dropped_no_session` and a forwarding plane can never count
+    /// `dropped_rate`. The document names those, instead of leaving an operator to guess whether a
+    /// zero means "did not happen" or "cannot happen here".
+    #[test]
+    fn the_published_status_names_the_counters_its_mode_cannot_produce() {
+        fn names(body: &serde_json::Value) -> Vec<String> {
+            body["not_applicable"]
+                .as_array()
+                .expect("not_applicable must be an array")
+                .iter()
+                .map(|name| name.as_str().expect("a counter name").to_string())
+                .collect()
+        }
+
+        let counters = Counters::default();
+        let serve = PlaneStatus::new("serve").body(&counters, 7);
+        let forward = PlaneStatus::new("forward").body(&counters, 7);
+        assert_eq!(names(&serve), vec!["dropped_no_session"]);
+        assert_eq!(names(&forward), vec!["dropped_rate"]);
+
+        // Only real counters may be named, and every counter keeps its name and its numeric type:
+        // this is an addition to the document, never a rename or a removal.
+        for (body, impossible) in [(&serve, "dropped_no_session"), (&forward, "dropped_rate")] {
+            assert!(
+                body[impossible].as_u64().is_some(),
+                "a listed name must still be a published counter"
+            );
+            for counter in [
+                "received",
+                "forwarded",
+                "replied",
+                "dropped_rate",
+                "dropped_malformed",
+                "dropped_oversize",
+                "dropped_no_session",
+                "refused_flows",
+            ] {
+                assert!(
+                    body[counter].as_u64().is_some(),
+                    "{counter} must stay a published counter"
+                );
+            }
+        }
+
+        // A mode this build does not know makes no claim about applicability.
+        assert!(names(&PlaneStatus::new("other").body(&counters, 7)).is_empty());
+    }
+
+    /// End to end over real sockets: a UDP client, the forward plane, the serve plane and a UDP
+    /// echo target, for several sizes, with one datagram above the ceiling refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn datagrams_forge_end_to_end_over_real_sockets() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        // UDP echo target on the far side.
+        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind echo");
+        let echo_address = echo.local_addr().expect("echo address");
+        let echo_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            while let Ok((read, from)) = echo.recv_from(&mut buffer).await {
+                let _ = echo.send_to(&buffer[..read], from).await;
+            }
+        });
+
+        let exit_listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_listen,
+            target: echo_address,
+            tunnel_id: "relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+        // The exit endpoint binds :0, so discover its real port by binding the same way: instead,
+        // bind a fixed ephemeral port first.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        // Pick a concrete port for the exit endpoint so the client can dial it.
+        let probe_socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let exit_address = probe_socket.local_addr().expect("probe address");
+        drop(probe_socket);
+        shutdown_tx.send(true).expect("stop the first serve task");
+        let _ = serve_task.await;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: echo_address,
+            tunnel_id: "relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let forward_address = probe.local_addr().expect("forward address");
+        drop(probe);
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client socket");
+        client
+            .connect(forward_address)
+            .await
+            .expect("connect the client socket");
+
+        for size in [64_usize, 512, 1181] {
+            let payload: Vec<u8> = (0..size).map(|value| (value % 251) as u8).collect();
+            let mut delivered = None;
+            for _attempt in 0..20 {
+                client.send(&payload).await.expect("send");
+                let mut buffer = vec![0_u8; 4096];
+                match tokio::time::timeout(Duration::from_millis(250), client.recv(&mut buffer))
+                    .await
+                {
+                    Ok(Ok(read)) => {
+                        delivered = Some(buffer[..read].to_vec());
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+            assert_eq!(
+                delivered.as_deref(),
+                Some(payload.as_slice()),
+                "size {size} must arrive byte-exact"
+            );
+        }
+
+        // Above the ceiling: the frame encoder refuses, and the forward plane never puts it on the
+        // wire, so nothing comes back.
+        assert!(encode_datagram(1, 1, &vec![0_u8; MAX_PAYLOAD + 1]).is_err());
+        client.send(&vec![7_u8; 1300]).await.expect("oversize send");
+        let mut buffer = vec![0_u8; 4096];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), client.recv(&mut buffer))
+                .await
+                .is_err(),
+            "a datagram above the ceiling must not be delivered"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        echo_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flow whose target keeps replying must survive idle expiry: `expire_flows` runs on every
+    /// arriving datagram and must count reply traffic as activity. The client stays quiet for
+    /// longer than `flow_idle` while the target streams; a second flow's datagram then runs the
+    /// sweep, and the first flow must still deliver a reply pushed *after* the sweep finished.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_flow_still_receiving_replies_survives_idle_expiry() {
+        const IDLE: Duration = Duration::from_millis(600);
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-replies-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        let (target_address, pushed, peers_seen, streaming_task) = streaming_target().await;
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: target_address,
+            tunnel_id: "relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let flow_one = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("flow one");
+        flow_one
+            .connect(forward_address)
+            .await
+            .expect("connect flow one");
+        let mut buffer = vec![0_u8; 4096];
+        flow_one.send(b"open").await.expect("open the flow");
+        let first = tokio::time::timeout(Duration::from_secs(3), flow_one.recv(&mut buffer))
+            .await
+            .expect("the target's first pushed reply must arrive")
+            .expect("recv the first reply");
+        assert!(
+            String::from_utf8_lossy(&buffer[..first]).starts_with("tick "),
+            "the reply must be the target's own payload"
+        );
+
+        // The client is silent for longer than the idle window while the target keeps pushing.
+        tokio::time::sleep(IDLE + Duration::from_millis(600)).await;
+        assert!(
+            pushed.load(Ordering::Relaxed) > 10,
+            "the target must still be streaming while the client is quiet"
+        );
+        // A datagram on a second flow runs the expiry sweep over every flow on this session. The
+        // sweep happens before that flow's socket exists, so the target hearing from a second peer
+        // proves this session already ran `expire_flows` for the trigger datagram. Without that
+        // barrier a reply that was already in flight could satisfy the check below even when the
+        // sweep wrongly killed the flow.
+        let flow_two = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("flow two");
+        flow_two
+            .connect(forward_address)
+            .await
+            .expect("connect flow two");
+        flow_two.send(b"sweep").await.expect("trigger the sweep");
+        let barrier = Instant::now() + Duration::from_secs(3);
+        while peers_seen.load(Ordering::Relaxed) < 2 && Instant::now() < barrier {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            peers_seen.load(Ordering::Relaxed) >= 2,
+            "the target must hear from the second flow, which only happens after its sweep"
+        );
+
+        // Replies already in flight can still arrive here. A tick's number is taken before its
+        // send, so any tick at or above the count sampled once the in-flight replies are drained
+        // was pushed after this point, and therefore after the sweep: only a reply worker that is
+        // still running can deliver one.
+        let drain_until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < drain_until {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(50), flow_one.recv(&mut buffer)).await;
+        }
+        let floor = pushed.load(Ordering::Relaxed);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut fresh = None;
+        while Instant::now() < deadline {
+            let read =
+                tokio::time::timeout(Duration::from_millis(100), flow_one.recv(&mut buffer)).await;
+            if let Ok(Ok(read)) = read {
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let tick = text
+                    .strip_prefix("tick ")
+                    .and_then(|value| value.parse::<u64>().ok());
+                if tick.is_some_and(|tick| tick >= floor) {
+                    fresh = tick;
+                    break;
+                }
+            }
+        }
+        assert!(
+            fresh.is_some(),
+            "a flow still receiving replies must not be expired: the target pushed {} replies while the client stayed quiet for {:?}, but nothing numbered {floor} or higher (that is, nothing pushed after the sweep) reached the client",
+            pushed.load(Ordering::Relaxed),
+            IDLE + Duration::from_millis(600)
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        streaming_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mapping on the forwarding side must stay while its target keeps replying, even though the
+    /// client is quiet: otherwise a long-lived stream loses its route after one idle window and
+    /// every later reply is dropped as belonging to an unknown flow.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_streaming_flow_keeps_its_forward_mapping_while_the_client_is_quiet() {
+        const IDLE: Duration = Duration::from_millis(600);
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-mapping-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        let (target_address, pushed, _peers_seen, streaming_task) = streaming_target().await;
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: target_address,
+            tunnel_id: "relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            // The exit side is not the subject of this test; only the forward mapping is.
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client");
+        client.connect(forward_address).await.expect("connect");
+        let mut buffer = vec![0_u8; 4096];
+        client.send(b"open").await.expect("open the flow");
+        let first = tokio::time::timeout(Duration::from_secs(3), client.recv(&mut buffer))
+            .await
+            .expect("the target's first pushed reply must arrive")
+            .expect("recv the first reply");
+        assert!(
+            String::from_utf8_lossy(&buffer[..first]).starts_with("tick "),
+            "the reply must be the target's own payload"
+        );
+
+        // The client sends nothing while the target keeps streaming: the mapping has to be kept
+        // alive by the replies alone, past more than one idle window.
+        tokio::time::sleep(IDLE * 2 + Duration::from_millis(300)).await;
+        let floor = pushed.load(Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut fresh = None;
+        while Instant::now() < deadline {
+            let read =
+                tokio::time::timeout(Duration::from_millis(100), client.recv(&mut buffer)).await;
+            if let Ok(Ok(read)) = read {
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let tick = text
+                    .strip_prefix("tick ")
+                    .and_then(|value| value.parse::<u64>().ok());
+                if tick.is_some_and(|tick| tick >= floor) {
+                    fresh = tick;
+                    break;
+                }
+            }
+        }
+        assert!(
+            fresh.is_some(),
+            "a flow whose target is still replying must keep its mapping: the target pushed {} replies while the client stayed quiet for {:?}, but nothing numbered {floor} or higher reached the client",
+            pushed.load(Ordering::Relaxed),
+            IDLE * 2 + Duration::from_millis(300)
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        streaming_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `udp.json` publishes `dropped_oversize`, so an oversized reply has to move it. The reply comes
+    /// back from the target and does not fit one frame: the reply loop is where it is discarded, and
+    /// therefore where it must be counted. Without the increment the counter stays at zero while a
+    /// target keeps sending replies the plane silently drops.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_oversized_reply_is_counted_where_it_is_discarded() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-oversize-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        // The target answers every datagram it receives with one above the payload ceiling.
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the target");
+        let target_address = target.local_addr().expect("target address");
+        let oversized = vec![9_u8; MAX_PAYLOAD + 1];
+        let target_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            loop {
+                let Ok((_, peer)) = target.recv_from(&mut buffer).await else {
+                    return;
+                };
+                let _ = target.send_to(&oversized, peer).await;
+            }
+        });
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let counters = Arc::new(SessionStats::default());
+        let serve_task = tokio::spawn(serve_counting(
+            ServeParams {
+                listen: exit_address,
+                target: target_address,
+                tunnel_id: "relay-test".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pin_of(entry_cert.as_ref()),
+                cert: dir.join("exit.crt"),
+                key: dir.join("exit.key"),
+                ca: dir.join("entry.crt"),
+                crl: None,
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx.clone(),
+            },
+            counters.clone(),
+        ));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client");
+        client.connect(forward_address).await.expect("connect");
+        client.send(b"ping").await.expect("send");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while counters.dropped_oversize.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            counters.dropped_oversize.load(Ordering::Relaxed),
+            1,
+            "an oversized reply must be counted where the reply loop discards it; otherwise udp.json advertises a counter that can never move"
+        );
+        assert_eq!(
+            counters.replied.load(Ordering::Relaxed),
+            0,
+            "an oversized reply never reaches the wire, so nothing may be counted as replied"
+        );
+        let mut buffer = vec![0_u8; 4096];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), client.recv(&mut buffer))
+                .await
+                .is_err(),
+            "the oversized reply must not reach the client"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        target_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session that ends must stop the reply workers it owns. Nothing else ends this worker: the
+    /// target replies once and then goes quiet, so the worker is parked on its flow socket and a
+    /// later send on the closed session is what could never wake it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ending_a_session_stops_its_reply_workers() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-relay-end-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the target");
+        let target_address = target.local_addr().expect("target address");
+        let target_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            let Ok((_, peer)) = target.recv_from(&mut buffer).await else {
+                return;
+            };
+            let _ = target.send_to(b"one reply", peer).await;
+            // Silent, but alive: the flow socket is still open, so its worker waits forever unless
+            // the session aborts it.
+            std::future::pending::<()>().await;
+        });
+
+        let exit_address = free_udp_address();
+        let forward_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (forward_shutdown, forward_shutdown_rx) = watch::channel(false);
+        let counters = Arc::new(SessionStats::default());
+        let serve_task = tokio::spawn(serve_counting(
+            ServeParams {
+                listen: exit_address,
+                target: target_address,
+                tunnel_id: "relay-test".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pin_of(entry_cert.as_ref()),
+                cert: dir.join("exit.crt"),
+                key: dir.join("exit.key"),
+                ca: dir.join("entry.crt"),
+                crl: None,
+                // Long enough that no idle sweep can be what ends the flow during this test.
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx.clone(),
+            },
+            counters.clone(),
+        ));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: forward_shutdown_rx,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client");
+        client.connect(forward_address).await.expect("connect");
+        let mut buffer = vec![0_u8; 4096];
+        client.send(b"open").await.expect("open the flow");
+        let read = tokio::time::timeout(Duration::from_secs(3), client.recv(&mut buffer))
+            .await
+            .expect("the target's reply must arrive")
+            .expect("recv the reply");
+        assert_eq!(&buffer[..read], b"one reply");
+        assert!(
+            counters.live_reply_workers.load(Ordering::SeqCst) >= 1,
+            "the flow's reply worker must be running before the session ends"
+        );
+
+        // Ending the user-facing plane closes the session; the exit side must then stop the worker.
+        forward_shutdown.send(true).expect("stop the forward plane");
+        let stopped = tokio::time::timeout(Duration::from_secs(5), forward_task)
+            .await
+            .expect("the forward plane must stop on shutdown")
+            .expect("the forward plane must not be cancelled");
+        assert!(
+            stopped.is_ok(),
+            "the forward plane must not fail on shutdown: {stopped:?}"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while counters.live_reply_workers.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            counters.live_reply_workers.load(Ordering::SeqCst),
+            0,
+            "a session that ends must abort the reply workers it owns; without that they stay parked on their flow socket until the process exits"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        target_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target that streams a numbered reply every 50 ms to every peer it has heard from, the way
+    /// an RTP source does. Returns its address, replies pushed, distinct peers seen and its task.
+    async fn streaming_target() -> (
+        SocketAddr,
+        Arc<AtomicU64>,
+        Arc<AtomicU64>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the streaming target");
+        let address = target.local_addr().expect("target address");
+        let pushed = Arc::new(AtomicU64::new(0));
+        let peers_seen = Arc::new(AtomicU64::new(0));
+        let pushed_by_task = pushed.clone();
+        let peers_by_task = peers_seen.clone();
+        let handle = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            let mut peers: Vec<SocketAddr> = Vec::new();
+            let mut ticker = tokio::time::interval(Duration::from_millis(50));
+            loop {
+                tokio::select! {
+                    received = target.recv_from(&mut buffer) => {
+                        let Ok((_, peer)) = received else { return };
+                        if !peers.contains(&peer) {
+                            peers.push(peer);
+                            peers_by_task.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    _ = ticker.tick() => {
+                        let tick = pushed_by_task.fetch_add(1, Ordering::Relaxed);
+                        for peer in &peers {
+                            let _ = target
+                                .send_to(format!("tick {tick}").as_bytes(), *peer)
+                                .await;
+                        }
+                    }
+                }
+            }
+        });
+        (address, pushed, peers_seen, handle)
+    }
+
+    /// A loopback port that is free right now; both planes in these tests bind `:0` internally.
+    fn free_udp_address() -> SocketAddr {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
+        let address = probe.local_addr().expect("probe address");
+        drop(probe);
+        address
+    }
+
+    /// Writes a throwaway self-signed certificate and PKCS#8 key for `name`, and returns its DER.
+    /// A self-signed certificate is its own trust anchor, so each side uses the other's file as
+    /// its "CA" — the same chain-then-pin shape the product path uses with a real CA.
+    fn self_signed(dir: &Path, name: &str) -> CertificateDer<'static> {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("generate certificate");
+        let der = certified.cert.der().clone();
+        std::fs::write(dir.join(format!("{name}.crt")), certified.cert.pem()).expect("write cert");
+        std::fs::write(
+            dir.join(format!("{name}.key")),
+            certified.signing_key.serialize_pem(),
+        )
+        .expect("write key");
+        der
+    }
+}

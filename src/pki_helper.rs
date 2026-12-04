@@ -31,6 +31,10 @@ pub const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
 pub const MAX_CA_BYTES: usize = 64 * 1024;
 pub const MAX_CRL_BYTES: usize = 256 * 1024;
 const OPENSSL: &str = "/usr/bin/openssl";
+/// How long the agent waits for the root PKI helper's receipt. The agent's own route budget
+/// (`agent::HANDLER_TIMEOUT`) must exceed this, or a slow helper is answered by a dropped
+/// connection instead of this refusal (issue #588).
+pub const HELPER_WAIT: Duration = Duration::from_secs(65);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1759,9 +1763,8 @@ impl PkiHelperClient for SystemPkiClient {
         // on filesystems that do not support syncing directory handles.
         let _ = File::open(&self.control_dir).and_then(|dir| dir.sync_all());
 
-        const WAIT: Duration = Duration::from_secs(65);
         let started = Instant::now();
-        while started.elapsed() < WAIT {
+        while started.elapsed() < HELPER_WAIT {
             std::thread::sleep(Duration::from_millis(200));
             if fs::symlink_metadata(&result_path).is_err() {
                 continue;
@@ -1775,7 +1778,7 @@ impl PkiHelperClient for SystemPkiClient {
         let _ = fs::remove_file(&request_path);
         Err(format!(
             "the root PKI helper did not answer within {} s; check baft-tunnel-control-pki@{name}.path",
-            WAIT.as_secs()
+            HELPER_WAIT.as_secs()
         ))
     }
 }

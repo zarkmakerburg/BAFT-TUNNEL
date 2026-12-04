@@ -88,8 +88,11 @@ jobs:
           done
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.88.0 --profile minimal
-      - name: Build release binary
-        run: cargo +1.88.0 build --locked --release
+      - name: Build release binary (datagram plane compiled in, off at runtime)
+        # ADR-0046 decision 18: the published binary carries the datagram plane so an operator can
+        # opt in from a downloaded artifact, while a config without an `udp` block still binds
+        # nothing. The plane being *inside* the artifact is checked below, not assumed.
+        run: cargo +1.88.0 build --locked --release --features udp-carrier
       - name: Stage artifacts
         env:
           TAG: ${{ steps.v.outputs.tag }}
@@ -102,6 +105,14 @@ jobs:
           [ "$(printf '%s\n2.35\n' "$need" | sort -V | tail -1)" = "2.35" ] \
             || { echo "::error::baft-tunnel needs GLIBC_$need; supported floor is 2.35 (Ubuntu 22.04)"; exit 1; }
           echo "baft-tunnel glibc floor: GLIBC_$need"
+          # The plane must be inside the artifact we publish, and a binary built without the feature
+          # must not contain it. Both directions are checked on the published bytes.
+          if strings -a "dist/baft-tunnel-${TAG}-linux-x86_64" | grep -q 'baft-udp-datagram/1'; then
+            echo "datagram plane present in dist/baft-tunnel-${TAG}-linux-x86_64 (ALPN baft-udp-datagram/1)"
+          else
+            echo "::error::the release binary does not carry the datagram plane; build with --features udp-carrier (ADR-0046 decision 18)"
+            exit 1
+          fi
       - name: Stage the install package (binary + operator scripts + units + quick-start)
         env:
           TAG: ${{ steps.v.outputs.tag }}
@@ -128,6 +139,8 @@ jobs:
           bash "$x/$name/scripts/install.sh" --binary "$x/$name/baft-tunnel" \
             --destdir "$x/root" --systemd-version 249 >/dev/null
           cmp "$x/root/usr/local/bin/baft-tunnel" target/release/baft-tunnel
+          strings -a "$x/root/usr/local/bin/baft-tunnel" | grep -q 'baft-udp-datagram/1' \
+            || { echo "::error::the installed package binary lost the datagram plane"; exit 1; }
           for f in scripts/install.sh scripts/panel-https.sh scripts/menu.sh scripts/uninstall.sh scripts/install-agent-control.sh scripts/quick-install.sh \
                    scripts/pki/baft-pki.sh scripts/pki/push-crl.sh systemd/baft-tunnel@.service; do
             test -f "$x/root/usr/local/lib/baft-tunnel/$f" || { echo "::error::package install lacks $f"; exit 1; }

@@ -4,9 +4,10 @@
 > operator must set: the `policy-pack` cargo feature, the `BAFT_TUNNEL_POLICY_PACK` unit switch and
 > an optional `policy.profile`. Every profile record in this repository is harness evidence at the
 > **`simulated`** level, no `(engine, carrier, profile)` tuple is `measured`, and nothing here is a
-> claim about internet-path latency or a stable-release readiness claim. The `v0.4.0` gate still
-> needs TP-3.x per-tuple two-host LAB evidence and TP-4.1/TP-4.2's two-host LAB window; this page
-> documents what exists, it does not close those.
+> claim about internet-path latency or a stable-release readiness claim. The pack's own gate is still
+> open — no release so far (`v0.4.0`, `v0.5.0` included) closed it — and it needs TP-3.x per-tuple
+> two-host LAB evidence plus TP-4.1/TP-4.2's two-host LAB window; this page documents what exists, it
+> does not close those.
 >
 > This page describes the **read side**: what `GET /v1/status`'s `policy` member carries, how the
 > CLI and the panel show it, and what a reader should do when a value is `unknown` or unavailable.
@@ -178,6 +179,9 @@ remain open for all four non-Balanced rows.
 | `streaming/1` | 512 KiB | 32 KiB | 128 KiB | Sustained medium-bitrate delivery with a larger but bounded standing buffer | TP-3.4: loaded p50/p95/p99 2.1–2.2× Balanced; CPU lower but repeats do not overlap; delivered goodput not measured |
 | `bulk/1` | 2 MiB | 64 KiB | 256 KiB | Throughput for bulk transfer, latency accepted; half of the unmanaged 4 MiB window | TP-3.5: loaded p50/p95/p99 8.3–8.9× Balanced; CPU 48.9% lower; **delivered goodput not measured** |
 
+**2026-11-28 LAB update:** `(tcp-tls, TCP/Yamux)` is now measured for all five rows on the two LAB hosts ([run 46150559605](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46150559605)): 128 MiB byte-exact per arm, sink goodput 1.82 / 1.80 / 1.86 / 3.47 / 13.04 MiB/s for Balanced / Gaming / Trading / Streaming / Bulk against 19.44 for the control, loaded interactive p50 108-117 ms against the control's 126 ms — one run per arm, a bulk-flow cost, **no benefit claimed**. Everything else in this guide's limits still stands: `(noise-tcp, TCP, …)`, the UDP/datagram carrier (**NOT TESTED**), loss/jitter, RSS, the 60-minute run and repeats are unmeasured, and the adaptive controller was off in every arm.
+
+
 No profile is "recommended", "accepted as measured" or "ready". Choose one only as a configured
 intent after reading its record, and expect `unknown` until the unit is restarted into it. The
 records are [TP-3.2](POLICY_PACK_TP-3.2_GAMING_EVIDENCE.md),
@@ -211,9 +215,10 @@ deterministic. Both wait on the same suspended two-host LAB window.
 - **The queue metrics are not sampled** by this surface today (`not_sampled`).
 - **Not measured anywhere:** loss, jitter/impairment, RSS, the 60-minute run, real-engine tuples,
   delivered goodput for Streaming/Bulk, and any impact on co-running interactive flows.
-- **The pack is off by default and no profile is accepted as measured.** The `v0.4.0` gate is
+- **The pack is off by default and no profile is accepted as measured.** That gate is
   TP-3.x per-tuple two-host LAB evidence plus TP-4.1/TP-4.2's two-host LAB window, both suspended;
-  this page and the retired harness records do not substitute for them.
+  neither `v0.4.0` nor `v0.5.0` shipped a measured profile, and this page and the retired harness
+  records do not substitute for those runs.
 
 ## 8. Related documents
 

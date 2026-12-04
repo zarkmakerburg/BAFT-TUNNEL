@@ -339,6 +339,38 @@ mod tests {
     }
 
     #[test]
+    fn list_shows_the_csr_derived_fingerprint_and_a_blank_confirmation_is_refused() {
+        let mut e = Enroller::default();
+        let (status, v) = offer(
+            &mut e,
+            br#"{"node_id":"edge-1"}"#,
+            10,
+            Some(&join_context()),
+        );
+        assert_eq!(status, 200);
+        let id = v["id"].as_str().unwrap().to_string();
+        let decoded =
+            crate::fleet_join::JoinOffer::decode(v["join_offer"].as_str().unwrap(), 10).unwrap();
+        let (token, nonce) = (decoded.token, decoded.nonce);
+        let request = csr("edge-1", &nonce);
+        let fp = crate::fleet_ca::validate_node_csr("edge-1", &request).unwrap();
+        e.submit(&id, "edge-1", &token, &nonce, &request, 11)
+            .unwrap();
+        // The hub publishes the fingerprint it derived from the validated CSR.
+        assert_eq!(list(&mut e, 12).1["offers"][0]["fingerprint"], fp.as_str());
+        let signer = |_: &str, csr: &str| Ok(format!("CERT({csr})"));
+        let blank = format!(r#"{{"id":"{id}","fingerprint":""}}"#);
+        assert_eq!(confirm(&mut e, blank.as_bytes(), 13, Some(&signer)).0, 422);
+        // The refusal did not consume the offer: it is still awaiting confirmation.
+        assert_eq!(
+            list(&mut e, 14).1["offers"][0]["state"],
+            "needs-confirmation"
+        );
+        let body = format!(r#"{{"id":"{id}","fingerprint":"{fp}"}}"#);
+        assert_eq!(confirm(&mut e, body.as_bytes(), 15, Some(&signer)).0, 202);
+    }
+
+    #[test]
     fn bad_input_maps_to_clean_errors() {
         let mut e = Enroller::default();
         assert_eq!(offer(&mut e, b"{", 0, Some(&join_context())).0, 400);

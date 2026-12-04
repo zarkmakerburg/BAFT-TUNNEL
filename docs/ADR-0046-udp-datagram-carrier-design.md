@@ -10,6 +10,11 @@ tuple, profile or release claim changes. The independent audit (b) and the two-h
 in "Acceptance" are **not** waived by this acceptance; the fail-closed/DoS write-up (f) is delivered
 as [TP-U_FAIL_CLOSED_AND_DOS.md](TP-U_FAIL_CLOSED_AND_DOS.md) and explicitly does not substitute for
 (b).
+**Update 2026-11-29:** the owner has decided that UDP/datagram carriage is a **required product
+capability**, not an optional extra, carried on its own datagram path rather than by converting UDP
+into the TCP stream (decision 11 below). That decision changes the product target, not the gate
+order: (b) is now the critical path, and no release may claim UDP support before (e) passes. The
+gate-(b) review package is [UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md](UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md).
 **Date:** 2026-11-17 (accepted 2026-11-27)
 **Related:** [ADR-0031](ADR-0031-adaptive-traffic-policy-pack.md) decision 11, [ADR-0044](ADR-0044-engine-agnostic-policy-interface.md), [ADR-0018](ADR-0018-engine-framework.md), [ADR-0030](ADR-0030-read-only-firewall-visibility.md), [ADR-0039](ADR-0039-carrier-link-policy.md), issue [#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244)
 
@@ -89,6 +94,312 @@ made without an audit, a benchmark or a LAB host, and leaves the rest explicitly
     be nil); the mapping of the five profile rows onto datagram classes (ADR-0044); any UDP
     performance, filtering or censorship-resistance claim (the roadmap's Iran-path research applies);
     default-on; Stable; and release placement.
+
+### Decision 11 (owner, 2026-11-29): UDP is a required product capability, on its own datagram path
+
+The owner's direction, recorded here because it changes the release target and not the gates:
+
+1. **UDP is not optional.** A TCP-only tunnel is not the finished product; DNS, QUIC/HTTP3, voice and
+   video, and several VPN protocols are datagram workloads. `v0.4.0` therefore targets a real
+   datagram carrier, and "TCP-only is a complete product" is rejected as a product position.
+2. **The carrier stays independent of the TCP stream.** Datagram boundaries and per-datagram length
+   are preserved, there is **no mandatory conversion of UDP into a TCP stream**, authentication and
+   encryption follow the tunnel's existing identity model, and MTU, congestion control and resource
+   bounds are part of the carrier rather than an afterthought. This rules out the cheap alternative
+   (framing datagrams inside a Yamux stream over `TcpForward`) as the product answer: it can be a
+   prototype experiment, never the shipped UDP capability, because it inherits head-of-line blocking
+   and would make the datagram claim false.
+3. **Acceptance is real, on two hosts.** The carrier is accepted only by a LAB run that proves
+   user-side send and destination-side receive, the reply path, concurrent TCP and UDP, several
+   datagram sizes, loss and jitter, **no UDP escaping the tunnel**, and predictable behaviour across
+   disconnect/reconnect. Those are the criteria of gate (e), narrowed into a checklist in the
+   review package's section 7.
+4. **No release may claim UDP before that run passes.** Until then the product's answer to "does it
+   carry UDP?" is the measured one below: it does not.
+5. **Measured state on 2026-11-29, by running the product, not reading it.** On `main`
+   `e6b9a29` the release binary was started as a real `serve` + `forward` pair over loopback with a
+   real echo target: a TCP control payload was echoed byte-exact, `ss -lun` showed **no UDP socket on
+   either tunnel port**, five datagrams sent to the entry port were never delivered or answered, and
+   neither side logged a single `udp` line. So the gap is product capability, not harness coverage:
+   the tunnel has no datagram path at all, in either engine.
+
+Consequences for the plan: the prototype already implements the datagram path this decision requires
+(decision 1, gates (a)/(c)/(d)/(f) delivered), so the work is not "write a carrier" but "get (b),
+then expose the carrier as a product surface, then pass (e)". Decision 8 still forbids a config key,
+CLI verb or API route before those gates pass, and nothing in decision 11 shortens that.
+
+### Decision 12 (2026-11-29): the open review items are resolved as engineering decisions
+
+The owner delegated every architecture and security decision for this track and instructed that the
+open review items be resolved here rather than parked for a reviewer. Each item below is now a
+recorded decision with its rationale and its residual risk. The implementation is
+`src/udp_relay.rs` (feature `udp-carrier`), wired through a `udp` object on `serve`/`forward`;
+absent, the data path is unchanged byte for byte, and the feature stays off in every default build.
+
+1. **Payload protection.** Datagram payloads are protected by the QUIC/TLS 1.3 AEAD only; the
+   tunnel does **not** add a second encryption layer inside. Rationale: the TCP carrier's payload
+   is protected by TLS 1.3 with the same identities, so a second layer would add cost and a second
+   key-management surface without raising the boundary. Residual risk: a peer that terminates the
+   QUIC session sees plaintext payloads — exactly as a peer that terminates the TCP session does
+   today — and QUIC metadata (packet sizes, timing) is visible to an on-path observer.
+2. **Replay and sequence.** The frame carries a sequence number for loss accounting only; it is not
+   a replay defence. Within a connection QUIC's packet numbers and AEAD nonces prevent replay;
+   across connections the fresh handshake keys do. Residual risk: an application-level replay
+   within a live session is possible in principle for a compromised peer, which is the same trust
+   boundary as the stream plane.
+3. **Identity and CRL.** The plane is mutual TLS 1.3 against the configured CA with the configured
+   CRL enforced (including expiry), and the peer's leaf certificate must equal the configured
+   `peer_fingerprint` byte for byte after the handshake. A build or config that cannot satisfy this
+   fails closed before a single datagram is forwarded; there is no plaintext mode.
+4. **Address validation and retry.** Address validation is `quinn`'s handshake: no application state
+   — no flow map entry, no per-flow socket — exists before the handshake completes, and the module
+   answers only completed, authenticated sessions. We do not add our own retry token, because the
+   dependency's handshake already refuses to allocate per-source state before validation and
+   because a home-grown token would be a new cryptographic surface with no review. Residual risk:
+   the dependency's exact pre-validation allocation behaviour is inherited, not audited here; this
+   is recorded as the residual risk of choosing `quinn` (gate (a)) rather than owning the handshake.
+5. **Bounded accept and per-source accounting.** At most 8 live sessions, 8 concurrent handshakes,
+   2 concurrent handshakes per source address (taken from `Incoming::remote_address` before the
+   handshake starts), 256 flows per session, and each flow idle-expires after 60 s — a datagram in
+   either direction counts as activity, so a flow whose target keeps replying is not idle, and a
+   session that ends stops every reply worker it owns. A refusal is
+   logged with its reason; it never queues unbounded work.
+6. **Flood limit.** One token bucket per session (4096 datagrams/s, burst 512) bounds what the
+   application parses; excess is dropped and counted, and the session summary prints the counter.
+   Residual risk: the limit is per session, so N sessions multiply it by N up to the session cap.
+7. **Tunnel authorization.** The control hello carries the tunnel id, the direction, the protocol
+   generation and both peer ids; each side refuses a mismatch and both check the nonce echo. This
+   is the same authorization inputs the TCP carrier checks, so a session cannot be replayed into a
+   different tunnel.
+8. **Ceiling and MTU.** One datagram is one frame, `19`-byte header inside a 1200-byte assumed path
+   MTU, so the payload ceiling is **1181 bytes**. Above it the datagram is refused with a visible
+   log line and no response is sent — never truncated, never fragmented by the application, never
+   converted into a stream — and it is counted as `dropped_oversize` at the point where it is
+   discarded: on the user-facing side before the frame is encoded, and on the exit side where the
+   reply loop refuses a reply the target sent back.
+9. **Cut and reconnect.** A lost session is reported, retried with bounded backoff (200 ms doubling
+   to 5 s), and re-authenticated as a fresh session. There is no TCP fallback anywhere in the
+   module: a datagram is dropped, logged and counted, and the plane never opens a stream.
+10. **What is still open.** Gate (e), the two-host LAB acceptance, is the only remaining gate for a
+    Preview claim, and its eight rows are exactly the rows `lab/real-hosts/udp-lab-stage.sh`
+    drives. Until that run is recorded here, `transport.udp` stays `Unknown`, `datagram` stays
+    `Unsupported`, no release claims UDP, and the product's measured answer remains "this build
+    does not carry datagrams unless it was built with `--features udp-carrier` and configured with
+    `udp`".
+
+### Decision 13 (2026-11-29): gate (e) is delivered — the datagram plane carried traffic on the LAB pair
+
+The two-host acceptance ran on the registered Iran <-> abroad LAB pair and passed. Evidence: workflow run
+[46237098861](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46237098861) on `main`
+`74e3b76ca1d9a1c26cb94b18bb1dcccb6c30d50a`, binary built from that SHA with `--features udp-carrier`,
+artifact `udp-lab-evidence-46237098861` (sha256 `1dae7a4a1fce59701ed4a96f272a96d5ec6852a71cdb2530c5603daa5c5c9041`),
+evidence file sha256 `91797a22963c9c58d25385720932cd8cda99c450221855831d127daa8a0cdbbf`. The stage is
+`lab/real-hosts/udp-lab-stage.sh`, serialized on the shared pair by the workflow's concurrency group; nothing is
+installed, no systemd unit, no firewall/route/sysctl/SSH change, and everything lives in one run-owned
+`/tmp/baft-udp-lab-<run_id>` directory.
+
+What the run recorded, in its own lines:
+
+| Row (decision 11.3) | Measured |
+|---|---|
+| 1 user-to-destination delivery | 64 B, 512 B and 1181 B: **20/20 byte-exact each**, 0 retries, warm-up completed |
+| 2 reply path | `replies_byte_exact=true` back to the originating entry-side socket |
+| 3 simultaneous TCP | 8 MiB TCP through the same tunnel **8388608/8388608 byte-exact in 1.698 s**, beside 1181 B datagrams **50/50 byte-exact** |
+| 4 over-ceiling datagram | 1300 B `refused=true replied=false`, plus the product's own line `udp carrier: refusing a datagram of 1300 bytes ... above the 1181-byte payload ceiling of a 1200-byte MTU` |
+| 5 loss and jitter | 100 sent, 80 received, **80/80 byte-exact**, `loss_pct=20.0`, `rtt_stdev_ms=12.32` (`endpoint-injected-drop-every-5-with-0-30ms-jitter`) |
+| 6 no leak outside the tunnel | `leak_to_target_from_non_loopback=0`; the only established sockets to the destination are `127.0.0.1:*` <-> `127.0.0.1:18095` on the exit host, and the entry host has none |
+| 7 cut and recovery | `kill -TERM` of the serving node logged `udp carrier: session to 95.182.94.102:18301 lost; reconnecting in 200 ms (no TCP fallback)`, `reconnecting_log=1`, and a fresh session delivered 512 B **20/20 byte-exact** after restart |
+| 8 host hygiene | both hosts `result=pass` with listeners `3/3` TCP and `2/2` UDP against their own preflight baseline, `fw_rules=0`, `run_procs=0`, and `UDP_LAB_TMP_CLEANUP ... result=pass` on both |
+
+Final stage line: `UDP_LAB_RESULT result=pass rows=1 2 3 4 5 6 7 rows_expected=7 carrier=quic-datagrams tcp_carrier=same-tunnel`.
+
+What this does and does not change:
+
+- Gate (e) is **closed for this path, this window and `direction=direct`**. The plane preserves datagram boundaries and
+  per-datagram length, authenticates with the tunnel's own identity material (mTLS + CA + CRL + exact leaf pin, decision
+  12.3), refuses the over-ceiling datagram visibly instead of truncating it (12.8), and recovers from a cut by
+  re-authenticating rather than substituting TCP (12.9).
+- The losses and the delay variation in row 5 are **injected at the echo endpoint** and labelled that way. They prove the
+  plane reports loss without retransmitting; they are **not** a measurement of the Iran-to-abroad path's own loss or jitter.
+- Gate (b) is not made independent by this ADR. The owner delegated the review items to this document (decision 12), so
+  (b) is a documented, owner-delegated engineering decision, not a review by someone other than the implementer. Anyone
+  relying on it should read decision 12 as the record of what was decided and what risk was accepted.
+- The release build still does **not** compile the plane: `udp-carrier` stays non-default (decision 8/11), so no release
+  note may claim UDP, `transport.udp` stays `Unknown` and `datagram` stays `Unsupported` for released binaries. What
+  changed is that the capability is proven and gated, not that it ships by default.
+
+Still open on this track: `direction=reverse` for the datagram plane (refused by config in this pass, decision 3 scope);
+loss/jitter on the real path rather than injected; persisted session statistics (the counters are logged, not stored);
+the per-tuple benchmark of the wired plane (`src/udp_relay.rs`) against the TCP carrier, since gate (d) measured the
+prototype; and NAT rebinding / PMTU behaviour on a real path.
+
+### Decision 14 (owner-delegated, 2026-11-29): gate (b) is closed as a documented risk decision, not as an independent review
+
+**Decision:** the absence of an independent security review does **not** block a release that ships the
+datagram plane **off by default and opt-in**, labelled **Preview**, with no production-readiness claim.
+It **does** block every claim that depends on a reviewer having looked: no "reviewed", "audited",
+"hardened", "production-ready" or equivalent wording for this plane anywhere in a release note, the
+README, the roadmap or the panel, and no promotion of the plane to a default-on path or to `Stable`
+semantics before a review by someone other than the implementer exists.
+
+**Rationale:** gate (e) passed on the real pair (decision 13) and the fail-closed/DoS behaviour is
+written down with its unverified parts named (gate (f)); what is missing is an outside opinion, and the
+owner delegated that judgement to this document rather than to a reviewer who does not exist. Shipping
+the capability off by default is strictly smaller than the alternative the gates originally blocked
+(the plane being unreachable from a released binary), and it is reversible by removing the `udp` block.
+
+**Residual risk accepted, named:** no third-party review of the `quinn`/`rustls` integration or of the
+hello authorization; the DoS bounds (accept 8 / 8 pending / 2 per IP / 256 flows / 60 s, token bucket
+4096 per second burst 512) are the implementer's own numbers, measured only for correctness of the
+refusal, never under attack; the payload-protection decision (QUIC/TLS 1.3 AEAD only, no second layer)
+rests on the tunnel's existing identity model being sound, which is the S5 item that is still open
+without a human sign-off.
+
+### Decision 15 (owner-delegated, 2026-11-29): the reverse-ingress gap (#244) is refusal, not silence — and does not block this release
+
+**Decision:** `udp` stays **Direct-only** in this release. A config that asks for `udp` on a Reverse
+tunnel is **refused at validation** with a named reason, never accepted and silently narrowed. This is
+consistent with `Reverse` itself being Preview, and it does not block releasing the Direct plane.
+
+**Rationale:** making the plane work in reverse means splitting `src/udp_relay.rs` into a
+client-facing-socket half and a target half and adding a user-facing UDP socket field, because in
+Reverse the public node owns the socket the service node owns the destination. That is a refactor with
+its own acceptance window, not a release errand. The acceptance in decision 13 measured
+`direction=direct` only, so the release notes say exactly that.
+
+**Residual risk accepted, named:** an operator with a working Reverse tunnel cannot carry UDP through
+it, and the docs must say so in the same place they say the plane exists. The refusal message names
+ADR-0046 decision 3, so the gap is discoverable from the error rather than only from release notes.
+
+### Decision 16 (owner-delegated, 2026-11-29): endpoint-injected loss and jitter are labelled evidence, not path evidence
+
+**Decision:** row 5's numbers (100 sent, 80 received, 80 byte-exact, `loss_pct=20.0`,
+`rtt_stdev_ms=12.32`) are cited **only** as evidence that the plane reports loss without retransmitting
+when the *destination* drops and delays datagrams. They are never cited as the Iran↔abroad path's own
+loss or jitter. The missing real-path measurement does not block this release; it blocks any reliability,
+stability or QoS claim, and it stays open on #244.
+
+**Rationale:** injecting at the echo endpoint is the only way to hold the offered load and the drop
+pattern exact while measuring what the plane does with it; the distinction is already printed in the row
+itself (`mode=endpoint-injected-drop-every-5-with-0-30ms-jitter`) and in review-package §7.1.
+
+**Residual risk accepted, named:** the plane's behaviour under genuine path reordering, real
+congestion loss, PMTU black holes and NAT rebinding is unmeasured. It is documented in the release notes
+as "not measured", not as "works".
+
+### Decision 17 (owner-delegated, 2026-11-29): the wired plane's own per-tuple benchmark is open, and no performance claim may be made
+
+**Decision:** gate (d) measured the **prototype** (`src/udp_carrier.rs`), not the plane that ships
+(`src/udp_relay.rs`); the loopback numbers were 1.5-1.9× slower at the median and 0.62-0.75× the echo
+throughput of the TLS 1.3 + Yamux TCP carrier. That measurement stands for the prototype and no other.
+Re-running the tuple benchmark against the wired plane does not block this release **because no
+performance claim is made for it at all** — the release notes carry the prototype's "no benefit shown"
+line and nothing else. It stays open on #244 and blocks any throughput, latency or "faster than TCP"
+claim.
+
+**Rationale:** a Preview, opt-in capability can ship with an honest "unmeasured" performance posture;
+what it cannot do is borrow the TCP carrier's numbers or the prototype's.
+
+### Decision 18 (owner-delegated, 2026-11-29): release artifacts contain the plane; the runtime keeps it off and inert
+
+**Decision:** `v0.4.0`'s published artifacts are built with `--features udp-carrier`, so an operator can
+opt in from a downloaded artifact without rebuilding. The *runtime and config default* stays off: a
+config with no `udp` block binds no datagram socket, opens no QUIC endpoint and changes nothing, which
+row 0 of the acceptance now proves on the released bytes. This supersedes the "no user-facing surface"
+half of decision 8, which was conditioned on (b) and (e); (e) is delivered and (b) is decision 14.
+
+**Enforcement, not intention:** `release.yml` builds with the feature **and** fails the release if the
+staged binary or the package-installed binary does not contain the plane's ALPN (`baft-udp-datagram/1`);
+`.github/workflows/udp-lab.yml` has a `release_tag` mode that downloads the published release, verifies
+it against `SHA256SUMS`, installs it with the package's own `scripts/install.sh --destdir`, and runs the
+whole eight-row acceptance with that binary — row 0 with the default config, rows 1-7 with the opt-in
+one. The default build (no feature) still contains no plane, and the `udp-carrier` CI job keeps asserting
+that.
+
+**Residual risk accepted, named:** the released binary is larger and carries a QUIC stack that a user
+who never writes a `udp` block does not use. That is the price of "opt in without a rebuild", and it is
+recorded here rather than discovered by a user reading `ldd`.
+
+### Decision 19 (owner-delegated, 2026-11-29): the plane publishes its own status, and the agent reports it
+
+**Decision:** a running plane publishes `$RUNTIME_DIRECTORY/udp.json` (`udp_version: 1`) every
+`session_status::COUNTER_SECONDS` (5 s) and once on shutdown, and `GET /v1/status` gains a `udp` member
+built only from that file. Before this decision an operator could enable the plane and then had no way to
+tell, from the product, whether it was listening, serving or dropping datagrams: the counters existed
+only in a per-session log line.
+
+**Contract of `udp.json`** (same rule as `session.json`/`counters.json`/`health.json`: counters, ids,
+states and timestamps only — never addresses, payload, identities or error text):
+
+| Key | Meaning |
+|---|---|
+| `udp_version` | `1`; anything else is treated as absent |
+| `pid` | writing process; a dead or mismatched pid makes the file absent |
+| `mode` | `serve` (exit side, owns the QUIC endpoint) or `forward` (user-facing socket) |
+| `state` | `starting`, `listening` (bound, no session), `serving` (≥1 authorized session), `stopped` |
+| `sessions_active` / `sessions_total` | live authorized sessions / sessions since this process started |
+| `received` | datagrams this plane took in: from the peer session (`serve`) or from local clients (`forward`) |
+| `forwarded` | datagrams handed onward: to the target socket (`serve`) or onto the carrier (`forward`) |
+| `replied` | return datagrams: replies sent back on the carrier (`serve`) or delivered to clients (`forward`) |
+| `dropped_rate`, `dropped_malformed`, `dropped_oversize`, `dropped_no_session`, `refused_flows` | why a datagram was dropped, each counted separately; never merged into one number |
+| `not_applicable` | the subset of those counters this plane's `mode` cannot move **at all**: `["dropped_no_session"]` for `serve` (it has no datagram path that exists before a session) and `["dropped_rate"]` for `forward` (it owns no token bucket). A `0` in a listed counter means "impossible in this mode", not "did not happen". Additive: the counters keep their names and numeric type, an empty list means the mode is unknown to this build, and a reader that ignores the list sees the document it saw before |
+| `last_activity_unix` | last datagram handled, or `null` when none has been |
+| `max_datagram_bytes` / `max_payload_bytes` | the constants this build enforces |
+| `publisher` | the status writer's own health: `state` (`starting`, `running`, `stopped`, `dead`), `published_unix` (last successful write, or `null`), `failed_writes_total`, `last_failure_unix` (or `null`). A failed write cannot appear in the document it failed to write; the next successful one names the gap, and a task that dies leaves `state: dead`. Additive: a reader that ignores the block sees the document it saw before |
+
+**`GET /v1/status.udp`:** `configured` (does this node's config carry a `udp` block), `available`, `state`,
+`mode`, `sessions_active`, `sessions_total`, `counters`, `not_applicable` (the same list as the file, or
+`null` when the plane's document predates it), `publisher` (the file's own block, or `null` when it
+predates the field), `last_activity_unix`, `max_*`, `sampled_unix`, `age_s`, and a `reason` when the
+object is not measured. Three honest outcomes, and nothing else: `not-configured` (no `udp` block — a
+`udp.json` left by an earlier configuration is ignored), `unknown` (configured but no current sample:
+the unit published nothing — not running, an older version, or a build without the feature — its
+`udp.json` is older than three publish intervals, which is what a permanently failing write leaves
+behind, or its `publisher.state` is `dead`, which is answered at once because a fresh timestamp from a
+dead writer is not evidence; the `pid` check catches a dead process, not a dead task), and the published
+state itself. A stale document is not passed through with a growing `age_s`:
+it is not current evidence, so the object says `unknown` with a `reason` and withholds the counters. The
+panel's Overview shows the same object (state pill plus received/replied and active sessions) and says
+`not configured` / `unavailable` instead of `0`.
+
+**The publisher reports itself, not only the plane.** A failed write cannot be put into the document it
+failed to write, so `publisher` carries the writer's own health: `state` (`starting` until the task first
+publishes, `running`, `stopped` after a clean shutdown, `dead` when the task ended without being asked
+to), `published_unix`, `failed_writes_total` and `last_failure_unix`. A failed write is printed to the
+unit's journal on its first occurrence and about once a minute while it lasts, and the next successful
+sample names the gap. A publisher that dies no longer leaves a quiet `serving`: the supervisor
+republishes the plane's last known state with `publisher.state: dead`, and the agent reports `unknown`
+immediately instead of accepting the fresh timestamp as evidence. The block is additive, `udp_version`
+stays `1`, and a reader that ignores it sees the document it saw before.
+
+**Not claimed:** `transport.udp` in the engine catalogue stays `Unknown`/`false` and no tuple becomes
+`measured`; these counters are datagrams and sessions, not bytes, not throughput, not loss on the real
+path; a `serving` state says an authenticated session exists, not that any particular application works.
+The per-session `UDP_CARRIER_SESSION` log line keeps its existing fields and now prints that session's own
+delta, so the LAB's log-based evidence keeps its meaning while `udp.json` reports the process total. It
+also carries `dropped_oversize`, because an oversized reply is discarded inside the session's own reply
+loop and had no per-session visibility before. It deliberately does not carry `dropped_no_session`: that
+counter belongs to the forwarding plane (`not_applicable` on `serve`), so printing it here would put a
+zero that cannot move in front of an operator — the very reading this contract exists to prevent.
+
+**Evidence:** unit tests cover the contract, the version and pid filters, and the three honest outcomes of
+`/v1/status.udp`; the panel's decision table covers the card. The two-host LAB gains **row 8**, which
+launches both planes with `RUNTIME_DIRECTORY` set exactly as the unit does in production and, with the
+plane carrying the traffic of rows 1-5, asserts on both hosts that the published file has `udp_version: 1`,
+the expected `mode`, `state: serving`, `sessions_total >= 1`, a `pid` that is the live process, no
+IPv4-looking string anywhere in it, and positive `received`/`forwarded` on the exit side and
+`received`/`replied` on the entry side.
+
+#### Release gate summary after decisions 14-19
+
+| Item | Blocks `v0.4.0`? | Blocks what instead |
+|---|---|---|
+| Independent review (b) | No — decision 14 | Any "reviewed/audited/production-ready" claim; default-on |
+| Reverse direction for datagrams (#244) | No — decision 15 | Any "UDP works in Reverse" claim |
+| Real-path loss/jitter | No — decision 16 | Reliability/SLA/QoS claims |
+| Wired-plane per-tuple benchmark | No — decision 17 | Any performance claim |
+| Plane inside the artifact, off by default | Yes — decision 18, enforced in `release.yml` and row 0 | — |
+| Plane status observable to the operator | No — decision 19, delivered in `v0.5.0` | — |
 
 ## Risks to measure, not assume
 

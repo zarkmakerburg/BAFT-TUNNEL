@@ -1,0 +1,248 @@
+name: LAB UDP datagram carrier (two-host acceptance of ADR-0046 gate (e))
+
+# Runs the nine-row datagram-carrier acceptance on the registered Iran <-> abroad LAB pair. Two
+# sources, both pinned and recorded in the evidence:
+#   * commit mode (default): the binary is built from the dispatched main commit with
+#     `--features udp-carrier`.
+#   * release mode (`release_tag` set): the binary is the one inside the published release artifact,
+#     downloaded from the GitHub release, checked against its signed `SHA256SUMS`, and installed
+#     through the package's own `scripts/install.sh --destdir` on the runner before it is shipped to
+#     the hosts. That is what proves the released bytes, not a source build. The package is then also
+#     installed on **both LAB hosts** with that same installer into a scratch `--destdir` inside the
+#     run directory: the installed path must report `baft-tunnel <release>` and be byte-identical
+#     (`cmp`) to the binary the rows exercise, so the two-host pass runs the installed bytes.
+# Row 0 runs the same binary with the default configuration (no `udp` block) and requires no
+# datagram socket, no answer and a working TCP carrier; rows 1-7 then opt in.
+# Everything is created under one temp dir on both hosts: no install, no systemd, no
+# firewall/route/sysctl/SSH change, and the teardown only kills processes that name the
+# run's own directory.
+#
+# Rows (ADR-0046 decision 11.3, checklist in docs/UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md section 7):
+#   1 user-to-destination UDP delivery, byte-exact for several sizes
+#   2 the reply path back to the originating client socket
+#   3 simultaneous byte-exact TCP through the same tunnel
+#   4 a datagram above the 1181-byte ceiling refused visibly (no reply, product log line)
+#   5 loss and jitter on a real datagram flow (endpoint-injected, labelled as such)
+#   6 no UDP outside the tunnel (destination-side socket evidence)
+#   7 predictable recovery after the serving node is cut and restarted
+#   8 the plane's own published status (`udp.json`) under live traffic: version, mode, serving state,
+#     sessions, a pid that is the live process, positive counters on both sides, no address strings
+#     (launched with RUNTIME_DIRECTORY, as the unit is in production)
+#
+# Evidence level: LAB, this path and window only. Hosts are shared: one run at a time (concurrency
+# group). A failing row fails the job and stays in the artifact; no row is softened.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RUN_LAB_UDP to authorize the isolated two-host datagram acceptance
+        required: true
+        type: string
+        default: ''
+      candidate_sha:
+        description: Full 40-char SHA of the main commit to build and measure (required in commit mode)
+        required: false
+        type: string
+        default: ''
+      release_tag:
+        description: Optional published tag (e.g. v0.4.0); when set, measure that release's downloaded artifacts
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baft-tunnel-trusted-lab-hosts
+  cancel-in-progress: false
+
+jobs:
+  accept:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    environment: baft-tunnel-lab
+    timeout-minutes: 45
+    env:
+      LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+      LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+      LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+      LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+      LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+      LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+      LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+      LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ inputs.release_tag != '' && inputs.release_tag || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Authorize and pin what is under test
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == RUN_LAB_UDP ]] || { echo "confirmation missing" >&2; exit 2; }
+          git fetch --no-tags origin main
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a version tag" >&2; exit 2; }
+            sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            git merge-base --is-ancestor "$sha" origin/main || { echo "tag $RELEASE_TAG is not on main history" >&2; exit 3; }
+            echo "UDP_LAB_SOURCE kind=release tag=$RELEASE_TAG sha=$sha"
+          else
+            [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "candidate_sha must be a full 40-char sha" >&2; exit 2; }
+            [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]] || {
+              echo "candidate_sha $CANDIDATE_SHA is not the dispatched ref $GITHUB_SHA; dispatch on main at the commit you mean" >&2
+              exit 3; }
+            echo "UDP_LAB_SOURCE kind=commit sha=$GITHUB_SHA ref=$GITHUB_REF"
+          fi
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.88.0 --profile minimal
+
+      - name: Build the datagram-carrier binary and record its digest
+        if: ${{ inputs.release_tag == '' }}
+        run: |
+          set -euo pipefail
+          cargo +1.88.0 build --locked --release --features udp-carrier
+          sha256sum target/release/baft-tunnel | tee "$RUNNER_TEMP/binary.sha256"
+          mkdir -p "$RUNNER_TEMP/under-test"
+          cp target/release/baft-tunnel "$RUNNER_TEMP/under-test/baft-tunnel"
+          echo "UDP_LAB_BINARY_SOURCE build=commit sha=$GITHUB_SHA features=udp-carrier"
+
+      - name: Download and install the released artifact under test
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/release"; mkdir -p "$d"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$d"
+          ls -l "$d"
+          ( cd "$d" && sha256sum -c --ignore-missing SHA256SUMS )
+          pkg="$d/baft-tunnel-${TAG}-linux-x86_64.tar.gz"
+          [[ -f "$pkg" ]] || { echo "the release has no install package $pkg" >&2; exit 1; }
+          x="$RUNNER_TEMP/pkg"; mkdir -p "$x"
+          tar -xzf "$pkg" -C "$x"
+          name="baft-tunnel-${TAG}-linux-x86_64"
+          # The artifact's own installer, into a staging root: nothing on the runner's system paths
+          # and on the hosts nothing but the run's temp directory.
+          bash "$x/$name/scripts/install.sh" --binary "$x/$name/baft-tunnel" \
+            --destdir "$RUNNER_TEMP/installed" --systemd-version 249 >/dev/null
+          inst="$RUNNER_TEMP/installed/usr/local/bin/baft-tunnel"
+          cmp "$inst" "$x/$name/baft-tunnel"
+          mkdir -p "$RUNNER_TEMP/under-test"
+          cp "$inst" "$RUNNER_TEMP/under-test/baft-tunnel"
+          sha256sum "$RUNNER_TEMP/under-test/baft-tunnel" | tee "$RUNNER_TEMP/binary.sha256"
+          strings -a "$RUNNER_TEMP/under-test/baft-tunnel" | grep -q 'baft-udp-datagram/1' \
+            || { echo "the released binary does not carry the datagram plane" >&2; exit 1; }
+          echo "UDP_LAB_BINARY_SOURCE build=release tag=$TAG installed_by=package-installer"
+          "$RUNNER_TEMP/under-test/baft-tunnel" --version
+
+      - name: Run the datagram acceptance on both LAB hosts
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/udp-lab"; mkdir -p "$W"
+          GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$RUNNER_TEMP/under-test/baft-tunnel" \
+            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18080 "" ""
+          key="$W/lab-id"; kh="$W/lab-kh"
+          printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$key"
+          printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$kh"
+          chmod 0600 "$key" "$kh"; unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
+          export SSH_KEY_FILE="$key" SSH_KNOWN_HOSTS_FILE="$kh"
+          export UDP_LAB_BINARY="$RUNNER_TEMP/under-test/baft-tunnel"
+          export UDP_LAB_PKI="$W/pki"
+          # Release mode only: the stage installs this package on both hosts with its own installer and
+          # refuses to continue unless the installed binary reports this version and matches the bytes
+          # under test. Commit mode leaves both unset and skips the phase.
+          # Release mode checks out the tag, whose tree predates later harness work, so the stage that
+          # runs is taken from the dispatched commit and named in the evidence. The product under test
+          # is still the tag's released binary: it is downloaded from the release, checked against
+          # SHA256SUMS and shipped as bytes, so a newer harness cannot change what is being measured.
+          harness="$GITHUB_WORKSPACE/lab/real-hosts"
+          if [[ -n "${{ inputs.release_tag }}" ]]; then
+            export UDP_LAB_RELEASE_PKG="$RUNNER_TEMP/release/baft-tunnel-${{ inputs.release_tag }}-linux-x86_64.tar.gz"
+            export UDP_LAB_EXPECT_VERSION="${{ inputs.release_tag }}"
+            export UDP_LAB_EXPECT_VERSION="${UDP_LAB_EXPECT_VERSION#v}"
+            harness="$RUNNER_TEMP/harness"; mkdir -p "$harness"
+            git -C "$GITHUB_WORKSPACE" fetch -q --depth=1 origin "${{ github.sha }}"
+            for f in udp-lab-stage.sh udp-lab-probe.py; do
+              git -C "$GITHUB_WORKSPACE" show "FETCH_HEAD:lab/real-hosts/$f" > "$harness/$f"
+            done
+            chmod +x "$harness/udp-lab-stage.sh"
+            echo "UDP_LAB_HARNESS_SOURCE ref=${{ github.sha }} sha=$(git -C "$GITHUB_WORKSPACE" rev-parse FETCH_HEAD) product_tree=tag:${{ inputs.release_tag }}"
+          fi
+          # Stream straight into the artifact's file: if the job is cancelled or times out, the
+          # evidence collected up to that point still exists and still gets published.
+          set +e
+          bash "$harness/udp-lab-stage.sh" 2>&1 | tee "$RUNNER_TEMP/evidence.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          exit "$status"
+
+
+      - name: Publish the acceptance
+        if: always()
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/evidence.txt"
+          [[ -s "$f" ]] || { echo "no evidence file was produced" >&2; exit 0; }
+          {
+            echo "## LAB UDP datagram carrier"
+            echo ""
+            if [[ -n "${{ inputs.release_tag }}" ]]; then
+              rel="${{ inputs.release_tag }}"
+              echo "Binary: downloaded from the published release \`$rel\`, checked against its \`SHA256SUMS\`, installed with the package's own installer on the runner and again on both LAB hosts into a scratch \`--destdir\` (each host's installed binary had to report \`baft-tunnel ${rel#v}\` and match the bytes under test; see \`UDP_LAB_HOST_INSTALL\`)."
+              echo "Digest under test: \`$(cut -d' ' -f1 "$RUNNER_TEMP/binary.sha256")\`."
+            else
+              echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\`."
+            fi
+            echo ""
+            echo '```'
+            grep -E 'UDP_LAB_|UDP_CARRIER_SESSION' "$f" || true
+            echo '```'
+            echo ""
+            echo "LAB evidence for this path and window only. Row 5's loss and jitter are injected at the echo endpoint (labelled in the row), not on the path; no host setting was changed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        if: always()
+        with:
+          name: udp-lab-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Both hosts must be clean afterwards
+        if: always()
+        run: |
+          set -euo pipefail
+          d="/tmp/baft-udp-lab-$GITHUB_RUN_ID"
+          opts=(-i "$RUNNER_TEMP/udp-lab/lab-id" -o UserKnownHostsFile="$RUNNER_TEMP/udp-lab/lab-kh"
+                -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+          rc=0
+          for side in iran abroad; do
+            if [[ "$side" == iran ]]; then host="$LAB_IRAN_HOST"; user="${LAB_IRAN_SSH_USER:-root}"; port="${LAB_IRAN_SSH_PORT:-22}"
+            else host="$LAB_ABROAD_HOST"; user="${LAB_ABROAD_SSH_USER:-root}"; port="${LAB_ABROAD_SSH_PORT:-22}"; fi
+            # Bracket every pattern so the check cannot match the shell that runs it.
+            out="$(timeout 120 ssh "${opts[@]}" -p "$port" "$user@$host" "set +e
+              pkill -TERM -f '$d/[b]aft-tunnel' 2>/dev/null
+              pkill -TERM -f '$d/[u]dp-lab-probe.py' 2>/dev/null
+              sleep 1
+              pkill -KILL -f '$d/[b]aft-tunnel' 2>/dev/null
+              pkill -KILL -f '$d/[u]dp-lab-probe.py' 2>/dev/null
+              rm -rf '$d'
+              if [ -e '$d' ] || [ \"\$(pgrep -f '$d/[bu]' | wc -l)\" != 0 ]; then echo leftover; else echo clean; fi" 2>/dev/null)" || out=""
+            if [[ "$out" == clean ]]; then
+              echo "UDP_LAB_TMP_CLEANUP_AFTER side=$side result=pass"
+            else
+              echo "UDP_LAB_TMP_CLEANUP_AFTER side=$side result=fail" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
