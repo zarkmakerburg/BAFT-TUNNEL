@@ -29,8 +29,8 @@ jobs:
         run: cargo +1.88.0 audit -D warnings
       - name: Install pinned cargo-deny
         run: cargo +1.88.0 install cargo-deny --version 0.18.4 --locked
-      - name: Check dependency licenses
-        run: cargo +1.88.0 deny check licenses sources
+      - name: Check dependency licenses, bans and sources
+        run: cargo +1.88.0 deny check licenses bans sources
       - name: Check formatting
         run: cargo +1.88.0 fmt --all -- --check
       - name: Run focused Rust tests
