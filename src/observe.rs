@@ -29,6 +29,15 @@ pub struct Evidence {
     pub udp: Option<Value>,
 }
 
+/// Whether an evidence timestamp can support a claim about *now*. It must not be in the future —
+/// `now.saturating_sub(t)` is zero for a future stamp, so a backward clock step (or a corrupt
+/// file) would otherwise read as the freshest possible evidence — and it must be inside `window`.
+/// The same rule is the reason health (#610), policy (#611) and fleet (#612) reject future stamps;
+/// a counter sample that fails it cannot prove a data path either.
+pub fn recent(at: u64, now: u64, window: u64) -> bool {
+    at <= now && now - at <= window
+}
+
 fn alive(pid: u64) -> bool {
     pid > 0 && Path::new("/proc").join(pid.to_string()).is_dir()
 }
@@ -224,6 +233,19 @@ mod tests {
             from_peer,
             to_peer,
         }
+    }
+
+    #[test]
+    fn recent_rejects_a_future_stamp_and_respects_the_window() {
+        assert!(recent(100, 100, 60), "exactly now is current");
+        assert!(recent(40, 100, 60), "inside the window is current");
+        assert!(recent(40, 100, 60) && recent(41, 100, 59));
+        assert!(!recent(39, 100, 60), "outside the window is not current");
+        assert!(
+            !recent(101, 100, 60),
+            "a stamp from the future must never read as age zero"
+        );
+        assert!(!recent(100 + 3_600, 100, 60));
     }
 
     #[test]

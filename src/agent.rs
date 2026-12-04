@@ -4331,12 +4331,12 @@ async fn tunnel_status(
     let ev = ctx.evidence(pid);
     let samples = ctx.traffic_samples();
     let last_bidi = crate::observe::last_bidirectional(&samples);
-    let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
+    let traffic_recent = last_bidi.is_some_and(|t| crate::observe::recent(t, now, DATA_WINDOW_S));
     let counters_age = ev
         .counters
         .as_ref()
         .and_then(|c| c["sampled_unix"].as_u64())
-        .map(|t| now.saturating_sub(t));
+        .and_then(|t| (t <= now).then(|| now - t));
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
     let running = unit_is_running(
@@ -4438,7 +4438,9 @@ fn traffic(ctx: &Ctx) -> Value {
     let samples = ctx.traffic_samples();
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
-    let age = now.saturating_sub(sampled);
+    // A stamp from the future is not "0 s old": it cannot be current evidence at all, so it is not
+    // fresh and its age is unknown rather than invented.
+    let age = (sampled <= now).then(|| now - sampled);
     json!({
         "available": true,
         "source": "unit counters: relayed payload bytes; excludes TLS/Noise and multiplexing overhead",
@@ -4450,7 +4452,7 @@ fn traffic(ctx: &Ctx) -> Value {
         "started_unix": c["started_unix"],
         "sampled_unix": sampled,
         "age_s": age,
-        "fresh": age <= 3 * crate::session_status::COUNTER_SECONDS,
+        "fresh": crate::observe::recent(sampled, now, 3 * crate::session_status::COUNTER_SECONDS),
         "bytes_from_peer": c["bytes_from_peer"],
         "bytes_to_peer": c["bytes_to_peer"],
         "streams_total": c["streams_total"],
@@ -4961,8 +4963,18 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let last_bidi = crate::observe::last_bidirectional(&samples);
     tiers.push(match (session, last_bidi) {
         (None, _) => tier("data_path", "unknown", "none", "not reached: no authorized session".into()),
-        (Some(_), Some(t)) if now.saturating_sub(t) <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
-        (Some(_), _) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
+        (Some(_), Some(t)) if crate::observe::recent(t, now, DATA_WINDOW_S) => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
+        // A stamp the agent's clock has not reached cannot describe the last minute. Saying "no
+        // payload" would be wrong and calling it verified would be a lie, so it is unknown with
+        // the timestamp it was judged from.
+        (Some(_), Some(t)) => tier_with_params(
+            "data_path",
+            "unknown",
+            "unit_counters",
+            format!("the newest bidirectional payload growth is dated {t}, outside the {DATA_WINDOW_S} s ending at {now}; it cannot verify the data path now"),
+            json!({"at_unix": t, "window_seconds": DATA_WINDOW_S, "in_future": t > now}),
+        ),
+        (Some(_), None) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
     });
     let integrity = integrity_tier(last_integrity_probe(ctx), now);
     tiers.push(tier_with_params(
@@ -7299,6 +7311,92 @@ mod tests {
     async fn post_json(ctx: &Ctx, path: &str) -> (u16, Value) {
         let head = format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
         route(&head, b"", ctx).await
+    }
+
+    /// A counter sample the agent's clock has not reached (a backward clock step, or a corrupt
+    /// file), or one older than the freshness window, cannot prove a data path. `now - t`
+    /// saturates to zero for a future stamp, so a transfer whose last bidirectional growth was
+    /// stamped ahead of now used to be reported as `carrying_traffic` with a `pass` data_path tier
+    /// — the same class of lie already fixed for health (#610), policy (#611) and fleet (#612).
+    /// Once a transfer stops growing its claim expires with the window instead of standing.
+    async fn counters_claim_case(tag: &str, offset: i64) -> (Value, Value, Value) {
+        use crate::observe::TrafficSample;
+        let state = state_dir(&format!("counters-claim-state-{tag}"));
+        let run = state_dir(&format!("counters-claim-run-{tag}"));
+        let me = std::process::id();
+        let now = unix_now();
+        let at = |delta: i64| now.saturating_add_signed(delta);
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": now - 300})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": at(offset),
+                   "bytes_from_peer": 100, "bytes_to_peer": 50, "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some(tag.into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        for (t, a, b) in [(at(offset - 5), 0, 0), (at(offset), 100, 50)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let (code, status) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        let (code, traffic) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        let (code, diagnostics) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        (status, traffic, diagnostics)
+    }
+
+    #[tokio::test]
+    async fn counters_outside_now_never_prove_a_data_path_or_carrying_traffic() {
+        for (tag, offset) in [("future", 3_600i64), ("stale", -120)] {
+            let (status, traffic, d) = counters_claim_case(tag, offset).await;
+            assert_ne!(
+                status["tunnel"]["state"], "carrying_traffic",
+                "{tag}-dated counters must not claim current traffic: {status}"
+            );
+            assert_eq!(
+                traffic["fresh"], false,
+                "{tag}-dated counters are not fresh evidence: {traffic}"
+            );
+            let data_path = d["tiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "data_path")
+                .unwrap();
+            assert_ne!(
+                data_path["result"], "pass",
+                "{tag}-dated counters cannot pass the data path: {data_path}"
+            );
+            assert_ne!(d["highest_passed_tier"], "data_path", "{tag}: {d}");
+            assert_eq!(d["verified"], false, "{tag}: {d}");
+        }
     }
 
     #[tokio::test]
