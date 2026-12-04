@@ -62,6 +62,12 @@ jobs:
           echo "Package staged and install-smoked from $CANDIDATE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
           cd "$RUNNER_TEMP"
           sha256sum "${name}.tar.gz" > SHA256SUMS
+      - name: Verify reproducible release artifact
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+        run: |
+          set -euo pipefail
+          bash scripts/test-reproducible-release.sh
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
         with:
           cosign-release: v2.5.3
