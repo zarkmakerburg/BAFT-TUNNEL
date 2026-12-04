@@ -624,8 +624,8 @@ fn collect_switch(path: &Path, scan: &mut SwitchScan) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use serde_json::json;
+    use std::ffi::OsString;
 
     fn config(policy: &str) -> RuntimeConfig {
         let mut body = json!({
@@ -1101,23 +1101,22 @@ mod tests {
                 .ends_with("50-policy-pack.conf"),
             "{value}"
         );
-        // A same-named operator file in a lower root must not be filtered out by file name.
+        // A same-named file in a lower-priority root is masked, not merged: systemd loads one
+        // file per drop-in name, so it cannot become a second switch source. That is the
+        // documented precedence of `drop_in_files`, and the managed file is still credited
+        // because it is excluded by path inside that scan and read explicitly here.
         let same_name = run.join("baft-tunnel@edge.service.d/50-policy-pack.conf");
         write_unit(&same_name, Some("gaming/1"));
         let value = compose_roots(&roots, &runtime, 1_700_000_000);
-        assert_eq!(value["switch"]["state"], "unknown", "{value}");
-        assert_eq!(value["switch"]["scan"], "set_in_multiple_sources");
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert_eq!(value["switch"]["value"], "sched", "{value}");
         let sources = value["switch"]["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{value}");
         assert!(
-            sources
-                .iter()
-                .any(|source| source.as_str().unwrap().contains("/run/systemd/system/")),
-            "{value}"
-        );
-        assert!(
-            sources
-                .iter()
-                .any(|source| source.as_str().unwrap().ends_with("50-policy-pack.conf")),
+            sources[0]
+                .as_str()
+                .unwrap()
+                .ends_with("50-policy-pack.conf"),
             "{value}"
         );
     }
@@ -1202,6 +1201,9 @@ mod tests {
         let run = root_for(&roots, "/run/systemd/system");
         let runtime = dir("unreadable-drop-in-dir-r");
         let path = run.join("baft-tunnel@edge.service.d");
+        // The root itself is not created by the fixture, so make the parent before placing a
+        // non-directory at the drop-in directory's path.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not a directory").unwrap();
 
         let value = compose_roots(&roots, &runtime, 1_700_000_000);
