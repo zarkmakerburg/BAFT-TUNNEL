@@ -34,7 +34,13 @@ validation, and a `LAB` gate that is not observed stays `UNKNOWN` — including 
    job (`check:dist`), which proves the committed `panel-react/dist` matches source.
 4. **Hosts.** Use only the existing pair from the private environment
    (`baft-tunnel-fleet-lab-20261121`); addresses and keys stay in that environment. Confirm from
-   the last read-only inventory that both are bare (`installed=no`, no `/etc/baft-tunnel`).
+   the last read-only inventory that both are bare (`installed=no`, no `/etc/baft-tunnel`). A bare
+   Host has no `/etc/baft-tunnel`, and step 1.1 refuses without it (rehearsed locally against this
+   SHA: `Error: the /etc/baft-tunnel directory must already exist: No such file or directory`), so
+   the run creates that directory first — root-owned, `0755`, not group/world-writable — and
+   announces that write like every other one. `fleet ca init` and the §2.3 fingerprint both shell
+   out to `/usr/bin/openssl`, so confirm `openssl` is installed on both hosts in the same
+   inventory.
 5. **Clock.** Record `date -u` on both hosts. Skew beyond ~60 s makes the 15-minute offer TTL and
    the certificate validity checks lie; fix it before the window, not during it.
 6. **Units.** The installer ships `baft-tunnel-control-fleet@.path` / `.service`; confirm both are
@@ -63,7 +69,11 @@ A closed port is recorded as `BLOCKED_PORT`; it is not worked around on the host
 
    Expect `Fleet CA initialized at /etc/baft-tunnel/fleet-ca`. Record the directory mode (`0711`),
    `ca.key` (`0600`, root), `ca.crt` and `ca.crl` (`0644`), the CA certificate SHA-256 and
-   `notAfter`, and the CRL `number` / `nextUpdate`.
+   `notAfter`, and the CRL `number` / `nextUpdate`. Rehearsed locally against this SHA (exit 0, in
+   a private mount namespace): those four modes come out exactly as listed, and a second run
+   refuses with `already exists; refusing to replace or reuse it`. The command prints only the CA,
+   `ca.crt` and `ca.crl` paths; the SHA-256, `notAfter` and CRL fields come from the `openssl`
+   reads above, not from the command's own output.
 
 2. Provision the Hub identity **with the Join listener** from the panel: *Fleet* → *Fleet hub* →
    the provisioning form. Fill *Hub identifier* (`labhub`), *Certificate DNS name or IP*, *Listen
@@ -98,10 +108,11 @@ Gate 1 passes only if both listeners are up and the Hub certificate is the one j
 ## 2. Offer, Join and confirmation (gate 2)
 
 1. Create the one-time offer on the Hub from the *Add server* card on the Fleet page (15-minute
-   TTL): enter the node id (`labmember`) and press *Create one-time offer*. The card shows the
-   `join_offer` **once** — a single line starting `BAFTFLEETJOIN1:` with a copy button — and the
-   offer appears in the list below with its node id and state. Never record the code, its token or
-   its nonce in the run note.
+   TTL): enter the node id (`labmember`, the *New server id* field) and press *Create one-time
+   offer*. The card shows the `join_offer` **once** — a single line starting `BAFTFLEETJOIN1:` with
+   a copy button — with the offer's id and expiry, and the offer appears in the list below with its
+   id, its expiry (UTC) and its state. Record the id and the expiry in the run note; never record
+   the code, its token or its nonce.
 
 2. On the Member, run Join as root, feeding the offer on stdin (no argv, no file):
 
@@ -120,9 +131,15 @@ Gate 1 passes only if both listeners are up and the Hub certificate is the one j
    SubjectPublicKeyInfo DER) and compare it with the Hub's `fingerprint` for that offer:
 
    ```
-   openssl req -in /etc/baft-tunnel/fleet-member/<instance>/pending/request.csr \
+   sudo openssl req -in /etc/baft-tunnel/fleet-member/<instance>/pending/request.csr \
      -pubkey -noout | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1
    ```
+
+   The `sudo` is required: the pending directory is `0700` and `request.csr` is `0600`, both
+   root-owned, so the `openssl` read run as the login user fails with `Permission denied`. The
+   pipeline after it needs no privilege. It is also the exact derivation the Hub uses
+   (`validate_node_csr`: `openssl req -pubkey` then `openssl pkey -pubin -outform DER`, SHA-256),
+   so the two strings are comparable byte for byte.
 
    On the Hub, the *Add server* list shows the offer as *Needs your confirmation* together with the
    fingerprint the Agent derived from the validated CSR. The two strings must be identical; a
@@ -206,8 +223,8 @@ read.
 
 - pinned SHA, CI conclusion on that SHA, binary `sha256` verified on both hosts;
 - CA certificate SHA-256 / `notAfter`, CRL `number` / `nextUpdate`;
-- Hub certificate SHA-256, the offer's node id and the states it passed through with times, the
-  public-key fingerprint (the card does not show the offer id or expiry, so they are not recorded);
+- Hub certificate SHA-256, the offer's id, its expiry (UTC) and its node id, the states it passed
+  through with times, and the public-key fingerprint;
 - Member certificate SHA-256, generation name, `hub_addr`, file modes;
 - state transitions with timestamps: `offered → submitted → issued → awaiting_report → enrolled`;
 - first accepted report time, `nodes` JSON, panel state, stale/restore observation;
@@ -240,9 +257,11 @@ configuration or update; installer/upgrade paths; independent security review. F
    shows the CSR-derived `fingerprint` on an offer awaiting confirmation, and labels the states the
    confirm flow passes through (`signing`, `issued-unconfirmed`, `awaiting-first-report`). The panel
    tests and `check:dist` pin this, and gate 0.3 requires the exact-SHA panel job green.
-3. **The card does not show the offer id or its expiry.** Both are known to the Hub but not
-   rendered; the run note records the node id, the fingerprint and the state transitions with times
-   instead. Post-release improvement, not a blocker for transport acceptance.
+3. **The card shows the offer id and its expiry.** The one-time banner and every listed row render
+   the offer's `id` and its `expires` as `YYYY-MM-DD HH:MM UTC`, the form §6 records; an offer
+   without a usable `expires` renders no time rather than a guessed one. There is no live
+   countdown, so an expiry crossed while the page stays open changes the row only on the next 5 s
+   refresh. Post-release improvement.
 4. **The offer now carries the Report endpoint separately from the Join endpoint.** The Member
    config previously used the one-time Join socket as its report address, which cannot serve
    `POST /v1/fleet/report`; the offer is version 2 and a version 1 code is refused. Covered by
