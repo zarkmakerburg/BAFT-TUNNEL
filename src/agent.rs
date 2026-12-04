@@ -128,6 +128,12 @@ pub struct Ctx {
     pub fleet_hub_listen: std::sync::Mutex<Option<SocketAddr>>,
     /// ADR-0051 Path A enrollment offers (in memory only; nothing persists a token).
     pub fleet_enroll: std::sync::Mutex<crate::fleet_enroll::Enroller>,
+    /// The unit's main PID as systemd last reported it, or 0 while unknown. The unit's records are
+    /// attributed to this process and to no other; see `observe::owned`. Routes that ask systemd
+    /// themselves pass its answer, the others use this value.
+    unit_pid: std::sync::atomic::AtomicU32,
+    /// The start time systemd's main PID had when it was learned, so a reused PID is noticed.
+    unit_start: std::sync::atomic::AtomicU64,
     /// systemd access for the bound instance: state reads, and start/stop/enable/disable requests
     /// through the root control helper (ADR-0023). Tests substitute a fake.
     units: Arc<dyn crate::apply::Units + Send + Sync>,
@@ -187,6 +193,8 @@ impl Ctx {
             fleet: std::sync::Mutex::new(crate::fleet::Hub::default()),
             fleet_hub_listen: std::sync::Mutex::new(None),
             fleet_enroll: std::sync::Mutex::new(crate::fleet_enroll::Enroller::default()),
+            unit_pid: std::sync::atomic::AtomicU32::new(0),
+            unit_start: std::sync::atomic::AtomicU64::new(0),
             units: Arc::new(crate::apply::SystemUnits::default()),
             config_dir: PathBuf::from("/etc/baft-tunnel"),
             setup: Arc::new(crate::setup_helper::SystemSetupHelper::default()),
@@ -288,12 +296,56 @@ impl Ctx {
         list.push_back(sample);
     }
 
+    /// The samples the data-path claim may use: only those of the process the unit publishes now.
+    /// The counters belong to one process, so growth recorded for a process that has restarted away
+    /// says nothing about the session that replaced it. A restart publishes `session.json` before
+    /// the new process has written valid counters, so at that moment there is no process to
+    /// attribute to and no sample is evidence; the previous one's exchange reused as this session's
+    /// data path is exactly the false healthy claim this refuses. `observe::rates` already treats a
+    /// restart as a new series.
     fn traffic_samples(&self) -> Vec<crate::observe::TrafficSample> {
         let list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        list.iter().copied().collect()
+        let current = self
+            .evidence(None)
+            .counters
+            .as_ref()
+            .and_then(|c| c["pid"].as_u64());
+        list.iter()
+            .filter(|sample| Some(sample.pid) == current)
+            .copied()
+            .collect()
+    }
+
+    /// The unit's main PID as systemd last reported it. `None` means this agent does not know which
+    /// process its unit's records belong to, and then none of them is attributed.
+    fn unit_pid(&self) -> Option<u32> {
+        let pid = self.unit_pid.load(std::sync::atomic::Ordering::Relaxed);
+        (pid > 0).then_some(pid)
+    }
+
+    /// The identity this agent last learned for the unit: its main PID and that process's start
+    /// time. Both have to match a published record before it is trusted, so a reused PID shows up
+    /// as a changed identity and not as the same one.
+    fn unit_identity(&self) -> (Option<u32>, Option<u64>) {
+        let start = self.unit_start.load(std::sync::atomic::Ordering::Relaxed);
+        (self.unit_pid(), (start > 0).then_some(start))
+    }
+
+    fn remember_unit_pid(&self, pid: Option<u32>) {
+        self.unit_pid
+            .store(pid.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        let start = pid
+            .and_then(|pid| crate::observe::started_ticks(u64::from(pid)))
+            .unwrap_or(0);
+        self.unit_start
+            .store(start, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
+        // Routes that already asked systemd pass its answer; the rest reuse the one this agent last
+        // learned, so every read is attributed to the unit's own process instead of to whichever
+        // process happens to be alive in the runtime directory.
+        let main_pid = main_pid.or_else(|| self.unit_pid());
         self.runtime_dir
             .as_deref()
             .map(|d| crate::observe::read(d, main_pid))
@@ -379,6 +431,18 @@ async fn sampler(ctx: Arc<Ctx>) {
                 std::process::exit(0);
             }
             continue;
+        }
+        // The records name the process that wrote them. Ask systemd when this agent has not learned
+        // the unit's main PID yet, or the unit now publishes from a different process (a restart),
+        // so counters stay attributed to the process that owns them: one `systemctl show` per
+        // restart, not one per tick.
+        let published = ctx
+            .runtime_dir
+            .as_deref()
+            .map(crate::observe::published_identity)
+            .unwrap_or((None, None));
+        if published != ctx.unit_identity() {
+            let _ = unit_view(&ctx).await;
         }
         let sample = ctx.probe().await;
         ctx.record(sample);
@@ -3960,11 +4024,55 @@ pub(crate) async fn status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         "engine": config.engine_name(),
         "config": config.support_report(),
         "listener_accepting": listening,
-        "tunnel": tunnel_status(ctx, config, listening, &unit, pid).await,
+        "tunnel": refuse_unattributed_data_path(tunnel_status(ctx, config, listening, &unit, pid).await),
         "udp": udp_status(ctx, config),
         "policy": policy,
         "warnings": status_warnings(config),
     })
+}
+
+/// A data path is a claim about the session `session.json` names, and the unit's counters are
+/// process-wide (one set of byte counters for the whole unit process). While more than one session
+/// is authorized, growth in those counters cannot say which session relayed it, so the summary must
+/// not call the named session `carrying_traffic` and the tier must not observe a data path for it.
+/// The raw growth time stays published: the reader sees what exists and why it proves nothing about
+/// this session (ADR-0024: a tier is never Pass on evidence about something else). With one session,
+/// or none, the document is returned unchanged.
+fn refuse_unattributed_data_path(mut tunnel: Value) -> Value {
+    let named = &tunnel["tiers"]["authorized_session"];
+    if named["result"] != "observed" {
+        return tunnel;
+    }
+    let sessions = named["sessions"].as_u64();
+    // `session_status::write` republishes `since_unix` whenever the set of sessions changes, so
+    // growth older than it may belong to a peer that has since left: a survivor that carried
+    // nothing of its own would inherit exactly that.
+    let since = named["since_unix"].as_u64();
+    let grew = tunnel["tiers"]["data_path"]["last_bidirectional_unix"].as_u64();
+    let owned = matches!((since, grew), (Some(s), Some(g)) if g >= s);
+    if sessions == Some(1) && owned {
+        return tunnel;
+    }
+    if tunnel["tiers"]["data_path"]["result"] != "traffic_observed" {
+        // Nothing is claimed here; the tier already says what it knows.
+        return tunnel;
+    }
+    let reason = match (sessions, since) {
+        (Some(1), Some(s)) => format!(
+            "the newest bidirectional payload predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+        ),
+        (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+        (Some(n), _) => format!(
+            "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the newest payload"
+        ),
+        (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+    };
+    tunnel["tiers"]["data_path"]["result"] = json!("unknown");
+    tunnel["tiers"]["data_path"]["reason"] = json!(reason);
+    if tunnel["state"] == "carrying_traffic" {
+        tunnel["state"] = json!("session_authorized");
+    }
+    tunnel
 }
 
 /// The datagram plane (ADR-0046), from the unit's own `udp.json`. A node whose configuration has
@@ -4144,13 +4252,14 @@ fn unix_now() -> u64 {
 /// systemd state of the instance and its main PID, when the agent knows the instance.
 async fn unit_view(ctx: &Ctx) -> (Value, Option<u32>) {
     let Some(name) = ctx.instance.clone() else {
+        ctx.remember_unit_pid(None);
         return (
             json!({"result": "unknown", "reason": "the agent was started without --instance"}),
             None,
         );
     };
     let units = ctx.units.clone();
-    match tokio::task::spawn_blocking(move || units.state(&name)).await {
+    let (unit, pid) = match tokio::task::spawn_blocking(move || units.state(&name)).await {
         Ok(st) => {
             let result = match st.active.as_str() {
                 "active" => "active",
@@ -4170,7 +4279,12 @@ async fn unit_view(ctx: &Ctx) -> (Value, Option<u32>) {
             )
         }
         Err(_) => (json!({"result": "unknown"}), None),
-    }
+    };
+    // Every route that reports on the unit goes through here, so this is where the agent learns
+    // which process its records may belong to. `None` (systemd unreachable, unit stopped) means the
+    // records cannot be attributed and `observe::read` refuses all of them.
+    ctx.remember_unit_pid(pid);
+    (unit, pid)
 }
 
 fn stored_diagnostics(ctx: &Ctx) -> Option<Value> {
@@ -4293,6 +4407,37 @@ fn unit_is_running(unit: &Value, counters_live: bool, listening: bool) -> bool {
     }
 }
 
+/// A relayed stream that ended in error *after* the newest bidirectional payload growth: the newest
+/// transfer did not complete and nothing has been relayed in both directions since. The bytes that
+/// justify `carrying_traffic` may belong to exactly that transfer, so the data path cannot be called
+/// healthy however recently they moved. Absent when the unit publishes no failure record (an older
+/// build): the previous evidence rules then stand untouched, and nothing that was Unknown or Fail
+/// becomes a pass.
+struct StreamFailure {
+    at: u64,
+    kind: Option<String>,
+}
+
+fn stream_failure_after_growth(
+    counters: Option<&Value>,
+    last_bidi: Option<u64>,
+    now: u64,
+) -> Option<StreamFailure> {
+    let counters = counters?;
+    let at = counters["last_stream_failure_unix"].as_u64()?;
+    // A failure the clock has not reached cannot describe the last window; one outside it, or one
+    // the newest bidirectional growth already answered with a completed exchange, is history.
+    if at > now || now - at > DATA_WINDOW_S || at <= last_bidi.unwrap_or(0) {
+        return None;
+    }
+    Some(StreamFailure {
+        at,
+        kind: counters["last_stream_failure_kind"]
+            .as_str()
+            .map(str::to_owned),
+    })
+}
+
 /// End-to-end tunnel state as separate evidence tiers (ADR-0024). The summary `state` is the
 /// highest tier actually observed; it never says "ready" and never implies integrity.
 async fn tunnel_status(
@@ -4306,12 +4451,12 @@ async fn tunnel_status(
     let ev = ctx.evidence(pid);
     let samples = ctx.traffic_samples();
     let last_bidi = crate::observe::last_bidirectional(&samples);
-    let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
+    let traffic_recent = last_bidi.is_some_and(|t| crate::observe::recent(t, now, DATA_WINDOW_S));
     let counters_age = ev
         .counters
         .as_ref()
         .and_then(|c| c["sampled_unix"].as_u64())
-        .map(|t| now.saturating_sub(t));
+        .and_then(|t| (t <= now).then(|| now - t));
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
     let running = unit_is_running(
@@ -4337,6 +4482,14 @@ async fn tunnel_status(
     } else {
         "down"
     };
+    let stream_failure = stream_failure_after_growth(ev.counters.as_ref(), last_bidi, now);
+    // The last transfer did not complete and nothing has grown in both directions since, so however
+    // recently bytes moved this is not "carrying traffic". More conservative, never less.
+    let state = if stream_failure.is_some() && state == "carrying_traffic" {
+        "session_authorized"
+    } else {
+        state
+    };
     let stored = stored_diagnostics(ctx);
     let last_probe = last_integrity_probe(ctx);
     let mut tunnel = json!({
@@ -4357,9 +4510,11 @@ async fn tunnel_status(
                 None => json!({"result": "not_observed"}),
             },
             "data_path": json!({
-                "result": if !session { "unknown" } else if traffic_recent { "traffic_observed" } else { "no_recent_traffic" },
+                "result": if !session { "unknown" } else if stream_failure.is_some() { "fail" } else if traffic_recent { "traffic_observed" } else { "no_recent_traffic" },
                 "window_s": DATA_WINDOW_S,
                 "last_bidirectional_unix": last_bidi,
+                "last_stream_failure_unix": stream_failure.as_ref().map(|f| f.at),
+                "last_stream_failure_kind": stream_failure.as_ref().and_then(|f| f.kind.clone()),
             }),
             "integrity": integrity_tier(last_probe, now),
         },
@@ -4428,7 +4583,9 @@ fn traffic(ctx: &Ctx) -> Value {
     let samples = ctx.traffic_samples();
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
-    let age = now.saturating_sub(sampled);
+    // A stamp from the future is not "0 s old": it cannot be current evidence at all, so it is not
+    // fresh and its age is unknown rather than invented.
+    let age = (sampled <= now).then(|| now - sampled);
     json!({
         "available": true,
         "source": "unit counters: relayed payload bytes; excludes TLS/Noise and multiplexing overhead",
@@ -4440,12 +4597,16 @@ fn traffic(ctx: &Ctx) -> Value {
         "started_unix": c["started_unix"],
         "sampled_unix": sampled,
         "age_s": age,
-        "fresh": age <= 3 * crate::session_status::COUNTER_SECONDS,
+        "fresh": crate::observe::recent(sampled, now, 3 * crate::session_status::COUNTER_SECONDS),
         "bytes_from_peer": c["bytes_from_peer"],
         "bytes_to_peer": c["bytes_to_peer"],
         "streams_total": c["streams_total"],
         "sessions_total": c["sessions_total"],
         "rate": rates.last().cloned(),
+        // Stream outcome: null on a unit that does not count stream failures, never zero.
+        "streams_failed": c["streams_failed"],
+        "last_stream_failure_unix": c["last_stream_failure_unix"],
+        "last_stream_failure_kind": c["last_stream_failure_kind"],
         "history": rates,
     })
 }
@@ -4954,9 +5115,37 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let last_bidi = crate::observe::last_bidirectional(&samples);
     tiers.push(match (session, last_bidi) {
         (None, _) => tier("data_path", "unknown", "none", "not reached: no authorized session".into()),
-        (Some(_), Some(t)) if now.saturating_sub(t) <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
-        (Some(_), _) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
+        (Some(_), Some(t)) if crate::observe::recent(t, now, DATA_WINDOW_S) => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
+        // A stamp the agent's clock has not reached cannot describe the last minute. Saying "no
+        // payload" would be wrong and calling it verified would be a lie, so it is unknown with
+        // the timestamp it was judged from.
+        (Some(_), Some(t)) => tier_with_params(
+            "data_path",
+            "unknown",
+            "unit_counters",
+            format!("the newest bidirectional payload growth is dated {t}, outside the {DATA_WINDOW_S} s ending at {now}; it cannot verify the data path now"),
+            json!({"at_unix": t, "window_seconds": DATA_WINDOW_S, "in_future": t > now}),
+        ),
+        (Some(_), None) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
     });
+    // The pass above only saw the bytes a transfer managed to move. If the newest relayed stream
+    // died after that growth, the transfer did not complete and nothing has been relayed in both
+    // directions since: a cut transfer is fail, and the kind and time say why.
+    if let Some(failure) = stream_failure_after_growth(ev.counters.as_ref(), last_bidi, now) {
+        let kind = failure.kind.clone().unwrap_or_else(|| "unknown".to_owned());
+        if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
+            tiers[i] = tier_with_params(
+                "data_path",
+                "fail",
+                "unit_counters",
+                format!(
+                    "the newest relayed stream ended in error ({kind}) at {} and nothing has been relayed in both directions since",
+                    failure.at
+                ),
+                json!({"at_unix": failure.at, "kind": kind, "last_bidirectional_unix": last_bidi}),
+            );
+        }
+    }
     let integrity = integrity_tier(last_integrity_probe(ctx), now);
     tiers.push(tier_with_params(
         "integrity",
@@ -5025,6 +5214,59 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         }
     }
     let verified = highest == "data_path" || highest == "integrity";
+    // Same rule as the status summary: a data path is evidence about one session, and the unit's
+    // counters are process-wide. While more than one session is authorized — or the growth predates
+    // the start the unit publishes for this one, as after a peer left — it cannot be attributed to
+    // the session named here, so the pass is refused *before* the highest tier, `verified`, the
+    // per-tier guidance and the stored run are derived from it.
+    let session_since = session.and_then(|s| s["since_unix"].as_u64());
+    let grew_at = tiers
+        .iter()
+        .find(|t| t["id"] == "data_path")
+        .and_then(|t| t["params"]["at_unix"].as_u64());
+    let owned = matches!((session_since, grew_at), (Some(s), Some(g)) if g >= s);
+    let (highest, verified) = match session.and_then(|s| s["authorized_sessions"].as_u64()) {
+        Some(1) if owned => (highest, verified),
+        _ if session.is_none() => (highest, verified),
+        shared => {
+            if let Some(t) = tiers
+                .iter_mut()
+                .find(|t| t["id"] == "data_path" && t["result"] == "pass")
+            {
+                let at = t["params"]["at_unix"].clone();
+                let reason = match (shared, session_since) {
+                    (Some(1), Some(s)) => format!(
+                        "the bidirectional payload at {at} predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+                    ),
+                    (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+                    (Some(n), _) => format!(
+                        "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the payload in both directions at {at}"
+                    ),
+                    (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+                };
+                *t = tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    reason,
+                    json!({"sessions": shared, "at_unix": at, "window_seconds": DATA_WINDOW_S, "unattributed": true}),
+                );
+                // Its own code: `diag.data_path.unknown` is the no-traffic wording, and traffic was
+                // observed here — the panels would otherwise replace the reason with that claim.
+                t["code"] = json!("diag.data_path.unattributed");
+            }
+            let mut h = Value::Null;
+            for t in &tiers {
+                match t["result"].as_str() {
+                    Some("pass") => h = t["id"].clone(),
+                    Some("not_applicable") => {}
+                    _ => break,
+                }
+            }
+            let v = h == "data_path" || h == "integrity";
+            (h, v)
+        }
+    };
     let remote = config.remote().is_some();
     for t in &mut tiers {
         if let Some(n) = tier_next(
@@ -5037,6 +5279,16 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             let result = t["result"].as_str().unwrap_or("");
             t["next_code"] = json!(format!("diag.next.{id}.{result}"));
             t["next_params"] = t["params"].clone();
+        }
+    }
+    // More traffic cannot clear a session-count refusal, while `tier_next` assumes it can clear an
+    // unknown data path, so that instruction is replaced instead of left standing as the fix.
+    for t in &mut tiers {
+        if t["id"] == "data_path" && t["params"]["unattributed"] == true {
+            t["next"] = json!(
+                "the counters of this unit cannot be attributed to the session it publishes: run diagnostics again after payload has been relayed with one session published on this unit"
+            );
+            t["next_code"] = json!("diag.next.data_path.attribution");
         }
     }
     // Sending traffic only helps once a session exists; before that the session tier is the blocker.
@@ -5275,7 +5527,8 @@ mod tests {
         }))
         .unwrap();
         let ctx = Ctx::new(config, TOKEN.into(), None)
-            .with_unit(Some("udp-test".into()), Some(dir.clone()));
+            .with_unit(Some("udp-test".into()), Some(dir.clone()))
+            .with_units(units_with(std::process::id(), "active"), dir.clone());
         let config = ctx.config.as_ref().expect("loaded configuration");
         let payload = status(&ctx, config).await;
         assert_eq!(payload["udp"]["configured"], true);
@@ -5286,7 +5539,8 @@ mod tests {
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
                 "state": "serving", "sessions_active": 1, "sessions_total": 3,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 1, "dropped_oversize": 0, "dropped_no_session": 2,
@@ -5320,7 +5574,8 @@ mod tests {
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
                 "state": "listening", "sessions_active": 0, "sessions_total": 0,
                 "received": 0, "forwarded": 0, "replied": 0, "dropped_rate": 0,
                 "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 3,
@@ -5358,16 +5613,19 @@ mod tests {
         }))
         .unwrap();
         let ctx = Ctx::new(config, TOKEN.into(), None)
-            .with_unit(Some("udp-frozen".into()), Some(dir.clone()));
+            .with_unit(Some("udp-frozen".into()), Some(dir.clone()))
+            // The record names `/proc/1`, the boot process, so the unit fake names it too.
+            .with_units(units_with(1, "active"), dir.clone());
         let config = ctx.config.as_ref().expect("loaded configuration");
 
-        // A publisher that stopped an hour ago: the file still names this live pid and still says
-        // `serving`, because nothing rewrites it and nothing reaps the task.
-        let frozen = unix_now() - 3_600;
+        // A publisher that stopped 20 s ago: the file still names a live pid, still carries that
+        // process's own start time and still says `serving`, because nothing rewrites it and nothing
+        // reaps the task. The record names `/proc/1`, the boot process, so the unit fake names it too.
+        let frozen = unix_now() - 20;
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": 1, "proc_start": proc_start(1), "mode": "forward",
                 "state": "serving", "sessions_active": 1, "sessions_total": 2,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
@@ -5385,7 +5643,7 @@ mod tests {
             "a frozen `serving` sample is not evidence of a served plane"
         );
         assert_eq!(payload["udp"]["available"], false);
-        assert!(payload["udp"]["age_s"].as_u64().unwrap() >= 3_600);
+        assert!(payload["udp"]["age_s"].as_u64().unwrap() >= 20);
         assert!(
             payload["udp"]["reason"].as_str().unwrap().contains("stale"),
             "the surface must say why it cannot answer: {}",
@@ -5414,13 +5672,15 @@ mod tests {
         }))
         .unwrap();
         let ctx = Ctx::new(config, TOKEN.into(), None)
-            .with_unit(Some("udp-publisher".into()), Some(dir.clone()));
+            .with_unit(Some("udp-publisher".into()), Some(dir.clone()))
+            .with_units(units_with(std::process::id(), "active"), dir.clone());
         let config = ctx.config.as_ref().expect("loaded configuration");
         let now = unix_now();
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
                 "state": "serving", "sessions_active": 1, "sessions_total": 2,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
@@ -5856,6 +6116,231 @@ mod tests {
         let stale = at(now - 3 * crate::session_status::COUNTER_SECONDS - 1);
         assert_eq!(stale["state"], "unknown");
         assert_eq!(stale["reason"], "health evidence is stale");
+    }
+
+    /// The runtime directory is writable by the unit's user. A second live process there — a stray
+    /// publisher, a leftover script, a process that reused the PID after a kill — must not light up
+    /// any unit surface: the agent knows the unit's main PID from systemd, and this is not it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_foreign_live_process_cannot_light_up_the_unit_surfaces() {
+        use crate::observe::TrafficSample;
+        let dir = state_dir("foreign-surface");
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let foreign = other.id();
+        let now = unix_now();
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": foreign, "proc_start": proc_start(foreign),
+                   "since_unix": now})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "started_unix": now - 60,
+                   "sampled_unix": now, "bytes_from_peer": 900, "bytes_to_peer": 400,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("health.json"),
+            json!({"health_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "sampled_unix": now,
+                   "state": "healthy", "rtt_ms": 12.0})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("udp.json"),
+            json!({"udp_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "mode": "forward", "state": "serving",
+                   "sessions_active": 1, "sessions_total": 1, "received": 9, "forwarded": 9,
+                   "replied": 9, "sampled_unix": now, "max_datagram_bytes": 1200,
+                   "max_payload_bytes": 1181})
+            .to_string(),
+        )
+        .unwrap();
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "serve", "listen": "127.0.0.1:1", "target": "127.0.0.1:2",
+            "local_id": "abroad", "peer_id": "iran", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        // systemd reports the unit inactive and no main PID: nothing in the directory is attributable.
+        let ctx = Ctx::new(config, TOKEN.into(), Some(state_dir("foreign-state")))
+            .with_unit(Some("foreign".into()), Some(dir.clone()))
+            .with_units(units_with(0, "inactive"), state_dir("foreign-config"));
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(foreign),
+                from_peer,
+                to_peer,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["state"], "down", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"],
+            "not_observed"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+        assert_eq!(
+            st["tunnel"]["health"]["state"], "unknown",
+            "another process's health is not this unit's"
+        );
+        assert_eq!(st["udp"]["state"], "unknown");
+        assert_eq!(st["udp"]["available"], false);
+        let (code, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        assert_eq!(tr["available"], false, "{tr}");
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["tiers"][4]["result"], "unknown");
+        assert_eq!(d["tiers"][5]["result"], "unknown");
+        assert_eq!(d["verified"], false);
+
+        other.kill().unwrap();
+        let _ = other.wait();
+    }
+
+    /// A PID the unit held before a `SIGKILL` can be reused. The leftover records then name a live
+    /// process, but one that started after they were written, so they cannot describe this unit —
+    /// and once the restarted unit publishes its own records the surfaces recover on their own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reused_pid_cannot_verify_the_data_path_and_a_restart_recovers() {
+        use crate::observe::TrafficSample;
+        let dir = state_dir("reused-surface");
+        let now = unix_now();
+        let mut old = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let reused = old.id();
+        let old_start = proc_start(reused);
+        // The unit is killed outright, so no shutdown code removes its files.
+        old.kill().unwrap();
+        let _ = old.wait();
+        // The kernel can hand the PID to an unrelated process; two spawns can share a clock tick, a
+        // new generation cannot, so the holder starts after the one that wrote the files.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut holder = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let reused = holder.id();
+        assert!(proc_start(reused) > old_start);
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": reused, "proc_start": old_start,
+                   "since_unix": now - 3_600})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": reused, "proc_start": old_start,
+                   "started_unix": now - 3_600,
+                   "sampled_unix": now - 3_600, "bytes_from_peer": 900, "bytes_to_peer": 400,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(
+            serve_config(),
+            TOKEN.into(),
+            Some(state_dir("reused-state")),
+        )
+        .with_unit(Some("reused".into()), Some(dir.clone()))
+        .with_units(units_with(reused, "active"), state_dir("reused-config"));
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(reused),
+                from_peer,
+                to_peer,
+            });
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["tiers"]["unit"]["result"], "active");
+        assert_eq!(st["tunnel"]["state"], "running_no_session", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"], "not_observed",
+            "a record that predates the process holding its PID is not a session"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+
+        // The restarted unit: a new PID, its own session, counters and exchange.
+        let mut new = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let restarted = new.id();
+        let fresh = unix_now();
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": restarted, "proc_start": proc_start(restarted),
+                   "since_unix": now - 6})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": restarted, "proc_start": proc_start(restarted),
+                   "started_unix": fresh,
+                   "sampled_unix": fresh, "bytes_from_peer": 0, "bytes_to_peer": 0,
+                   "streams_total": 0, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        for (t, from_peer, to_peer) in [(now - 5, 0, 0), (now - 4, 800, 300)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(restarted),
+                from_peer,
+                to_peer,
+            });
+        }
+        let restarted_ctx = Ctx::new(
+            serve_config(),
+            TOKEN.into(),
+            Some(state_dir("restart-state")),
+        )
+        .with_unit(Some("reused".into()), Some(dir.clone()))
+        .with_units(units_with(restarted, "active"), state_dir("restart-config"));
+        for (t, from_peer, to_peer) in [(now - 5, 0, 0), (now - 4, 800, 300)] {
+            restarted_ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(restarted),
+                from_peer,
+                to_peer,
+            });
+        }
+        let (_, st) = get_json(&restarted_ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "traffic_observed"
+        );
+        let (_, tr) = get_json(&restarted_ctx, "/v1/traffic").await;
+        assert_eq!(tr["available"], true, "{tr}");
+
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        new.kill().unwrap();
+        let _ = new.wait();
     }
 
     #[tokio::test]
@@ -7265,6 +7750,92 @@ mod tests {
         route(&head, b"", ctx).await
     }
 
+    /// A counter sample the agent's clock has not reached (a backward clock step, or a corrupt
+    /// file), or one older than the freshness window, cannot prove a data path. `now - t`
+    /// saturates to zero for a future stamp, so a transfer whose last bidirectional growth was
+    /// stamped ahead of now used to be reported as `carrying_traffic` with a `pass` data_path tier
+    /// — the same class of lie already fixed for health (#610), policy (#611) and fleet (#612).
+    /// Once a transfer stops growing its claim expires with the window instead of standing.
+    async fn counters_claim_case(tag: &str, offset: i64) -> (Value, Value, Value) {
+        use crate::observe::TrafficSample;
+        let state = state_dir(&format!("counters-claim-state-{tag}"));
+        let run = state_dir(&format!("counters-claim-run-{tag}"));
+        let me = std::process::id();
+        let now = unix_now();
+        let at = |delta: i64| now.saturating_add_signed(delta);
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": now - 300})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": at(offset),
+                   "bytes_from_peer": 100, "bytes_to_peer": 50, "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some(tag.into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        for (t, a, b) in [(at(offset - 5), 0, 0), (at(offset), 100, 50)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let (code, status) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        let (code, traffic) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        let (code, diagnostics) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        (status, traffic, diagnostics)
+    }
+
+    #[tokio::test]
+    async fn counters_outside_now_never_prove_a_data_path_or_carrying_traffic() {
+        for (tag, offset) in [("future", 3_600i64), ("stale", -120)] {
+            let (status, traffic, d) = counters_claim_case(tag, offset).await;
+            assert_ne!(
+                status["tunnel"]["state"], "carrying_traffic",
+                "{tag}-dated counters must not claim current traffic: {status}"
+            );
+            assert_eq!(
+                traffic["fresh"], false,
+                "{tag}-dated counters are not fresh evidence: {traffic}"
+            );
+            let data_path = d["tiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "data_path")
+                .unwrap();
+            assert_ne!(
+                data_path["result"], "pass",
+                "{tag}-dated counters cannot pass the data path: {data_path}"
+            );
+            assert_ne!(d["highest_passed_tier"], "data_path", "{tag}: {d}");
+            assert_eq!(d["verified"], false, "{tag}: {d}");
+        }
+    }
+
     #[tokio::test]
     async fn diagnostics_status_and_traffic_report_each_tier_from_unit_evidence() {
         use crate::observe::TrafficSample;
@@ -7275,13 +7846,15 @@ mod tests {
         std::fs::write(
             run.join("session.json"),
             json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 30})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me),
+                   "since_unix": now - 30})
             .to_string(),
         )
         .unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 60, "sampled_unix": now,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": now - 60, "sampled_unix": now,
                    "bytes_from_peer": 100, "bytes_to_peer": 50, "streams_total": 1, "sessions_total": 1})
             .to_string(),
         )
@@ -7417,6 +7990,136 @@ mod tests {
         std::fs::remove_dir_all(&run).unwrap();
     }
 
+    /// A failure is not evidence about *now* unless the clock reached it, it is inside the window,
+    /// and nothing has completed since: only then does it cost a pass.
+    #[test]
+    fn only_a_failure_newer_than_the_newest_growth_blocks_the_data_path() {
+        let cut = json!({"last_stream_failure_unix": 960u64, "last_stream_failure_kind": "reset"});
+        let seen = stream_failure_after_growth(Some(&cut), Some(900), 1000);
+        assert_eq!(
+            seen.map(|f| (f.at, f.kind)),
+            Some((960, Some("reset".to_owned())))
+        );
+        // A completed exchange after the failure is newer evidence.
+        assert!(stream_failure_after_growth(Some(&cut), Some(980), 1000).is_none());
+        // Outside the window, from the future, or not published by this unit build.
+        assert!(stream_failure_after_growth(Some(&cut), Some(900), 1000 + 120).is_none());
+        assert!(
+            stream_failure_after_growth(
+                Some(&json!({"last_stream_failure_unix": 1_200u64})),
+                Some(900),
+                1000
+            )
+            .is_none()
+        );
+        assert!(stream_failure_after_growth(Some(&json!({})), Some(900), 1000).is_none());
+        assert!(stream_failure_after_growth(None, Some(900), 1000).is_none());
+        // No bidirectional exchange at all: a recent failure is the newest thing that happened.
+        assert!(stream_failure_after_growth(Some(&cut), None, 1000).is_some());
+    }
+
+    /// A transfer that was cut mid-copy is not a working data path. The unit counts the bytes it
+    /// moved before dying and records the failure; the agent used to look only at those bytes and
+    /// report `carrying_traffic` with a `pass` data path for the transfer that had already failed.
+    /// A later completed exchange is newer evidence and the path passes again.
+    #[tokio::test]
+    async fn a_cut_transfer_is_never_carrying_traffic_or_a_verified_data_path() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("cut-state");
+        let run = state_dir("cut-run");
+        let me = std::process::id();
+        let now = unix_now();
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": now - 120})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": now, "bytes_from_peer": 4_000_000, "bytes_to_peer": 2_000,
+                   "streams_total": 4, "sessions_total": 1, "streams_failed": 1,
+                   "last_stream_failure_unix": now - 10, "last_stream_failure_kind": "reset"})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("cut".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        // The copy grew in both directions at now-40 and was reset at now-10: nothing completed since.
+        for (t, a, b) in [(now - 45, 0, 0), (now - 40, 3_900_000, 1_900)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "fail", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_stream_failure_kind"], "reset",
+            "{st}"
+        );
+
+        let (code, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        assert_eq!(tr["streams_failed"], 1, "{tr}");
+        assert_eq!(tr["last_stream_failure_kind"], "reset", "{tr}");
+
+        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        let data_path = d["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "data_path")
+            .unwrap()
+            .clone();
+        assert_eq!(data_path["result"], "fail", "{data_path}");
+        assert_eq!(data_path["params"]["kind"], "reset", "{data_path}");
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], false, "{d}");
+
+        // A completed exchange after the failure: newer evidence, so the path passes again.
+        for (t, a, b) in [(now - 5, 3_950_000, 1_950), (now - 2, 4_000_000, 2_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], true, "{d}");
+
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
     #[tokio::test]
     async fn without_unit_evidence_status_and_traffic_stay_unknown() {
         let ctx = Ctx::new(serve_config(), TOKEN.into(), None);
@@ -7470,7 +8173,8 @@ mod tests {
         let me = std::process::id();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": unix_now(),
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": unix_now(),
                    "sampled_unix": unix_now(), "bytes_from_peer": 0, "bytes_to_peer": 0,
                    "streams_total": 0, "sessions_total": 0})
             .to_string(),
@@ -7549,6 +8253,27 @@ mod tests {
         fn settle(&self, _: Duration) {}
     }
 
+    /// A `Units` fake that reports exactly one main PID: the process this test says wrote the
+    /// runtime records. `observe::read` attributes evidence only to that process.
+    /// The kernel start time a writer publishes, so a hand-written record carries a real identity.
+    fn proc_start(pid: u32) -> u64 {
+        crate::observe::started_ticks(u64::from(pid)).expect("a live process has a start time")
+    }
+
+    fn units_with(main_pid: u32, active: &str) -> Arc<dyn crate::apply::Units + Send + Sync> {
+        Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: active.into(),
+                sub: active.into(),
+                result: active.into(),
+                main_pid,
+                enabled: "enabled".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        })
+    }
+
     fn lifecycle_ctx(dir: &Path, instance: Option<&str>, active: &str) -> (Ctx, Arc<AgentFake>) {
         let fake = Arc::new(AgentFake {
             st: std::sync::Mutex::new(crate::apply::UnitState {
@@ -7567,6 +8292,125 @@ mod tests {
 
     fn post(path: &str) -> String {
         format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}")
+    }
+
+    /// After a restart the unit publishes a new PID. Its counters start again at zero, while the
+    /// agent's sample ring still held the previous process's samples; a data path computed over
+    /// both would credit the new session with an exchange the old process relayed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restarted_unit_does_not_inherit_the_previous_process_exchange() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("restart-state");
+        let run = state_dir("restart-run");
+        let old = std::process::id();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a live process to own the new unit's records");
+        let new = child.id();
+        let now = unix_now();
+        // A restart republishes the session before the new process has written valid counters.
+        let session = || {
+            std::fs::write(
+                run.join("session.json"),
+                json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                       "direction": "direct", "pid": new, "since_unix": now - 5})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let counters = |from_peer: u64, to_peer: u64| {
+            std::fs::write(
+                run.join("counters.json"),
+                json!({"counters_version": 1, "pid": new, "started_unix": now - 4,
+                       "sampled_unix": now, "bytes_from_peer": from_peer, "bytes_to_peer": to_peer,
+                       "streams_total": 1, "sessions_total": 1})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        session();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: new,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("restarted".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+
+        // The process before the restart relayed payload in both directions 10 s ago.
+        for (t, a, b) in [(now - 20, 0, 0), (now - 10, 6_000, 3_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(old),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let refused = async |ctx: &Ctx, why: &str| {
+            let (code, st) = route(&get("/v1/status"), b"", ctx).await;
+            assert_eq!(code, 200);
+            assert_eq!(
+                st["tunnel"]["state"], "session_authorized",
+                "{why}: the new session carried nothing; the old process's exchange is not its data path: {st}"
+            );
+            assert_eq!(
+                st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
+                "{why}: {st}"
+            );
+            assert!(
+                st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"].is_null(),
+                "{why}: {st}"
+            );
+            let (code, d) = post_json(ctx, "/v1/diagnostics").await;
+            assert_eq!(code, 200);
+            assert_eq!(d["verified"], false, "{why}: {d}");
+            assert_ne!(d["highest_passed_tier"], "data_path", "{why}: {d}");
+        };
+        // The new process has not published counters yet: there is nothing to attribute to.
+        refused(&ctx, "before the new counters were written").await;
+
+        // The restarted unit has sampled counters since, with no growth of its own.
+        counters(100, 50);
+        for t in [now - 5, now - 3] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(new),
+                from_peer: 100,
+                to_peer: 50,
+            });
+        }
+
+        refused(&ctx, "after the new counters were written, without growth").await;
+
+        // The restarted process's own exchange is still evidence once it happens.
+        ctx.record_traffic(TrafficSample {
+            t: now - 1,
+            pid: u64::from(new),
+            from_peer: 900,
+            to_peer: 400,
+        });
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "carrying_traffic",
+            "growth inside the new process is its own data path: {st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["verified"], true, "{d}");
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 
     #[tokio::test]
@@ -8800,5 +9644,147 @@ mod tests {
         assert!(audit.contains("setup/init") && audit.contains("setup/join"));
         assert!(!audit.contains(TOKEN));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// One unit can hold several authorized sessions at once (the pairing flow holds one per peer,
+    /// and `session_status` counts exactly those), but it has a single set of byte counters. So
+    /// growth in `counters.json` cannot say which session relayed it: while more than one session
+    /// is authorized, the session `session.json` names must not be reported as carrying traffic or
+    /// as a verified data path on the other session's bytes.
+    #[tokio::test]
+    async fn a_shared_unit_counter_does_not_verify_the_session_it_does_not_belong_to() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("two-sessions-state");
+        let run = state_dir("two-sessions-run");
+        let me = std::process::id();
+        let now = unix_now();
+        // The unit's published shape: `session_status::write` stamps `since_unix` with the moment
+        // the set of sessions last changed.
+        let session = |count: u32, since: u64| {
+            json!({"state": "authorized", "authorized_sessions": count, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": since})
+            .to_string()
+        };
+        // The unit's published shape: two sessions held, the record naming one of them.
+        std::fs::write(run.join("session.json"), session(2, now - 300)).unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": now, "bytes_from_peer": 6_000, "bytes_to_peer": 3_000,
+                   "streams_total": 2, "sessions_total": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("two-sessions".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        for (t, a, b) in [(now - 20, 0, 0), (now - 10, 6_000, 3_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+
+        let (code, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["sessions"], 2,
+            "{st}"
+        );
+        assert_eq!(
+            st["tunnel"]["state"], "session_authorized",
+            "two sessions share one counter set; neither can be called carrying on it: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "unknown",
+            "{st}"
+        );
+        assert!(
+            st["tunnel"]["tiers"]["data_path"]["reason"].is_string(),
+            "the refusal has to say why: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"],
+            now - 10,
+            "the observed growth stays published, it just proves nothing about one session: {st}"
+        );
+
+        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        assert_eq!(d["verified"], false, "{d}");
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        let path = d["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "data_path")
+            .expect("data path tier")
+            .clone();
+        assert_eq!(path["result"], "unknown", "{path}");
+        assert_eq!(path["params"]["sessions"], 2, "{path}");
+        assert_eq!(
+            path["code"], "diag.data_path.unattributed",
+            "the no-traffic wording would deny the growth this refusal just refused: {path}"
+        );
+        assert_eq!(
+            path["next_code"], "diag.next.data_path.attribution",
+            "the generic 'send traffic' step cannot clear a session-count refusal: {path}"
+        );
+        assert!(
+            !path["next"].as_str().unwrap_or("").contains("send traffic"),
+            "{path}"
+        );
+
+        // One peer leaves and the unit republishes the record with a fresh start: the growth at
+        // now-10 is the departed peer's, and the survivor carried nothing of its own yet.
+        std::fs::write(run.join("session.json"), session(1, now)).unwrap();
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "session_authorized",
+            "a survivor must not inherit the bytes of a peer that has just left: {st}"
+        );
+        // `no_recent_traffic` when the growth is also older than a sample interval that began in
+        // this session, `unknown` otherwise; both refuse the claim, neither reports traffic.
+        assert_ne!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(
+            d["verified"], false,
+            "the departed peer's payload cannot verify the survivor: {d}"
+        );
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+
+        // A steady single session whose published start is older than the growth owns it.
+        std::fs::write(run.join("session.json"), session(1, now - 300)).unwrap();
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "carrying_traffic",
+            "a single session owns every byte the unit relayed: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["verified"], true, "{d}");
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 }
