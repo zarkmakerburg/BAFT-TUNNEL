@@ -7773,13 +7773,15 @@ mod tests {
         std::fs::write(
             run.join("session.json"),
             json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 120})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me),
+                   "since_unix": now - 120})
             .to_string(),
         )
         .unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": now - 600,
                    "sampled_unix": now, "bytes_from_peer": 4_000_000, "bytes_to_peer": 2_000,
                    "streams_total": 4, "sessions_total": 1, "streams_failed": 1,
                    "last_stream_failure_unix": now - 10, "last_stream_failure_kind": "reset"})
@@ -7805,6 +7807,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
@@ -7843,6 +7846,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
@@ -9284,14 +9288,16 @@ mod tests {
         // the set of sessions last changed.
         let session = |count: u32, since: u64| {
             json!({"state": "authorized", "authorized_sessions": count, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": since})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me),
+                   "since_unix": since})
             .to_string()
         };
         // The unit's published shape: two sessions held, the record naming one of them.
         std::fs::write(run.join("session.json"), session(2, now - 300)).unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": now - 600,
                    "sampled_unix": now, "bytes_from_peer": 6_000, "bytes_to_peer": 3_000,
                    "streams_total": 2, "sessions_total": 2})
             .to_string(),
@@ -9315,6 +9321,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
