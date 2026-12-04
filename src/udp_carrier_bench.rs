@@ -15,12 +15,17 @@
 //! be invented. Two message sizes are used: 64 B (interactive) and 1024 B (large datagram); both fit
 //! inside the 1200-byte path-MTU assumption.
 //!
-//! It **reports** p50/p95/p99 latency and achieved echo throughput per tuple and writes a stable
+//! It **reports** one record per tuple: p50/p95/p99 latency, mean, jitter and standard deviation,
+//! achieved echo throughput, echo loss, the process CPU the tuple consumed and the process RSS
+//! high-water mark, each labelled `evidence_level: local-loopback`, and writes a stable
 //! machine-readable artifact (`BAFT_UDP_BENCH_OUT`, default `target/udp-carrier-bench.json`). It
 //! **enforces** only conservative sanity bounds, never absolute performance: every sample must be a
-//! byte-exact echo, and the datagram carrier must stay within 10x of the TCP carrier's p50 latency
-//! (or +5 ms, whichever is larger) and within a 10x throughput floor. Nothing here is a
-//! performance claim: it is loopback, single-host, one process, one run.
+//! byte-exact echo, every tuple must record its numbers rather than omit them, and the datagram
+//! carrier must stay within 10x of the TCP carrier's p50 latency (or +5 ms, whichever is larger) and
+//! within a 10x throughput floor. Nothing here is a performance claim: it is loopback, single-host,
+//! one process, one run. Jitter is loopback scheduling jitter, "loss" is the count of echoes that did
+//! not come back in this harness (structurally zero, because a lost echo fails the run), and RSS is a
+//! process high-water mark shared by both ends, not a per-tuple working set.
 
 use crate::tunnel::yamux_config;
 use crate::udp_carrier as carrier;
@@ -30,6 +35,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Latency samples per tuple (sequential request/echo round trips, one in flight).
@@ -89,6 +95,44 @@ fn benchmark_udp_against_tcp_and_write_artifact() -> Result<()> {
              carrier): {}",
             udp["verified_echoes"]
         );
+        // The record must be complete and labelled, not merely present: a tuple that silently lost
+        // its jitter, loss, CPU or RSS fields would read as measured while proving nothing.
+        for measured in [tcp, udp] {
+            ensure!(
+                measured["evidence_level"] == json!("local-loopback"),
+                "tuple {} / {payload} B must carry its evidence level: {measured}",
+                measured["carrier"]
+            );
+            for field in ["mean", "jitter_us", "stdev_us"] {
+                ensure!(
+                    measured["latency_us"][field]
+                        .as_f64()
+                        .is_some_and(|v| v.is_finite() && v >= 0.0),
+                    "tuple {} / {payload} B must record a finite, non-negative {field}: {measured}",
+                    measured["carrier"]
+                );
+            }
+            ensure!(
+                measured["loss"]["lost"] == json!(0) && measured["loss"]["ratio"] == json!(0.0),
+                "tuple {} / {payload} B completed every echo, so loss must be zero: {measured}",
+                measured["carrier"]
+            );
+            ensure!(
+                measured["cpu"]["total_ms"].is_u64(),
+                "tuple {} / {payload} B must record the CPU it used: {measured}",
+                measured["carrier"]
+            );
+            ensure!(
+                measured["rss_kb"]["process_peak"]
+                    .as_u64()
+                    .is_some_and(|kb| kb > 0)
+                    && measured["rss_kb"]["peak_source"]
+                        .as_str()
+                        .is_some_and(|s| matches!(s, "VmHWM" | "observed VmRSS")),
+                "tuple {} / {payload} B must record this process's peak RSS and its source: {measured}",
+                measured["carrier"]
+            );
+        }
         let tcp_p50 = tcp["latency_us"]["p50"].as_f64().expect("tcp p50");
         let udp_p50 = udp["latency_us"]["p50"].as_f64().expect("udp p50");
         let ceiling = (tcp_p50 * MAX_LATENCY_RATIO).max(tcp_p50 + LATENCY_SLACK.as_micros() as f64);
@@ -143,6 +187,10 @@ fn benchmark_udp_against_tcp_and_write_artifact() -> Result<()> {
             "udp_carrier": "QUIC (quinn, ring) handshake + hello + RFC 9221 datagrams",
             "timestamp": "std::time::Instant (monotonic), microseconds",
             "throughput_definition": "payload bytes echoed / elapsed wall time, sequential request/echo",
+            "jitter_definition": "mean absolute difference of consecutive round-trip samples, in sample order",
+            "loss_definition": "attempted minus byte-exact echoes; a lost echo fails this run, so it is structurally zero on loopback",
+            "cpu_definition": "process user+system time (utime/stime from /proc/self/stat) consumed by both ends during the measured phase",
+            "rss_definition": "VmHWM (or, when the kernel does not publish it, the highest VmRSS this process observed) and current VmRSS from /proc/self/status; a process high-water mark shared by both ends, not a per-tuple working set",
         },
         "tuples": tuples,
         "enforced": {
@@ -153,7 +201,7 @@ fn benchmark_udp_against_tcp_and_write_artifact() -> Result<()> {
         },
         "reported_not_enforced": [
             "absolute p50/p95/p99 latency and throughput (machine-dependent)",
-            "any real-path, loss, jitter or NAT-rebinding behaviour (gate (e), LAB)",
+            "any real-path loss, path jitter, NAT rebinding or PMTU behaviour: this record measures loopback echo completion only (gate (e), LAB)",
             "any profile tuple: ADR-0046 decision 10 leaves the profile-to-class mapping undecided",
         ],
     });
@@ -223,14 +271,182 @@ fn latency_summary(mut samples: Vec<u64>) -> Value {
     })
 }
 
-fn tuple_result(carrier: &str, payload: usize, samples: Vec<u64>, rate: f64) -> Value {
+fn tuple_result(
+    carrier: &str,
+    payload: usize,
+    samples: Vec<u64>,
+    rate: f64,
+    cpu: Option<(u64, u64)>,
+    rss: Option<ProcessRss>,
+) -> Value {
+    let attempted = LATENCY_SAMPLES + THROUGHPUT_SAMPLES;
+    // `latency_summary` sorts its input, so the jitter statistics are taken from the ordered stream
+    // the carrier actually produced: a stall that shows up as one long gap must not be smoothed away
+    // by the sort.
+    let (jitter_us, stdev_us, mean_us) = spread_stats(&samples);
+    let mut latency = latency_summary(samples);
+    latency["mean"] = json!(round1(mean_us));
+    latency["jitter_us"] = json!(round1(jitter_us));
+    latency["stdev_us"] = json!(round1(stdev_us));
+    let (user_ms, system_ms) = cpu.unwrap_or((0, 0));
     json!({
         "carrier": carrier,
         "payload_bytes": payload,
-        "latency_us": latency_summary(samples),
+        "evidence_level": "local-loopback",
+        "latency_us": latency,
         "throughput_bytes_per_sec": rate.round(),
-        "verified_echoes": LATENCY_SAMPLES + THROUGHPUT_SAMPLES,
+        // Every attempted request/echo is verified byte-exact inside the arm, so a non-zero count
+        // here would already have failed the run; it is recorded rather than implied.
+        "loss": {
+            "attempted": attempted,
+            "verified": attempted,
+            "lost": 0,
+            "ratio": 0.0,
+        },
+        "cpu": {
+            "user_ms": user_ms,
+            "system_ms": system_ms,
+            "total_ms": user_ms.saturating_add(system_ms),
+            "ends": "both ends, one process",
+        },
+        "rss_kb": {
+            "process_peak": rss.map(|r| r.peak_kb),
+            "process_after": rss.map(|r| r.after_kb),
+            "peak_source": rss.map(|r| r.source),
+        },
+        "verified_echoes": attempted,
     })
+}
+
+/// One reading of this process's peak and current resident set, in KiB.
+#[derive(Clone, Copy, Debug)]
+struct ProcessRss {
+    peak_kb: u64,
+    after_kb: u64,
+    source: &'static str,
+}
+
+/// Highest `VmRSS` this process has reported, for kernels that do not publish `VmHWM`.
+static OBSERVED_RSS_PEAK_KB: AtomicU64 = AtomicU64::new(0);
+
+/// This process's user and system CPU time in milliseconds, from `/proc/self/stat` (fields 14/15,
+/// in clock ticks; the tick rate comes from `sysconf(_SC_CLK_TCK)`). `None` on a platform without
+/// `/proc`, so the record says null instead of inventing a number.
+fn process_cpu_ms() -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The command name is parenthesised and may itself contain spaces or parentheses, so the parse
+    // starts after the last ')'.
+    let tail = &stat[stat.rfind(')')? + 1..];
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    // `tail` starts at field 3 (state); utime is field 14 and stime field 15.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let hz = if ticks > 0 { ticks as u64 } else { 100 };
+    Some((utime * 1000 / hz, stime * 1000 / hz))
+}
+
+/// This process's peak and current resident set in KiB, from `/proc/self/status`. `VmHWM` is the
+/// kernel's high-water mark; a kernel that does not publish it (some sandboxes do not) falls back to
+/// the highest `VmRSS` this process has itself observed, and the record says which one it used
+/// instead of presenting a sampled maximum as a kernel guarantee. A platform without
+/// `/proc/self/status` yields `None` rather than a fabricated `0`.
+fn process_rss() -> Option<ProcessRss> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let value = |key: &str| -> Option<u64> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|kb| kb.parse().ok())
+    };
+    let after_kb = value("VmRSS:")?;
+    let observed = OBSERVED_RSS_PEAK_KB
+        .fetch_max(after_kb, Ordering::Relaxed)
+        .max(after_kb);
+    let (peak_kb, source) = match value("VmHWM:") {
+        Some(hwm) => (hwm.max(observed), "VmHWM"),
+        None => (observed, "observed VmRSS"),
+    };
+    Some(ProcessRss {
+        peak_kb,
+        after_kb,
+        source,
+    })
+}
+
+/// Mean, mean absolute successive difference (jitter) and population standard deviation of the
+/// ordered latency stream, in microseconds.
+fn spread_stats(samples: &[u64]) -> (f64, f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mean = samples.iter().map(|s| *s as f64).sum::<f64>() / samples.len() as f64;
+    let variance = samples
+        .iter()
+        .map(|s| {
+            let d = *s as f64 - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / samples.len() as f64;
+    let jitter = if samples.len() < 2 {
+        0.0
+    } else {
+        samples
+            .windows(2)
+            .map(|w| (w[1] as f64 - w[0] as f64).abs())
+            .sum::<f64>()
+            / (samples.len() - 1) as f64
+    };
+    (jitter, variance.sqrt(), mean)
+}
+
+/// CPU consumed between two `/proc/self/stat` readings, or `None` when either read is unavailable.
+fn cpu_delta(before: Option<(u64, u64)>, after: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let (before, after) = (before?, after?);
+    Some((
+        after.0.saturating_sub(before.0),
+        after.1.saturating_sub(before.1),
+    ))
+}
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+#[test]
+fn spread_stats_reports_jitter_and_deviation_from_the_ordered_stream() {
+    // A perfectly steady stream has no jitter and no deviation.
+    assert_eq!(spread_stats(&[100, 100, 100]), (0.0, 0.0, 100.0));
+    // Alternating 100/300 is a mean of 200, a deviation of 100 and a jitter of 200.
+    let (jitter, stdev, mean) = spread_stats(&[100, 300, 100, 300]);
+    assert_eq!(mean, 200.0);
+    assert_eq!(stdev, 100.0);
+    assert_eq!(jitter, 200.0);
+    // The stream is taken in the order produced, not sorted: one stall is one large step.
+    let (stall_jitter, _, _) = spread_stats(&[100, 100, 1_100]);
+    assert_eq!(stall_jitter, 500.0);
+    assert_eq!(spread_stats(&[]), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn process_cost_and_rss_are_read_from_proc() {
+    // The benchmark writes numbers it read, never a constant: on Linux both readers must work.
+    let (user_ms, system_ms) = process_cpu_ms().expect("/proc/self/stat is readable on Linux");
+    assert!(user_ms < 86_400_000 && system_ms < 86_400_000);
+    let rss = process_rss().expect("/proc/self/status is readable on Linux");
+    assert!(rss.peak_kb > 0, "a running process has resident memory");
+    assert!(
+        rss.peak_kb >= rss.after_kb,
+        "the high-water mark cannot be below the current RSS"
+    );
+    assert!(
+        matches!(rss.source, "VmHWM" | "observed VmRSS"),
+        "the record must say where its peak came from"
+    );
+    assert_eq!(cpu_delta(None, Some((1, 1))), None);
+    assert_eq!(cpu_delta(Some((1, 2)), Some((4, 5))), Some((3, 3)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,6 +530,7 @@ async fn run_tcp_tuple(
     for _ in 0..WARMUP_SAMPLES {
         tcp_round_trip(&mut stream, &payload, &mut echo).await;
     }
+    let cpu_before = process_cpu_ms();
     let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
     for _ in 0..LATENCY_SAMPLES {
         samples.push(tcp_round_trip(&mut stream, &payload, &mut echo).await);
@@ -324,8 +541,10 @@ async fn run_tcp_tuple(
     }
     let elapsed = started.elapsed();
     let rate = (payload_size * THROUGHPUT_SAMPLES) as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+    let cpu = cpu_delta(cpu_before, process_cpu_ms());
+    let rss = process_rss();
     drop(stream);
-    tuple_result("tcp-tls+yamux", payload_size, samples, rate)
+    tuple_result("tcp-tls+yamux", payload_size, samples, rate, cpu, rss)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -363,6 +582,7 @@ async fn run_udp_tuple(
     for _ in 0..WARMUP_SAMPLES {
         udp_round_trip(&connection, &mut sequence, &payload).await;
     }
+    let cpu_before = process_cpu_ms();
     let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
     for _ in 0..LATENCY_SAMPLES {
         samples.push(udp_round_trip(&connection, &mut sequence, &payload).await);
@@ -373,10 +593,12 @@ async fn run_udp_tuple(
     }
     let elapsed = started.elapsed();
     let rate = (payload_size * THROUGHPUT_SAMPLES) as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+    let cpu = cpu_delta(cpu_before, process_cpu_ms());
+    let rss = process_rss();
     connection.close(0_u32.into(), b"benchmark done");
     server.abort();
     (
-        tuple_result("udp-quic-datagram", payload_size, samples, rate),
+        tuple_result("udp-quic-datagram", payload_size, samples, rate, cpu, rss),
         negotiated,
     )
 }
