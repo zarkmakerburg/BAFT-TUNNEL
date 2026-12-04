@@ -1,6 +1,6 @@
 # BAFT-TUNNEL Architecture
 
-**Verified implementation snapshot:** 3 December 2026, `main` `cdf6667` (see [M06_AUDIT_2026-12-03.md](M06_AUDIT_2026-12-03.md) for the per-area audit behind this text). This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work. Latest release is `v0.5.0`; the last release that claims Stable maturity is `v0.3.1`.
+**Verified implementation snapshot:** 4 December 2026, `main` `0913c1ff8d7a44fef41314e62889932e2d1b89f1` (see [M06_AUDIT_2026-12-03.md](M06_AUDIT_2026-12-03.md) for the per-area audit behind this text). This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work. Latest release is `v0.5.0`; the last release that claims Stable maturity is `v0.3.1`.
 
 ## Product boundary
 
