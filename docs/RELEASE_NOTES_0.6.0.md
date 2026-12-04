@@ -61,6 +61,10 @@ open.
 | LAB (real two hosts) | Transport-health heavy-loss run `47068530739` on `main` `27aa66e` | PASS for TCP transport health only |
 | LAB (real two hosts) | The composed tree / Fleet stack | **UNKNOWN — NOT RUN** |
 
+On the compose verification branch `verify/rc-plus-600-599` (#600 and #599 merged on top of this tree)
+the same suite runs **678 passed / 0 failed / 8 ignored** — #599 adds one test and neither PR changes
+production behavior; everything else in this table still holds there.
+
 CI and local results are not LAB evidence. No host was contacted for this record.
 
 ## Known limitations (unchanged claims)
