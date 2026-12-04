@@ -352,23 +352,44 @@ trap 'cleanup_tty; echo; exit 130' INT TERM
 
 quit() { cleanup_tty; echo; say "$(t bye)"; exit 0; }
 
+# Key reader for the pty UI. Sets KEY (a global, not stdout: `$(read_key)` would run in a subshell
+# and lose the pending byte) to up/down/enter/esc/eof/n<digit>/other.
+#
+# A byte that arrives just after an Esc but is not part of an escape sequence is a key of its own, so
+# it is kept in PENDING for the next read instead of being swallowed with the sequence. Both bytes
+# can land in one read when a redraw is slower than the typist, which used to lose the keypress and
+# leave the menu waiting for input that had already arrived.
+PENDING=""
+KEY=""
 read_key() {
   local k rest=""
-  IFS= read -rsn1 k <&3 || { echo eof; return; }
+  if [[ -n "$PENDING" ]]; then
+    k="${PENDING:0:1}"; PENDING="${PENDING:1}"
+  else
+    IFS= read -rsn1 k <&3 || { KEY=eof; return; }
+  fi
   if [[ "$k" == $'\e' ]]; then
-    IFS= read -rsn2 -t 0.05 rest <&3 || true
+    if [[ -n "$PENDING" ]]; then
+      rest="${PENDING:0:2}"; PENDING="${PENDING:2}"
+    else
+      IFS= read -rsn2 -t 0.05 rest <&3 || true
+    fi
     case "$rest" in
-      '[A'|'OA') echo up ;;
-      '[B'|'OB') echo down ;;
-      '') echo esc ;;
-      *) IFS= read -rsn5 -t 0.01 _ <&3 || true; echo other ;;
+      '[A'|'OA') KEY=up ;;
+      '[B'|'OB') KEY=down ;;
+      '') KEY=esc ;;
+      *) if [[ "$rest" != \[* && "$rest" != O* ]]; then
+           PENDING="$rest$PENDING"; KEY=esc
+         else
+           IFS= read -rsn5 -t 0.01 _ <&3 || true; KEY=other
+         fi ;;
     esac
-  elif [[ -z "$k" ]]; then echo enter
+  elif [[ -z "$k" ]]; then KEY=enter
   else
     case "$k" in
-      k|K) echo up ;; j|J) echo down ;; q|Q) echo esc ;;
-      [1-9]) echo "n$k" ;;
-      *) echo other ;;
+      k|K) KEY=up ;; j|J) KEY=down ;; q|Q) KEY=esc ;;
+      [1-9]) KEY="n$k" ;;
+      *) KEY=other ;;
     esac
   fi
 }
@@ -457,7 +478,7 @@ choose() {
     box_rule "$B_ML" "$B_MR"
     box_line "$(t hint)" 2
     box_rule "$B_BL" "$B_BR"
-    key="$(read_key)"
+    read_key; key="$KEY"
     case "$key" in
       up) sel=$(( (sel - 1 + n) % n )) ;;
       down) sel=$(( (sel + 1) % n )) ;;

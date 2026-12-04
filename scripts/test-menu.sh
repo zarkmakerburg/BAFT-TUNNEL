@@ -118,5 +118,11 @@ if command -v script >/dev/null 2>&1; then
     fail "pty run failed"
   has '|____/_/   \_\_|'; has '3. Panel: show the web link and login password'; has '5. Pair the two nodes: legacy noise-tcp (advanced)'; has 'This node first'; has 'Bye.'
   has 'Up/Down: move'
+  # Esc and the next key can reach the pty in the same read. The key after Esc must not be lost: the
+  # reader once consumed it as an unknown escape sequence and the menu then blocked until timeout.
+  { printf '\033q'; sleep 0.5; } |
+    timeout 20 script -qec "bash '$MENU' --lang en --destdir '$TMP/tty2'" /dev/null > "$TMP/out" 2>&1 ||
+    fail "pty Esc+q run failed"
+  has '|____/_/   \_\_|'; has 'Bye.'
 fi
 echo "BAFT_MENU_TEST=PASS (banner, fa/en, install+register+next step, init/join with checksum compare, clean join error, config plan, staged service actions, backup/restore, rollback next step, uninstall, dry run, arrow/Enter/Esc/q on a pty)"

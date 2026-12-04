@@ -85,6 +85,17 @@ agent test, two #641 tests and one #643 test), `cargo fmt --check`, clippy and `
 clean, and the non-docs diff against `34966a3` is exactly `src/agent.rs`, `src/observe.rs` and
 `src/session_status.rs` — no other code path changed.
 
+Running the `phase1-rust` matrix locally on `1bd42c0` found one real defect in the interactive menu
+(`scripts/menu.sh`, unchanged since `main`): when Esc and the next key reached the pty in the same read —
+which happens whenever a redraw is slower than the typist — the key reader swallowed the second byte as an
+unknown escape sequence, so an `Esc` then `q` lost the `q` and the menu blocked waiting for input that had
+already arrived. Reproduced deterministically (`printf '\033q'` under `script`: exit 124, no `Bye.`), and
+fixed at the root: `read_key` sets a global `KEY` instead of echoing from a subshell (so a pending byte can
+survive between calls) and keeps a byte that follows Esc but is not part of an escape sequence. `Esc`
+followed by a real sequence (`[A`/`[B`/`OA`/`OB`) still moves the selection. `scripts/test-menu.sh` gained a
+pty case that sends `Esc` and `q` in one write, which fails on the old reader and passes now; the whole
+harness prints `BAFT_MENU_TEST=PASS`.
+
 CI and local results are not LAB evidence. No host was contacted for this record.
 
 ## Known limitations (unchanged claims)
