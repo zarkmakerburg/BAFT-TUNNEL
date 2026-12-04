@@ -63,7 +63,10 @@ open.
 
 On the compose verification branch `verify/rc-plus-600-599` (#600 and #599 merged on top of this tree)
 the same suite runs **678 passed / 0 failed / 8 ignored** — #599 adds one test and neither PR changes
-production behavior; everything else in this table still holds there.
+production behavior; everything else in this table still holds there. `verify/rc-plus-597` adds #597 on top of
+that branch: Rust stays at 678 (the PR is panel and docs only), the panel runs **93 passed / 0 failed**
+(84 + 8 enrollment + 1 doc-claim check) and serves a rebuilt bundle (`app.js` 387,749 B); every gate in
+this table was re-run there and passed.
 
 CI and local results are not LAB evidence. No host was contacted for this record.
 
