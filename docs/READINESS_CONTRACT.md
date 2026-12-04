@@ -23,6 +23,42 @@ Levels are not cumulative claims: a higher level never follows from a lower one.
 - Apply receipt `ready` is `"unknown"` in every outcome. `session: observed` means the unit recorded an authorized session after start, not that bytes flow. The LAB stages assert a receipt claiming ready fails the run.
 - The panel renders only values the API returned. A failed or missing endpoint shows Unknown or Unavailable.
 
+## Process identity of runtime evidence
+
+Every runtime record the agent reads (`session.json`, `counters.json`, `health.json`, `udp.json`) is
+accepted only when it can be tied to this unit's own process:
+
+1. **The unit's main PID must be known.** It comes from systemd (`MainPID`). A stopped unit, an
+   unreachable systemd, or an agent started without `--instance` reports no PID, and then none of
+   the four records is evidence: the session tier is `not_observed`, `data_path` is `unknown`, and
+   the traffic and datagram surfaces are `unknown`.
+2. **The record's `pid` must be that main PID, and that process must be alive.**
+3. **The record's `proc_start` must be that process's start time as the kernel reports it now.**
+   Every writer publishes `proc_start`, its own field 22 of `/proc/<pid>/stat` in clock ticks since
+   boot, and the reader compares it with the same field read from the live process. A PID can be
+   reused; a start time cannot repeat while the machine is up, so a record left behind by a killed
+   process is refused when the kernel has handed its PID to someone else.
+
+Consequences:
+
+- A second live process writing in the runtime directory cannot publish a session, counters, health
+  or plane state for this unit.
+- Records from different process generations cannot be combined into one claim: each record is
+  judged against the same main PID and the same start time, so a mixed set never forms one
+  authorized session or one observed data path.
+- `last_failure.json` is history, not a claim about now. It keeps its stage and time even from an
+  earlier process, and every consumer reports it with that time.
+- Unknown identity fails closed. Nothing becomes `verified`, `carrying_traffic` or `pass` because a
+  process happened to be alive in the directory.
+
+Compatibility: `proc_start` is an additive field on all four records; no version number changes and
+no existing field moves. Readers ignore the file when the field is absent, so an agent of this
+version reading records written by an older unit reports those tiers as `unknown` until the unit
+restarts on this build — the conservative direction, and the tunnel itself is unaffected: Direct
+TCP/TLS operation, the listener and the carried traffic do not depend on these rules. Old agents
+ignore the new field and keep reading these files as before, so a mixed-version pair during an
+upgrade loses no transport behaviour.
+
 ## Verification status (what has actually been run)
 
 - Unit tests cover Unknown without a recent probe and expiry back to Unknown after 60 seconds; Apply receipt ready remains Unknown.
