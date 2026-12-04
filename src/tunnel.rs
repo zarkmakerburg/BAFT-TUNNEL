@@ -357,6 +357,20 @@ fn next_backoff(current: Duration) -> Duration {
     current.saturating_mul(2).min(MAX_BACKOFF)
 }
 
+/// ADR-0039 clause 7: the peer rejecting our identity, or refusing authorization, will not fix
+/// itself, so that link belongs at the backoff cap instead of being retried like a transient
+/// refusal. Every other stage — TCP, secure channel, or an error that carries no stage — is a
+/// network failure. The dial error already names its stage (`session_status::Stage`).
+fn failure_kind(error: &anyhow::Error) -> crate::link_policy::FailureKind {
+    use crate::link_policy::FailureKind;
+    use crate::session_status::Stage;
+    match error.downcast_ref::<Stage>() {
+        Some(Stage::Identity) => FailureKind::IdentityMismatch,
+        Some(Stage::Authorization) => FailureKind::Auth,
+        Some(Stage::Tcp | Stage::SecureChannel) | None => FailureKind::Network,
+    }
+}
+
 /// Ordered links of one tunnel (ADR-0039): `remote` first, then `backup_remotes`. Wraps the pure
 /// `LinkPolicy`; failback is off (it would close a healthy session, and resume does not exist yet).
 struct LinkSet {
@@ -415,14 +429,28 @@ impl LinkSet {
     }
 
     fn up(&mut self) {
-        self.policy.session_up(self.current, self.start.elapsed());
+        self.established(self.start.elapsed());
     }
 
-    fn failed(&mut self) {
+    /// A session is serving on `self.current`. A replacement session (ADR-0049) counts here too:
+    /// it is a new session, so its own age is what `session_lost` scores against `stable_after`.
+    /// Inheriting the replaced session's uptime would wipe the link's failure history and skip its
+    /// backoff whenever a replacement dies young.
+    fn established(&mut self, now: Duration) {
+        self.policy.session_up(self.current, now);
+    }
+
+    /// The policy's view of the active session: `(link, when it was scored as started)`.
+    #[cfg(test)]
+    fn active_since(&self) -> Option<(usize, Duration)> {
+        self.policy.active_since()
+    }
+
+    fn failed(&mut self, error: &anyhow::Error) {
         let jitter = OsRng.next_u32() % 1000;
         self.policy.dial_failed(
             self.current,
-            crate::link_policy::FailureKind::Network,
+            failure_kind(error),
             self.start.elapsed(),
             jitter,
         );
@@ -1612,7 +1640,6 @@ async fn supervise_forward(
                 }
             }
         }
-        let rotated_in = carried.is_some();
         let connection = match carried.take() {
             Some(session) => Ok(session),
             None => {
@@ -1630,10 +1657,9 @@ async fn supervise_forward(
             Ok(session) => {
                 eprintln!("authenticated tunnel session established");
                 backoff = INITIAL_BACKOFF;
-                if !rotated_in {
-                    if let Some(set) = links.as_mut() {
-                        set.up();
-                    }
+                // The replacement of a rotation is a new session: it is scored from its own start.
+                if let Some(set) = links.as_mut() {
+                    set.up();
                 }
                 let (rotate_tx, rotate_rx) = watch::channel(false);
                 let (outcome, replacement) = {
@@ -1724,7 +1750,7 @@ async fn supervise_forward(
                 }
                 eprintln!("tunnel connection attempt failed: {error:#}");
                 if let Some(set) = links.as_mut() {
-                    set.failed();
+                    set.failed(&error);
                 }
             }
         }
@@ -1894,7 +1920,7 @@ async fn supervise_reverse_service(
             Err(error) => {
                 eprintln!("tunnel connection attempt failed: {error:#}");
                 if let Some(set) = links.as_mut() {
-                    set.failed();
+                    set.failed(&error);
                 }
             }
         }
@@ -3904,17 +3930,100 @@ mod tests {
         let mut set = LinkSet::new(&options).unwrap();
         assert_eq!(set.pick(), Ok(0));
         assert_eq!(set.remote(0), "127.0.0.1:1");
-        set.failed();
+        set.failed(&anyhow::anyhow!("connection refused"));
         assert_eq!(
             set.pick(),
             Ok(1),
             "a failed primary moves on to the backup at once"
         );
         assert_eq!(set.remote(1), "127.0.0.1:2");
-        set.failed();
+        set.failed(&anyhow::anyhow!("connection refused"));
         assert!(
             set.pick().is_err(),
             "both links penalized: wait, do not spin"
+        );
+    }
+
+    /// ADR-0039 clause 7: a peer that rejects our identity will not start accepting it, so that
+    /// link belongs at the backoff cap. Treating the rejection as a transient refusal retries a
+    /// misconfigured or impersonating peer every second and keeps it ahead of a healthy backup.
+    #[test]
+    fn an_identity_rejection_parks_the_link_at_the_backoff_cap() {
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: "127.0.0.1:1".to_owned(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec!["127.0.0.1:2".to_owned()],
+            session_rotate: None,
+        };
+        let mut set = LinkSet::new(&options).unwrap();
+        assert_eq!(set.pick(), Ok(0));
+        let rejected = anyhow::anyhow!("peer presented a different identity")
+            .context(crate::session_status::Stage::Identity);
+        set.failed(&rejected);
+        assert_eq!(
+            set.pick(),
+            Ok(1),
+            "the backup is dialed, not the rejected peer"
+        );
+        set.failed(&rejected);
+        let wait = set.pick().expect_err("both links parked");
+        assert!(
+            wait >= Duration::from_secs(50),
+            "an identity rejection must sit at the cap (60 s), waited {wait:?}"
+        );
+    }
+
+    /// ADR-0049: a replacement session is a *new* session. Its own age is what `session_lost`
+    /// scores against `stable_after`, so a link whose replacement died in two seconds must not
+    /// inherit the uptime of the session it replaced — that would wipe its failure history and
+    /// skip the backoff exactly when the link keeps breaking.
+    #[test]
+    fn a_replacement_session_starts_its_own_stability_clock() {
+        let options = ForwardOptions {
+            listen: String::new(),
+            target: None,
+            remote: "127.0.0.1:1".to_owned(),
+            server_name: String::new(),
+            local_id: "a".to_owned(),
+            peer_id: "b".to_owned(),
+            tunnel_id: "t".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: PathBuf::new(),
+            noise: None,
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec!["127.0.0.1:2".to_owned()],
+            session_rotate: None,
+        };
+        let mut set = LinkSet::new(&options).unwrap();
+        set.established(Duration::from_secs(10));
+        assert_eq!(set.active_since(), Some((0, Duration::from_secs(10))));
+        // The rotation replaced that session at t=310; the replacement is what is serving now.
+        set.established(Duration::from_secs(310));
+        assert_eq!(
+            set.active_since(),
+            Some((0, Duration::from_secs(310))),
+            "a replacement session must start its own stability clock"
         );
     }
 

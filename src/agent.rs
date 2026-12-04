@@ -3989,6 +3989,36 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         });
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
+    let age = unix_now().saturating_sub(sampled);
+    // A publisher that died cannot refresh its own file. The supervisor leaves the plane's last
+    // known state with `publisher.state: dead` and a fresh timestamp, so waiting for the sample to
+    // age out would present a plane nobody is observing as current for three intervals. The death
+    // is answered here; a document written before the field existed makes no claim either way.
+    if udp["publisher"]["state"] == "dead" {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane status publisher died; it no longer observes the plane, so the last published state is not current evidence",
+            "sampled_unix": sampled,
+            "age_s": age,
+            "publisher": udp["publisher"],
+        });
+    }
+    // A dead publisher is answered above. A publisher that keeps failing its writes still cannot
+    // rewrite the file, so it keeps the last state it wrote — often `serving` — with a live `pid`,
+    // and the pid check in `evidence()` cannot see that. Report the last published state only while
+    // it is current; health and traffic already refuse a sample older than three intervals.
+    if age > 3 * crate::session_status::COUNTER_SECONDS {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane sample is stale (its publisher stopped or its writes keep failing); the last published state is not evidence of what the plane is doing now",
+            "sampled_unix": sampled,
+            "age_s": age,
+        });
+    }
     json!({
         "configured": true,
         "available": true,
@@ -4007,14 +4037,22 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             "dropped_no_session": udp["dropped_no_session"],
             "refused_flows": udp["refused_flows"],
         },
+        // Which of those counters this plane's mode cannot move at all (`udp.json`'s
+        // `not_applicable`): a `0` there means "not possible here", not "did not happen". Null
+        // when the plane's document predates the field — the plane made no claim, so neither does
+        // this surface.
+        "not_applicable": udp["not_applicable"],
         "last_activity_unix": udp["last_activity_unix"],
         // The stage of the last failed datagram session, in the same `{stage, at_unix}` shape and
         // vocabulary as the tunnel's `last_failure`. Null means this plane has not recorded one.
         "last_failure": udp["last_failure"],
         "max_datagram_bytes": udp["max_datagram_bytes"],
         "max_payload_bytes": udp["max_payload_bytes"],
+        // The writer's own health: `failed_writes_total` explains sample gaps that the plane did
+        // not cause; null when the plane's document predates the field.
+        "publisher": udp["publisher"],
         "sampled_unix": sampled,
-        "age_s": unix_now().saturating_sub(sampled),
+        "age_s": age,
     })
 }
 
@@ -4214,6 +4252,17 @@ fn integrity_tier(last_probe: Option<Value>, now: u64) -> Value {
     })
 }
 
+/// Whether the bound unit is running. An explicit systemd `inactive` (or any non-active state)
+/// wins over fallbacks: a port that answers or a still-live counters file must not call a stopped
+/// unit running. Fallbacks are used only while the unit state is genuinely `unknown`.
+fn unit_is_running(unit: &Value, counters_live: bool, listening: bool) -> bool {
+    match unit["result"].as_str() {
+        Some("active") => true,
+        Some("inactive") => false,
+        _ => counters_live || listening,
+    }
+}
+
 /// End-to-end tunnel state as separate evidence tiers (ADR-0024). The summary `state` is the
 /// highest tier actually observed; it never says "ready" and never implies integrity.
 async fn tunnel_status(
@@ -4235,9 +4284,11 @@ async fn tunnel_status(
         .map(|t| now.saturating_sub(t));
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
-    let running = unit["result"] == "active"
-        || counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS)
-        || (has_listener && listening);
+    let running = unit_is_running(
+        unit,
+        counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS),
+        has_listener && listening,
+    );
     let state = if session && traffic_recent {
         "carrying_traffic"
     } else if session {
@@ -4289,7 +4340,15 @@ fn health_view(h: Option<&Value>, now: u64) -> Value {
     let Some(h) = h else {
         return json!({"state": "unknown", "reason": "the unit publishes no health evidence"});
     };
-    let age = now.saturating_sub(h["sampled_unix"].as_u64().unwrap_or(0));
+    let sampled = h["sampled_unix"].as_u64().unwrap_or(0);
+    if sampled > now {
+        return json!({
+            "state": "unknown",
+            "reason": "health evidence is from the future",
+            "sampled_unix": sampled,
+        });
+    }
+    let age = now - sampled;
     if age > 3 * crate::session_status::COUNTER_SECONDS {
         return json!({"state": "unknown", "reason": "health evidence is stale", "age_s": age});
     }
@@ -4362,6 +4421,18 @@ fn parse_release(v: &str) -> Option<(u64, u64, u64)> {
     Some(t)
 }
 
+/// ADR-0035 accepts only a stable `vMAJOR.MINOR.PATCH` tag. Re-render the parsed numbers so the
+/// displayed tag and the installer URL never carry a noncanonical spelling such as leading zeros
+/// or a `+` sign from a hand-edited file. Missing `v`, prerelease and malformed tags stay rejected.
+fn canonical_release_tag(v: &str) -> Option<String> {
+    let core = v.strip_prefix('v')?;
+    if core.starts_with('v') {
+        return None;
+    }
+    let (major, minor, patch) = parse_release(core)?;
+    Some(format!("v{major}.{minor}.{patch}"))
+}
+
 /// ADR-0035: compare the running version with the tag `update-check.sh` recorded. The agent
 /// never goes online. Releases up to v0.2.1 report 0.1.0, which is "unknown", never a guess.
 fn update_state(installed: &str, latest: Option<&str>) -> &'static str {
@@ -4388,15 +4459,15 @@ fn update_notice(ctx: &Ctx) -> Value {
     let latest = file
         .as_ref()
         .and_then(|f| f["latest_tag"].as_str())
-        .filter(|t| parse_release(t).is_some() && t.starts_with('v'));
-    let state = update_state(installed, latest);
+        .and_then(canonical_release_tag);
+    let state = update_state(installed, latest.as_deref());
     let shown = matches!(state, "update_available" | "unknown_installed");
     json!({
         "state": state,
         "installed": installed,
-        "latest_tag": latest,
+        "latest_tag": latest.as_deref(),
         "checked_unix": file.as_ref().and_then(|f| f["checked_unix"].as_u64()),
-        "command": latest.filter(|_| shown).map(|t| format!(
+        "command": latest.as_deref().filter(|_| shown).map(|t| format!(
             "curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/{t}/scripts/quick-install.sh | sudo bash -s -- --register NAME"
         )),
     })
@@ -4812,7 +4883,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         };
         tiers.push(t);
     }
-    let running = unit["result"] == "active" || ev.counters.is_some();
+    let running = unit_is_running(&unit, ev.counters.is_some(), false);
     tiers.push(match session {
         Some(s) => tier_with_params(
             "session", "pass", "unit_session",
@@ -5129,7 +5200,8 @@ mod tests {
                 "state": "serving", "sessions_active": 1, "sessions_total": 3,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 1, "dropped_oversize": 0, "dropped_no_session": 2,
-                "refused_flows": 0, "last_activity_unix": now,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
                 "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now
             })
             .to_string(),
@@ -5143,6 +5215,9 @@ mod tests {
         assert_eq!(payload["udp"]["sessions_total"], 3);
         assert_eq!(payload["udp"]["counters"]["received"], 9);
         assert_eq!(payload["udp"]["counters"]["replied"], 7);
+        // The mode's impossible counters travel with the numbers, so a reader can tell "not possible
+        // here" from "did not happen".
+        assert_eq!(payload["udp"]["not_applicable"][0], "dropped_rate");
         assert_eq!(payload["udp"]["last_failure"], Value::Null);
         assert!(payload["udp"]["age_s"].as_u64().unwrap() < 5);
         assert!(
@@ -5171,6 +5246,126 @@ mod tests {
         assert_eq!(payload["udp"]["last_failure"]["stage"], "identity");
         assert_eq!(payload["udp"]["last_failure"]["at_unix"], now);
         assert_eq!(payload["udp"]["counters"]["dropped_no_session"], 3);
+        // A plane whose document predates `not_applicable` is reported as having made no claim, not
+        // guessed at from `mode`.
+        assert_eq!(payload["udp"]["not_applicable"], Value::Null);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The registered P2: `spawn_publisher` detaches the publishing task and never inspects its
+    /// handle, so a panic (or a write that fails for good) leaves `udp.json` frozen with whatever
+    /// state it last wrote — a live `pid`, `state: serving`, and a `sampled_unix` that stops
+    /// advancing. Passing that document through would report a served plane nobody is observing;
+    /// the agent already refuses stale health and counter samples for the same reason.
+    #[tokio::test]
+    async fn a_frozen_datagram_sample_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-frozen");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-frozen".into()), Some(dir.clone()));
+        let config = ctx.config.as_ref().expect("loaded configuration");
+
+        // A publisher that stopped an hour ago: the file still names this live pid and still says
+        // `serving`, because nothing rewrites it and nothing reaps the task.
+        let frozen = unix_now() - 3_600;
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": frozen,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": frozen
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a frozen `serving` sample is not evidence of a served plane"
+        );
+        assert_eq!(payload["udp"]["available"], false);
+        assert!(payload["udp"]["age_s"].as_u64().unwrap() >= 3_600);
+        assert!(
+            payload["udp"]["reason"].as_str().unwrap().contains("stale"),
+            "the surface must say why it cannot answer: {}",
+            payload["udp"]["reason"]
+        );
+        // The frozen numbers must not be presented as current counters.
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "{}",
+            payload["udp"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dead publisher must be visible without waiting for its sample to age: the supervisor
+    /// republishes the last plane state with `publisher.state: dead` and a fresh timestamp, which
+    /// is not evidence that anything is still watching the plane.
+    #[tokio::test]
+    async fn a_dead_datagram_publisher_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-publisher-dead");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-publisher".into()), Some(dir.clone()));
+        let config = ctx.config.as_ref().expect("loaded configuration");
+        let now = unix_now();
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now,
+                "publisher": {
+                    "state": "dead", "published_unix": now,
+                    "failed_writes_total": 3, "last_failure_unix": now
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a sample whose publisher is dead is not current evidence"
+        );
+        assert!(
+            payload["udp"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("publisher"),
+            "the surface must name the dead publisher: {}",
+            payload["udp"]["reason"]
+        );
+        assert_eq!(payload["udp"]["publisher"]["failed_writes_total"], 3);
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "frozen counters must not be shown as current: {}",
+            payload["udp"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5653,6 +5848,29 @@ mod tests {
         task.abort();
         assert!(closed, "connection still open");
         assert!(started.elapsed() < IO_TIMEOUT + Duration::from_secs(3));
+    }
+
+    #[test]
+    fn future_health_evidence_is_unknown_not_fresh() {
+        let now = 1_700_000_000u64;
+        let at = |sampled| {
+            health_view(
+                Some(&json!({"state": "healthy", "sampled_unix": sampled, "rtt_ms": 12.5})),
+                now,
+            )
+        };
+
+        let ahead = at(now + 60);
+        assert_eq!(ahead["state"], "unknown", "{ahead}");
+        assert_eq!(ahead["reason"], "health evidence is from the future");
+        assert_eq!(
+            at(now)["state"],
+            "healthy",
+            "evidence exactly at now is current"
+        );
+        let stale = at(now - 3 * crate::session_status::COUNTER_SECONDS - 1);
+        assert_eq!(stale["state"], "unknown");
+        assert_eq!(stale["reason"], "health evidence is stale");
     }
 
     #[tokio::test]
@@ -6370,6 +6588,20 @@ mod tests {
     }
 
     #[test]
+    fn release_tags_are_canonicalized_before_use() {
+        assert_eq!(canonical_release_tag("v1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(
+            canonical_release_tag("v01.02.003").as_deref(),
+            Some("v1.2.3")
+        );
+        assert_eq!(canonical_release_tag("v+1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(canonical_release_tag("1.2.3"), None);
+        assert_eq!(canonical_release_tag("vv1.2.3"), None);
+        assert_eq!(canonical_release_tag("v1.2.3-rc.1"), None);
+        assert_eq!(canonical_release_tag("v1.2.3; rm -rf /"), None);
+    }
+
+    #[test]
     fn update_state_never_guesses() {
         assert_eq!(update_state("0.2.2", None), "unchecked");
         assert_eq!(update_state("0.2.2", Some("junk")), "unchecked");
@@ -6415,6 +6647,26 @@ mod tests {
         let (_, body) = get_json(&ctx, "/v1/update").await;
         assert_eq!(body["state"], "unchecked");
         assert!(body["latest_tag"].is_null());
+    }
+
+    #[tokio::test]
+    async fn update_notice_normalizes_the_release_tag_before_the_command() {
+        let dir = state_dir("update-tag-normalization");
+        let ctx = Ctx::new(sample(), TOKEN.into(), Some(dir.clone()));
+        std::fs::write(
+            dir.join(UPDATE_FILE),
+            r#"{"latest_tag":"v01.02.003","checked_unix":1700000000}"#,
+        )
+        .unwrap();
+        let (_, body) = get_json(&ctx, "/v1/update").await;
+        assert_eq!(body["state"], "update_available", "{body}");
+        assert_eq!(body["latest_tag"], "v1.2.3", "{body}");
+        let command = body["command"].as_str().unwrap();
+        assert!(
+            command.contains("/v1.2.3/scripts/quick-install.sh"),
+            "{body}"
+        );
+        assert!(!command.contains("01.02.003"), "{body}");
     }
 
     #[tokio::test]
@@ -7034,6 +7286,80 @@ mod tests {
         assert_eq!(d["tiers"][0]["result"], "not_applicable");
         assert_eq!(d["tiers"][4]["result"], "unknown");
         assert_eq!(d["verified"], false);
+    }
+
+    #[tokio::test]
+    async fn an_explicitly_inactive_unit_is_not_running_because_a_port_answers() {
+        let state = state_dir("status-inactive");
+        let run = state_dir("status-inactive-run");
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let (unit, pid) = unit_view(&ctx).await;
+        assert_eq!(unit["result"], "inactive", "{unit}");
+        let tunnel = tunnel_status(&ctx, &serve_config(), true, &unit, pid).await;
+        assert_eq!(
+            tunnel["state"], "down",
+            "an inactive unit must not be called running just because the port answers: {tunnel}"
+        );
+        assert_eq!(tunnel["tiers"]["unit"]["result"], "inactive");
+        assert_eq!(tunnel["tiers"]["listener"]["result"], "pass");
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
+    #[tokio::test]
+    async fn diagnostics_do_not_call_an_inactive_unit_running_from_live_counters() {
+        let state = state_dir("diag-inactive");
+        let run = state_dir("diag-inactive-run");
+        let me = std::process::id();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": unix_now(),
+                   "sampled_unix": unix_now(), "bytes_from_peer": 0, "bytes_to_peer": 0,
+                   "streams_total": 0, "sessions_total": 0})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let report = run_diagnostics(&ctx, &serve_config()).await;
+        let session = report["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tier| tier["id"] == "session")
+            .expect("session tier");
+        assert_eq!(
+            session["result"], "unknown",
+            "a counters file does not make an inactive unit run: {report}"
+        );
+        assert!(
+            !session["evidence"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unit runs"),
+            "{report}"
+        );
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 
     #[test]
