@@ -22,6 +22,19 @@ export function offerState(offer, now) {
 }
 
 /**
+ * An offer's `expires` as the instant the run note can quote: `2026-12-04 12:34 UTC`.
+ * The Agent reports unix seconds; anything that is not a positive finite number is not a time and
+ * renders as an empty string, so the card never prints `Invalid Date` or a made-up value.
+ * @param {unknown} expires
+ * @returns {string}
+ */
+export function expiryUtc(expires) {
+  if (typeof expires !== 'number' || !Number.isFinite(expires) || expires <= 0) return '';
+  const iso = new Date(expires * 1000).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/**
  * A listed page as the operator should see it: same rows, state corrected by each row's `expires`.
  * @template {{ state?: string, expires?: number }} T
  * @param {T[] | null | undefined} offers

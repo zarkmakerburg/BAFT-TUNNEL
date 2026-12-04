@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
 import { actionOutcome } from '../enroll-action.mjs';
-import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
+import { expiryUtc, offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
 import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
-interface Secrets { node_id: string; join_offer: string; expires?: number }
+interface Secrets { id: string; node_id: string; join_offer: string; expires?: number }
 const KIND: Record<string, Kind> = {
   'waiting-for-node': 'info',
   'needs-confirmation': 'warn',
@@ -84,6 +84,7 @@ export function AddServer() {
   if (list.status === 'loading') return <p className="muted">{t('fleet.add.loading')}</p>;
   if (list.status === 'unavailable' && !secrets) return <p className="muted">{t('fleet.add.unavail')}</p>;
   const offers = list.offers ?? [];
+  const createdExpiry = expiryUtc(secrets?.expires);
   return (
     <div className="stack">
       {list.status === 'error' && (
@@ -102,14 +103,21 @@ export function AddServer() {
         <Banner kind="info" title={t('fleet.add.secrets', { id: secrets.node_id })}
           action={<button type="button" className="ghost" onClick={() => setSecrets(null)}>{t('fleet.add.hide')}</button>}>
           <p>{t('fleet.add.once')}</p>
+          {/* The run note quotes the offer by id and expiry; both come from this one response. */}
+          <p className="muted">{t('fleet.enr.id')}: <Ltr><code>{secrets.id}</code></Ltr>
+            {createdExpiry ? <> · {t('fleet.enr.expires')} <Ltr>{createdExpiry}</Ltr></> : null}</p>
           <div className="row"><Ltr><code>{secrets.join_offer}</code></Ltr><CopyButton text={secrets.join_offer} label={t('fleet.add.copy.offer')} /></div>
         </Banner>
       )}
       {offers.length > 0 && (
         <ul className="list">
-          {offers.map((o) => (
+          {offers.map((o) => {
+            const expiry = expiryUtc(o.expires);
+            return (
             <li key={o.id}>
               <div className="row"><Ltr>{o.node_id}</Ltr> <Pill kind={KIND[o.state] ?? 'unknown'}>{t('fleet.enr.' + (KIND[o.state] ? o.state : 'closed'))}</Pill></div>
+              <p className="muted">{t('fleet.enr.id')}: <Ltr><code>{o.id}</code></Ltr>
+                {expiry ? <> · {t('fleet.enr.expires')} <Ltr>{expiry}</Ltr></> : null}</p>
               {o.state === 'waiting-for-node' && <p className="muted">{t('fleet.enr.waiting')}</p>}
               {o.state === 'expired' && <p className="muted">{t('fleet.enr.expired.hint')}</p>}
               {o.state === 'unlisted' && <p className="muted">{t('fleet.enr.unlisted.hint')}</p>}
@@ -133,7 +141,8 @@ export function AddServer() {
                 <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>

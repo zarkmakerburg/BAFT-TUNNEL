@@ -48,6 +48,18 @@ test('the offer card labels every state the confirm flow passes through', () => 
   }
 });
 
+test('the Add-server card shows the offer id and expiry the run note records', () => {
+  const add = source('pages/AddServer.tsx');
+  assert.match(add, /secrets\.id/, 'the one-time banner must name the offer by id');
+  assert.match(add, /expiryUtc\(/, "the expiry must come from the Agent's expires, not from a clock");
+  assert.match(add, /t\('fleet\.enr\.id'\)/, 'the id is labelled');
+  assert.match(add, /t\('fleet\.enr\.expires'\)/, 'the expiry is labelled');
+  const i18n = source('i18n.ts');
+  for (const key of ['fleet.enr.id', 'fleet.enr.expires']) {
+    assert.equal(i18n.split(`'${key}'`).length - 1, 2, `${key} must exist in fa and en`);
+  }
+});
+
 test('both languages carry the new labels and drop the dead ones', () => {
   const i18n = source('i18n.ts');
   const extra = i18n.split('const EXTRA:')[1];
