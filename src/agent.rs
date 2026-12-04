@@ -4317,6 +4317,37 @@ fn unit_is_running(unit: &Value, counters_live: bool, listening: bool) -> bool {
     }
 }
 
+/// A relayed stream that ended in error *after* the newest bidirectional payload growth: the newest
+/// transfer did not complete and nothing has been relayed in both directions since. The bytes that
+/// justify `carrying_traffic` may belong to exactly that transfer, so the data path cannot be called
+/// healthy however recently they moved. Absent when the unit publishes no failure record (an older
+/// build): the previous evidence rules then stand untouched, and nothing that was Unknown or Fail
+/// becomes a pass.
+struct StreamFailure {
+    at: u64,
+    kind: Option<String>,
+}
+
+fn stream_failure_after_growth(
+    counters: Option<&Value>,
+    last_bidi: Option<u64>,
+    now: u64,
+) -> Option<StreamFailure> {
+    let counters = counters?;
+    let at = counters["last_stream_failure_unix"].as_u64()?;
+    // A failure the clock has not reached cannot describe the last window; one outside it, or one
+    // the newest bidirectional growth already answered with a completed exchange, is history.
+    if at > now || now - at > DATA_WINDOW_S || at <= last_bidi.unwrap_or(0) {
+        return None;
+    }
+    Some(StreamFailure {
+        at,
+        kind: counters["last_stream_failure_kind"]
+            .as_str()
+            .map(str::to_owned),
+    })
+}
+
 /// End-to-end tunnel state as separate evidence tiers (ADR-0024). The summary `state` is the
 /// highest tier actually observed; it never says "ready" and never implies integrity.
 async fn tunnel_status(
@@ -4362,6 +4393,14 @@ async fn tunnel_status(
     } else {
         "down"
     };
+    let stream_failure = stream_failure_after_growth(ev.counters.as_ref(), last_bidi, now);
+    // The last transfer did not complete and nothing has grown in both directions since, so however
+    // recently bytes moved this is not "carrying traffic". More conservative, never less.
+    let state = if stream_failure.is_some() && state == "carrying_traffic" {
+        "session_authorized"
+    } else {
+        state
+    };
     let stored = stored_diagnostics(ctx);
     let last_probe = last_integrity_probe(ctx);
     json!({
@@ -4382,9 +4421,11 @@ async fn tunnel_status(
                 None => json!({"result": "not_observed"}),
             },
             "data_path": json!({
-                "result": if !session { "unknown" } else if traffic_recent { "traffic_observed" } else { "no_recent_traffic" },
+                "result": if !session { "unknown" } else if stream_failure.is_some() { "fail" } else if traffic_recent { "traffic_observed" } else { "no_recent_traffic" },
                 "window_s": DATA_WINDOW_S,
                 "last_bidirectional_unix": last_bidi,
+                "last_stream_failure_unix": stream_failure.as_ref().map(|f| f.at),
+                "last_stream_failure_kind": stream_failure.as_ref().and_then(|f| f.kind.clone()),
             }),
             "integrity": integrity_tier(last_probe, now),
         },
@@ -4466,6 +4507,10 @@ fn traffic(ctx: &Ctx) -> Value {
         "streams_total": c["streams_total"],
         "sessions_total": c["sessions_total"],
         "rate": rates.last().cloned(),
+        // Stream outcome: null on a unit that does not count stream failures, never zero.
+        "streams_failed": c["streams_failed"],
+        "last_stream_failure_unix": c["last_stream_failure_unix"],
+        "last_stream_failure_kind": c["last_stream_failure_kind"],
         "history": rates,
     })
 }
@@ -4979,6 +5024,24 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         (Some(_), Some(t)) if now.saturating_sub(t) <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
         (Some(_), _) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
     });
+    // The pass above only saw the bytes a transfer managed to move. If the newest relayed stream
+    // died after that growth, the transfer did not complete and nothing has been relayed in both
+    // directions since: a cut transfer is fail, and the kind and time say why.
+    if let Some(failure) = stream_failure_after_growth(ev.counters.as_ref(), last_bidi, now) {
+        let kind = failure.kind.clone().unwrap_or_else(|| "unknown".to_owned());
+        if let Some(i) = tiers.iter().position(|t| t["id"] == "data_path") {
+            tiers[i] = tier_with_params(
+                "data_path",
+                "fail",
+                "unit_counters",
+                format!(
+                    "the newest relayed stream ended in error ({kind}) at {} and nothing has been relayed in both directions since",
+                    failure.at
+                ),
+                json!({"at_unix": failure.at, "kind": kind, "last_bidirectional_unix": last_bidi}),
+            );
+        }
+    }
     let integrity = integrity_tier(last_integrity_probe(ctx), now);
     tiers.push(tier_with_params(
         "integrity",
@@ -7557,6 +7620,136 @@ mod tests {
         let (_, st) = get_json(&ctx, "/v1/status").await;
         assert_eq!(st["tunnel"]["state"], "running_no_session");
         assert_eq!(st["tunnel"]["last_failure"]["stage"], "secure_channel");
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
+    /// A failure is not evidence about *now* unless the clock reached it, it is inside the window,
+    /// and nothing has completed since: only then does it cost a pass.
+    #[test]
+    fn only_a_failure_newer_than_the_newest_growth_blocks_the_data_path() {
+        let cut = json!({"last_stream_failure_unix": 960u64, "last_stream_failure_kind": "reset"});
+        let seen = stream_failure_after_growth(Some(&cut), Some(900), 1000);
+        assert_eq!(
+            seen.map(|f| (f.at, f.kind)),
+            Some((960, Some("reset".to_owned())))
+        );
+        // A completed exchange after the failure is newer evidence.
+        assert!(stream_failure_after_growth(Some(&cut), Some(980), 1000).is_none());
+        // Outside the window, from the future, or not published by this unit build.
+        assert!(stream_failure_after_growth(Some(&cut), Some(900), 1000 + 120).is_none());
+        assert!(
+            stream_failure_after_growth(
+                Some(&json!({"last_stream_failure_unix": 1_200u64})),
+                Some(900),
+                1000
+            )
+            .is_none()
+        );
+        assert!(stream_failure_after_growth(Some(&json!({})), Some(900), 1000).is_none());
+        assert!(stream_failure_after_growth(None, Some(900), 1000).is_none());
+        // No bidirectional exchange at all: a recent failure is the newest thing that happened.
+        assert!(stream_failure_after_growth(Some(&cut), None, 1000).is_some());
+    }
+
+    /// A transfer that was cut mid-copy is not a working data path. The unit counts the bytes it
+    /// moved before dying and records the failure; the agent used to look only at those bytes and
+    /// report `carrying_traffic` with a `pass` data path for the transfer that had already failed.
+    /// A later completed exchange is newer evidence and the path passes again.
+    #[tokio::test]
+    async fn a_cut_transfer_is_never_carrying_traffic_or_a_verified_data_path() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("cut-state");
+        let run = state_dir("cut-run");
+        let me = std::process::id();
+        let now = unix_now();
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": now - 120})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": now, "bytes_from_peer": 4_000_000, "bytes_to_peer": 2_000,
+                   "streams_total": 4, "sessions_total": 1, "streams_failed": 1,
+                   "last_stream_failure_unix": now - 10, "last_stream_failure_kind": "reset"})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("cut".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        // The copy grew in both directions at now-40 and was reset at now-10: nothing completed since.
+        for (t, a, b) in [(now - 45, 0, 0), (now - 40, 3_900_000, 1_900)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "fail", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_stream_failure_kind"], "reset",
+            "{st}"
+        );
+
+        let (code, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        assert_eq!(tr["streams_failed"], 1, "{tr}");
+        assert_eq!(tr["last_stream_failure_kind"], "reset", "{tr}");
+
+        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        let data_path = d["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "data_path")
+            .unwrap()
+            .clone();
+        assert_eq!(data_path["result"], "fail", "{data_path}");
+        assert_eq!(data_path["params"]["kind"], "reset", "{data_path}");
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], false, "{d}");
+
+        // A completed exchange after the failure: newer evidence, so the path passes again.
+        for (t, a, b) in [(now - 5, 3_950_000, 1_950), (now - 2, 4_000_000, 2_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+        assert_eq!(d["verified"], true, "{d}");
+
         std::fs::remove_dir_all(&state).unwrap();
         std::fs::remove_dir_all(&run).unwrap();
     }
