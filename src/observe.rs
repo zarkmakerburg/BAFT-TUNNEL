@@ -96,13 +96,24 @@ pub(crate) fn started_ticks(pid: u64) -> Option<u64> {
 /// a live process that never wrote them. Unknown identity therefore fails closed, and so does a
 /// record written before this field existed.
 fn owned(v: &Value, owner: Option<&Owner>) -> bool {
+    judge(v, owner, live_start(v["pid"].as_u64().unwrap_or(0)))
+}
+
+/// The identity rule itself, with the kernel's current answer for the record's PID supplied by the
+/// caller.
+///
+/// A start time of `0` is a value the kernel reports: a process started within the first clock tick
+/// after boot has field 22 equal to `0`, and that is what PID 1 looks like on a fast-booting
+/// container or VM host. So the identity claim is the field's *presence*, never a non-zero
+/// sentinel — a writer that cannot read `/proc` publishes `null`, which no reader accepts. Both
+/// halves are still checked: the per-read snapshot and the kernel's answer now must each repeat the
+/// record's own value, so a `0` is believed only for a process the kernel really reports as having
+/// started at tick 0.
+fn judge(v: &Value, owner: Option<&Owner>, live: Option<u64>) -> bool {
     let Some(owner) = owner else {
         return false;
     };
-    let Some(start) = v["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
-        return false;
-    };
-    let Some(pid) = v["pid"].as_u64().filter(|p| *p == u64::from(owner.pid)) else {
+    let (Some(pid), Some(start)) = (v["pid"].as_u64(), v["proc_start"].as_u64()) else {
         return false;
     };
     // The owner is a snapshot taken before the records were read, and that snapshot is not enough.
@@ -110,7 +121,7 @@ fn owned(v: &Value, owner: Option<&Owner>) -> bool {
     // another process, the record's start time still matches the dead owner while the PID now
     // names a live stranger. So the kernel's answer *now* must repeat the record's own start time,
     // which also refuses a writer that has died and has not been reaped yet.
-    owner.start == Some(start) && live_start(pid) == Some(start)
+    pid == u64::from(owner.pid) && owner.start == Some(start) && live == Some(start)
 }
 
 /// The process one read attributes records to: the caller's main PID and that PID's start time,
@@ -159,36 +170,81 @@ pub fn published_identity(dir: &Path) -> (Option<u32>, Option<u64>) {
         counters["pid"]
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok()),
-        counters["proc_start"].as_u64().filter(|ticks| *ticks > 0),
+        counters["proc_start"].as_u64(),
     )
 }
 
-/// One reading of the unit's cumulative counters.
+/// One reading of the unit's cumulative counters, with the process generation that published it.
+///
+/// The PID alone is not the writer: the kernel can hand a stopped unit's PID to another process, and
+/// the second generation's counters start again from zero. A sample therefore carries the same
+/// `proc_start` every runtime record does, and a series, a rate or an exchange is only ever formed
+/// from samples whose `(pid, proc_start)` agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrafficSample {
     pub t: u64,
     pub pid: u64,
+    /// The writer's start time, field 22 of `/proc/<pid>/stat` in clock ticks since boot.
+    pub proc_start: u64,
     pub from_peer: u64,
     pub to_peer: u64,
+}
+
+impl TrafficSample {
+    /// The process generation that wrote this sample.
+    fn generation(&self) -> (u64, u64) {
+        (self.pid, self.proc_start)
+    }
+}
+
+/// The process generation a counters record names, or `None` when it names none. A PID without a
+/// start time cannot say which holder of that PID wrote the bytes; the field's presence is that
+/// claim, and `0` is a start time the kernel reports for a process started within the first clock
+/// tick after boot, so it is a generation like any other.
+pub fn published_generation(counters: &Value) -> Option<(u64, u64)> {
+    Some((counters["pid"].as_u64()?, counters["proc_start"].as_u64()?))
+}
+
+/// The samples written by one process generation, and nothing else. `generation` is the identity a
+/// live counters record names; when it is unknown, no sample is current evidence. A restart —
+/// including a reused PID — therefore starts an empty series instead of continuing the old one.
+pub fn samples_of(samples: &[TrafficSample], generation: Option<(u64, u64)>) -> Vec<TrafficSample> {
+    let Some(generation) = generation else {
+        return Vec::new();
+    };
+    samples
+        .iter()
+        .filter(|s| s.generation() == generation)
+        .copied()
+        .collect()
 }
 
 pub fn sample(counters: &Value) -> Option<TrafficSample> {
     Some(TrafficSample {
         t: counters["sampled_unix"].as_u64()?,
         pid: counters["pid"].as_u64()?,
+        // Unknown generation is not evidence: a counters record with no start time cannot be tied
+        // to the process that wrote it, so it contributes no sample at all. A reported `0` is not
+        // unknown — it is the start time of a process that began within the first clock tick.
+        proc_start: counters["proc_start"].as_u64()?,
         from_peer: counters["bytes_from_peer"].as_u64()?,
         to_peer: counters["bytes_to_peer"].as_u64()?,
     })
 }
 
-/// Rates between consecutive samples of the same process. A restart (new PID) or a counter that
-/// went backwards starts a new series instead of producing a bogus rate.
+/// Rates between consecutive samples of the same process generation. A restart (a new PID, or a
+/// reused PID with a new start time) or a counter that went backwards starts a new series instead of
+/// producing a bogus rate.
 pub fn rates(samples: &[TrafficSample]) -> Vec<Value> {
     samples
         .windows(2)
         .filter_map(|w| {
             let (a, b) = (w[0], w[1]);
-            if a.pid != b.pid || b.t <= a.t || b.from_peer < a.from_peer || b.to_peer < a.to_peer {
+            if a.generation() != b.generation()
+                || b.t <= a.t
+                || b.from_peer < a.from_peer
+                || b.to_peer < a.to_peer
+            {
                 return None;
             }
             let window = (b.t - a.t) as f64;
@@ -205,19 +261,21 @@ pub fn rates(samples: &[TrafficSample]) -> Vec<Value> {
 /// The latest sample time at which payload had grown in *both* directions, the strongest data-path
 /// signal the agent can observe without payload. A short echo can straddle two sampling windows, so
 /// growth in each direction within `BIDIRECTIONAL_SLACK_S` of the other counts as one exchange;
-/// every such pair is considered, so later one-way growth never hides an earlier exchange.
+/// every such pair is considered, so later one-way growth never hides an earlier exchange. Both
+/// directions must come from samples of one process generation: growth before a restart and growth
+/// after it are two processes' traffic, not an exchange.
 pub fn last_bidirectional(samples: &[TrafficSample]) -> Option<u64> {
     const BIDIRECTIONAL_SLACK_S: u64 = 10;
     let mut last: Option<u64> = None;
-    for pid in samples
+    for generation in samples
         .iter()
-        .map(|x| x.pid)
+        .map(TrafficSample::generation)
         .collect::<std::collections::BTreeSet<_>>()
     {
         let mut from: Vec<u64> = Vec::new();
         let mut to: Vec<u64> = Vec::new();
         for w in samples.windows(2) {
-            if w[0].pid == pid && w[1].pid == pid {
+            if w[0].generation() == generation && w[1].generation() == generation {
                 if w[1].from_peer > w[0].from_peer {
                     from.push(w[1].t);
                 }
@@ -250,10 +308,13 @@ pub fn last_bidirectional(samples: &[TrafficSample]) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// A sample of one process generation; these tests give each PID one start time, and the
+    /// generation tests below build their samples from published counters instead.
     fn s(t: u64, pid: u64, from_peer: u64, to_peer: u64) -> TrafficSample {
         TrafficSample {
             t,
             pid,
+            proc_start: pid,
             from_peer,
             to_peer,
         }
@@ -308,6 +369,125 @@ mod tests {
         assert_eq!(last_bidirectional(&stepped), Some(120));
     }
 
+    /// A counters record as the unit publishes it. Two records with the same `pid` but different
+    /// `proc_start` are two processes that held that PID at different times.
+    fn c(t: u64, pid: u64, proc_start: u64, from_peer: u64, to_peer: u64) -> Value {
+        json!({
+            "counters_version": 1, "sampled_unix": t, "pid": pid, "proc_start": proc_start,
+            "bytes_from_peer": from_peer, "bytes_to_peer": to_peer
+        })
+    }
+
+    fn series(rows: &[Value]) -> Vec<TrafficSample> {
+        rows.iter().filter_map(sample).collect()
+    }
+
+    /// A PID number alone does not say which process wrote the bytes, so a record with no start
+    /// time contributes no sample. A reported `0` is a start time like any other — a process
+    /// started within the first clock tick reports it — and `null` is a writer saying it does not
+    /// know its own identity.
+    #[test]
+    fn a_counters_record_without_a_start_time_is_not_a_sample() {
+        let no_start = json!({
+            "counters_version": 1, "sampled_unix": 10, "pid": 7,
+            "bytes_from_peer": 1, "bytes_to_peer": 1
+        });
+        assert!(
+            sample(&no_start).is_none(),
+            "a PID alone names no generation"
+        );
+        assert!(
+            sample(&json!({
+                "counters_version": 1, "sampled_unix": 10, "pid": 7, "proc_start": Value::Null,
+                "bytes_from_peer": 1, "bytes_to_peer": 1
+            }))
+            .is_none(),
+            "a writer that does not know its identity names no generation"
+        );
+        assert_eq!(
+            sample(&c(10, 7, 0, 1, 1)).map(|s| s.proc_start),
+            Some(0),
+            "a zero start time is a real generation"
+        );
+        assert!(sample(&c(10, 7, 4242, 1, 1)).is_some());
+    }
+
+    /// The kernel can hand a stopped unit's PID to another process. The two generations are not one
+    /// series, however close their counter readings are.
+    #[test]
+    fn a_reused_pid_starts_a_new_traffic_series() {
+        let rows = [
+            c(10, 7, 100, 0, 0),
+            c(15, 7, 100, 10, 10),
+            c(20, 7, 200, 20, 20),
+            c(25, 7, 200, 30, 30),
+        ];
+        let s = series(&rows);
+        let r = rates(&s);
+        let times: Vec<u64> = r.iter().map(|x| x["t"].as_u64().unwrap()).collect();
+        assert_eq!(
+            times,
+            [15, 25],
+            "each generation's own window, never the boundary: {r:?}"
+        );
+        assert_eq!(r[1]["from_peer_bps"], 2.0);
+    }
+
+    /// An exchange needs both directions in one process's samples. Growth in one direction before a
+    /// restart and in the other after it is not an exchange.
+    #[test]
+    fn an_exchange_cannot_span_two_generations_of_one_pid() {
+        let rows = [
+            c(10, 7, 100, 0, 0),
+            c(15, 7, 100, 100, 0),
+            c(20, 7, 200, 100, 50),
+            c(25, 7, 200, 100, 50),
+        ];
+        assert_eq!(last_bidirectional(&series(&rows)), None);
+        // Control: the same shape inside one generation is an exchange.
+        let own = [
+            c(10, 7, 100, 0, 0),
+            c(15, 7, 100, 100, 0),
+            c(20, 7, 100, 100, 50),
+        ];
+        assert_eq!(last_bidirectional(&series(&own)), Some(20));
+    }
+
+    /// Several generations can share the ring. Each contributes only its own windows and its own
+    /// exchange; none is spliced to another.
+    #[test]
+    fn each_generation_in_the_ring_stays_isolated() {
+        let rows = [
+            c(10, 7, 100, 0, 0),
+            c(15, 7, 100, 50, 50),
+            c(20, 7, 200, 60, 60),
+            c(25, 7, 200, 100, 100),
+            c(30, 7, 300, 110, 110),
+            c(35, 7, 300, 150, 150),
+        ];
+        let s = series(&rows);
+        let r = rates(&s);
+        let times: Vec<u64> = r.iter().map(|x| x["t"].as_u64().unwrap()).collect();
+        assert_eq!(times, [15, 25, 35], "{r:?}");
+        assert_eq!(last_bidirectional(&s), Some(35));
+    }
+
+    /// The ring is fixed-length, so a new generation can begin directly after the surviving tail of
+    /// the old one. Adjacency is not identity.
+    #[test]
+    fn an_evicted_old_generation_cannot_pair_with_the_new_one() {
+        let rows = [
+            c(15, 7, 100, 0, 100),
+            c(20, 7, 200, 100, 100),
+            c(25, 7, 200, 100, 200),
+        ];
+        let s = series(&rows);
+        assert_eq!(last_bidirectional(&s), None);
+        let r = rates(&s);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0]["t"], 25);
+    }
+
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("baft-observe-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -336,6 +516,41 @@ mod tests {
             .arg("60")
             .spawn()
             .unwrap()
+    }
+
+    /// A start time of `0` is a value the kernel reports, not a sentinel for "unknown": PID 1 on a
+    /// fast-booting container host starts within the first clock tick. Identity is the field's
+    /// presence plus the kernel's corroboration, so a zero is believed only when both the per-read
+    /// snapshot and the kernel's current answer repeat it, and an absent or `null` field is refused
+    /// whatever the owner says.
+    #[test]
+    fn a_zero_start_time_is_identity_when_the_kernel_repeats_it() {
+        let owner = Owner {
+            pid: 7,
+            start: Some(0),
+        };
+        let zero = json!({"pid": 7, "proc_start": 0});
+        assert!(judge(&zero, Some(&owner), Some(0)), "0 is a start time");
+        // A zero is not a wildcard: the kernel's current answer must still repeat it.
+        assert!(!judge(&zero, Some(&owner), Some(5)), "another start time");
+        assert!(!judge(&zero, Some(&owner), None), "process is gone");
+        assert!(!judge(&zero, None, Some(0)), "owner is unknown");
+        // A zero owner cannot vouch for a record naming another generation, and a PID mismatch at
+        // zero is still a mismatch.
+        let nonzero = json!({"pid": 7, "proc_start": 5});
+        assert!(!judge(&nonzero, Some(&owner), Some(5)));
+        assert!(!judge(
+            &json!({"pid": 8, "proc_start": 0}),
+            Some(&owner),
+            Some(0)
+        ));
+        // Missing and `null` are unknown identity, whatever the owner says.
+        assert!(!judge(&json!({"pid": 7}), Some(&owner), Some(0)));
+        assert!(!judge(
+            &json!({"pid": 7, "proc_start": null}),
+            Some(&owner),
+            Some(0)
+        ));
     }
 
     #[test]
