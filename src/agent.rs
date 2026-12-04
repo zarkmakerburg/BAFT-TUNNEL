@@ -4008,11 +4008,55 @@ pub(crate) async fn status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         "engine": config.engine_name(),
         "config": config.support_report(),
         "listener_accepting": listening,
-        "tunnel": tunnel_status(ctx, config, listening, &unit, pid).await,
+        "tunnel": refuse_unattributed_data_path(tunnel_status(ctx, config, listening, &unit, pid).await),
         "udp": udp_status(ctx, config),
         "policy": policy,
         "warnings": status_warnings(config),
     })
+}
+
+/// A data path is a claim about the session `session.json` names, and the unit's counters are
+/// process-wide (one set of byte counters for the whole unit process). While more than one session
+/// is authorized, growth in those counters cannot say which session relayed it, so the summary must
+/// not call the named session `carrying_traffic` and the tier must not observe a data path for it.
+/// The raw growth time stays published: the reader sees what exists and why it proves nothing about
+/// this session (ADR-0024: a tier is never Pass on evidence about something else). With one session,
+/// or none, the document is returned unchanged.
+fn refuse_unattributed_data_path(mut tunnel: Value) -> Value {
+    let named = &tunnel["tiers"]["authorized_session"];
+    if named["result"] != "observed" {
+        return tunnel;
+    }
+    let sessions = named["sessions"].as_u64();
+    // `session_status::write` republishes `since_unix` whenever the set of sessions changes, so
+    // growth older than it may belong to a peer that has since left: a survivor that carried
+    // nothing of its own would inherit exactly that.
+    let since = named["since_unix"].as_u64();
+    let grew = tunnel["tiers"]["data_path"]["last_bidirectional_unix"].as_u64();
+    let owned = matches!((since, grew), (Some(s), Some(g)) if g >= s);
+    if sessions == Some(1) && owned {
+        return tunnel;
+    }
+    if tunnel["tiers"]["data_path"]["result"] != "traffic_observed" {
+        // Nothing is claimed here; the tier already says what it knows.
+        return tunnel;
+    }
+    let reason = match (sessions, since) {
+        (Some(1), Some(s)) => format!(
+            "the newest bidirectional payload predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+        ),
+        (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+        (Some(n), _) => format!(
+            "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the newest payload"
+        ),
+        (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+    };
+    tunnel["tiers"]["data_path"]["result"] = json!("unknown");
+    tunnel["tiers"]["data_path"]["reason"] = json!(reason);
+    if tunnel["state"] == "carrying_traffic" {
+        tunnel["state"] = json!("session_authorized");
+    }
+    tunnel
 }
 
 /// The datagram plane (ADR-0046), from the unit's own `udp.json`. A node whose configuration has
@@ -5068,6 +5112,59 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         }
     }
     let verified = highest == "data_path" || highest == "integrity";
+    // Same rule as the status summary: a data path is evidence about one session, and the unit's
+    // counters are process-wide. While more than one session is authorized — or the growth predates
+    // the start the unit publishes for this one, as after a peer left — it cannot be attributed to
+    // the session named here, so the pass is refused *before* the highest tier, `verified`, the
+    // per-tier guidance and the stored run are derived from it.
+    let session_since = session.and_then(|s| s["since_unix"].as_u64());
+    let grew_at = tiers
+        .iter()
+        .find(|t| t["id"] == "data_path")
+        .and_then(|t| t["params"]["at_unix"].as_u64());
+    let owned = matches!((session_since, grew_at), (Some(s), Some(g)) if g >= s);
+    let (highest, verified) = match session.and_then(|s| s["authorized_sessions"].as_u64()) {
+        Some(1) if owned => (highest, verified),
+        _ if session.is_none() => (highest, verified),
+        shared => {
+            if let Some(t) = tiers
+                .iter_mut()
+                .find(|t| t["id"] == "data_path" && t["result"] == "pass")
+            {
+                let at = t["params"]["at_unix"].clone();
+                let reason = match (shared, session_since) {
+                    (Some(1), Some(s)) => format!(
+                        "the bidirectional payload at {at} predates this session's published start ({s}): the unit's process-wide counters cannot show that payload was this session's"
+                    ),
+                    (Some(1), None) => "the unit does not publish this session's start, so its process-wide counters cannot show the relayed payload was this session's".to_owned(),
+                    (Some(n), _) => format!(
+                        "{n} sessions are authorized on this unit; its process-wide counters cannot say which session relayed the payload in both directions at {at}"
+                    ),
+                    (None, _) => "the unit does not publish how many sessions it holds; its process-wide counters cannot be attributed to the session named here".to_owned(),
+                };
+                *t = tier_with_params(
+                    "data_path",
+                    "unknown",
+                    "unit_counters",
+                    reason,
+                    json!({"sessions": shared, "at_unix": at, "window_seconds": DATA_WINDOW_S, "unattributed": true}),
+                );
+                // Its own code: `diag.data_path.unknown` is the no-traffic wording, and traffic was
+                // observed here — the panels would otherwise replace the reason with that claim.
+                t["code"] = json!("diag.data_path.unattributed");
+            }
+            let mut h = Value::Null;
+            for t in &tiers {
+                match t["result"].as_str() {
+                    Some("pass") => h = t["id"].clone(),
+                    Some("not_applicable") => {}
+                    _ => break,
+                }
+            }
+            let v = h == "data_path" || h == "integrity";
+            (h, v)
+        }
+    };
     let remote = config.remote().is_some();
     for t in &mut tiers {
         if let Some(n) = tier_next(
@@ -5080,6 +5177,16 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             let result = t["result"].as_str().unwrap_or("");
             t["next_code"] = json!(format!("diag.next.{id}.{result}"));
             t["next_params"] = t["params"].clone();
+        }
+    }
+    // More traffic cannot clear a session-count refusal, while `tier_next` assumes it can clear an
+    // unknown data path, so that instruction is replaced instead of left standing as the fix.
+    for t in &mut tiers {
+        if t["id"] == "data_path" && t["params"]["unattributed"] == true {
+            t["next"] = json!(
+                "the counters of this unit cannot be attributed to the session it publishes: run diagnostics again after payload has been relayed with one session published on this unit"
+            );
+            t["next_code"] = json!("diag.next.data_path.attribution");
         }
     }
     // Sending traffic only helps once a session exists; before that the session tier is the blocker.
@@ -9159,5 +9266,147 @@ mod tests {
         assert!(audit.contains("setup/init") && audit.contains("setup/join"));
         assert!(!audit.contains(TOKEN));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// One unit can hold several authorized sessions at once (the pairing flow holds one per peer,
+    /// and `session_status` counts exactly those), but it has a single set of byte counters. So
+    /// growth in `counters.json` cannot say which session relayed it: while more than one session
+    /// is authorized, the session `session.json` names must not be reported as carrying traffic or
+    /// as a verified data path on the other session's bytes.
+    #[tokio::test]
+    async fn a_shared_unit_counter_does_not_verify_the_session_it_does_not_belong_to() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("two-sessions-state");
+        let run = state_dir("two-sessions-run");
+        let me = std::process::id();
+        let now = unix_now();
+        // The unit's published shape: `session_status::write` stamps `since_unix` with the moment
+        // the set of sessions last changed.
+        let session = |count: u32, since: u64| {
+            json!({"state": "authorized", "authorized_sessions": count, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "since_unix": since})
+            .to_string()
+        };
+        // The unit's published shape: two sessions held, the record naming one of them.
+        std::fs::write(run.join("session.json"), session(2, now - 300)).unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+                   "sampled_unix": now, "bytes_from_peer": 6_000, "bytes_to_peer": 3_000,
+                   "streams_total": 2, "sessions_total": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: me,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("two-sessions".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        for (t, a, b) in [(now - 20, 0, 0), (now - 10, 6_000, 3_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(me),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+
+        let (code, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["sessions"], 2,
+            "{st}"
+        );
+        assert_eq!(
+            st["tunnel"]["state"], "session_authorized",
+            "two sessions share one counter set; neither can be called carrying on it: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "unknown",
+            "{st}"
+        );
+        assert!(
+            st["tunnel"]["tiers"]["data_path"]["reason"].is_string(),
+            "the refusal has to say why: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"],
+            now - 10,
+            "the observed growth stays published, it just proves nothing about one session: {st}"
+        );
+
+        let (code, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(code, 200);
+        assert_eq!(d["verified"], false, "{d}");
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+        let path = d["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "data_path")
+            .expect("data path tier")
+            .clone();
+        assert_eq!(path["result"], "unknown", "{path}");
+        assert_eq!(path["params"]["sessions"], 2, "{path}");
+        assert_eq!(
+            path["code"], "diag.data_path.unattributed",
+            "the no-traffic wording would deny the growth this refusal just refused: {path}"
+        );
+        assert_eq!(
+            path["next_code"], "diag.next.data_path.attribution",
+            "the generic 'send traffic' step cannot clear a session-count refusal: {path}"
+        );
+        assert!(
+            !path["next"].as_str().unwrap_or("").contains("send traffic"),
+            "{path}"
+        );
+
+        // One peer leaves and the unit republishes the record with a fresh start: the growth at
+        // now-10 is the departed peer's, and the survivor carried nothing of its own yet.
+        std::fs::write(run.join("session.json"), session(1, now)).unwrap();
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "session_authorized",
+            "a survivor must not inherit the bytes of a peer that has just left: {st}"
+        );
+        // `no_recent_traffic` when the growth is also older than a sample interval that began in
+        // this session, `unknown` otherwise; both refuse the claim, neither reports traffic.
+        assert_ne!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(
+            d["verified"], false,
+            "the departed peer's payload cannot verify the survivor: {d}"
+        );
+        assert_ne!(d["highest_passed_tier"], "data_path", "{d}");
+
+        // A steady single session whose published start is older than the growth owns it.
+        std::fs::write(run.join("session.json"), session(1, now - 300)).unwrap();
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "carrying_traffic",
+            "a single session owns every byte the unit relayed: {st}"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"], "traffic_observed",
+            "{st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["verified"], true, "{d}");
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 }
