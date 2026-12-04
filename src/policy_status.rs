@@ -495,7 +495,10 @@ fn read_running(runtime_dir: Option<&Path>, main_pid: Option<u32>, at: u64) -> R
     let Some(pid) = value["pid"].as_u64() else {
         return Running::Unreadable;
     };
-    let Some(start) = value["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
+    // A start time of `0` is a real value (a process started within the first clock tick after
+    // boot), so the field's presence is the claim; a writer that could not read `/proc` publishes
+    // `null`, which is refused here like an absent field.
+    let Some(start) = value["proc_start"].as_u64() else {
         return Running::Unreadable;
     };
     if crate::observe::live_start(pid) != Some(start) {
@@ -750,7 +753,7 @@ mod tests {
             "fallback": Value::Null,
             "metrics": metrics_block(),
             "pid": pid,
-            "proc_start": crate::observe::started_ticks(u64::from(pid)).unwrap_or(0),
+            "proc_start": crate::observe::started_ticks(u64::from(pid)),
             "started_unix": sampled,
             "sampled_unix": sampled,
             "interval_s": INTERVAL_SECONDS,

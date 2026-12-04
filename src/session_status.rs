@@ -90,16 +90,19 @@ impl std::fmt::Display for Stage {
 }
 
 /// This process's start time as the kernel reports it, in clock ticks since boot (field 22 of
-/// `/proc/self/stat`). A PID can be reused, this value cannot repeat while the machine is up, so
-/// every evidence file carries it and the agent accepts a file only while the process holding its
-/// `pid` reports the same start. `0` means the field could not be read; readers then refuse the
-/// file (`observe::owned`), which is the conservative direction.
-pub fn process_start() -> u64 {
+/// `/proc/self/stat`), or `None` when that field cannot be read. A PID can be reused, this value
+/// cannot repeat while the machine is up, so every evidence file carries it and the agent accepts a
+/// file only while the process holding its `pid` reports the same start.
+///
+/// `None` is published as `null` and readers refuse that file (`observe::owned`), which is the
+/// conservative direction. A start time of `0` is *not* unknown: a process started within the first
+/// clock tick after boot reports it, as PID 1 does on a fast-booting container host, and it is
+/// published and read as the real value it is.
+pub fn process_start() -> Option<u64> {
     // The writer and the reader must read field 22 the same way — one parse, in `observe`.
     std::fs::read_to_string("/proc/self/stat")
         .ok()
         .and_then(|stat| crate::observe::start_from_stat(&stat))
-        .unwrap_or(0)
 }
 
 fn now() -> u64 {

@@ -284,10 +284,9 @@ impl Ctx {
 
     fn record_traffic(&self, sample: crate::observe::TrafficSample) {
         let mut list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        if list
-            .back()
-            .is_some_and(|last| last.t == sample.t && last.pid == sample.pid)
-        {
+        if list.back().is_some_and(|last| {
+            last.t == sample.t && last.pid == sample.pid && last.proc_start == sample.proc_start
+        }) {
             return;
         }
         if list.len() >= TRAFFIC_LEN {
@@ -343,7 +342,7 @@ impl Ctx {
             sample.ts,
             sample.up,
             sample.rtt_ms,
-            traffic.map(|t| (t.pid, t.from_peer, t.to_peer)),
+            traffic.map(|t| (t.pid, t.proc_start, t.from_peer, t.to_peer)),
         );
         long.flush_if_due(sample.ts);
     }
@@ -4329,7 +4328,15 @@ async fn tunnel_status(
 ) -> Value {
     let now = unix_now();
     let ev = ctx.evidence(pid);
-    let samples = ctx.traffic_samples();
+    // Only samples written by the process the counters describe can vouch for this unit. The ring
+    // outlives a restart, and a reused PID would otherwise let the previous generation's exchange
+    // stand for the new one.
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        ev.counters
+            .as_ref()
+            .and_then(crate::observe::published_generation),
+    );
     let last_bidi = crate::observe::last_bidirectional(&samples);
     let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
     let counters_age = ev
@@ -4435,7 +4442,10 @@ fn traffic(ctx: &Ctx) -> Value {
             },
         });
     };
-    let samples = ctx.traffic_samples();
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        crate::observe::published_generation(&c),
+    );
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
     let age = now.saturating_sub(sampled);
@@ -4828,7 +4838,12 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let now = unix_now();
     let (unit, pid) = unit_view(ctx).await;
     let ev = ctx.evidence(pid);
-    let samples = ctx.traffic_samples();
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        ev.counters
+            .as_ref()
+            .and_then(crate::observe::published_generation),
+    );
     let session = ev.session.as_ref();
     let since = session.and_then(|s| s["since_unix"].as_u64()).unwrap_or(0);
     let failure = ev
@@ -5895,6 +5910,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(foreign),
+                proc_start: proc_start(foreign),
                 from_peer,
                 to_peer,
             });
@@ -5981,6 +5997,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(reused),
+                proc_start: old_start,
                 from_peer,
                 to_peer,
             });
@@ -6022,6 +6039,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(restarted),
+                proc_start: proc_start(restarted),
                 from_peer,
                 to_peer,
             });
@@ -6037,6 +6055,7 @@ mod tests {
             restarted_ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(restarted),
+                proc_start: proc_start(restarted),
                 from_peer,
                 to_peer,
             });
@@ -6054,6 +6073,91 @@ mod tests {
         let _ = holder.wait();
         new.kill().unwrap();
         let _ = new.wait();
+    }
+
+    /// A sample as the agent reads it from a published counters record.
+    fn traffic_sample(
+        t: u64,
+        pid: u32,
+        start: u64,
+        from_peer: u64,
+        to_peer: u64,
+    ) -> crate::observe::TrafficSample {
+        crate::observe::sample(&json!({
+            "counters_version": 1, "sampled_unix": t, "pid": pid, "proc_start": start,
+            "bytes_from_peer": from_peer, "bytes_to_peer": to_peer
+        }))
+        .expect("a complete counters record is a sample")
+    }
+
+    /// The ring outlives a restart. An exchange the previous generation relayed is its own traffic,
+    /// so it cannot establish the data path of the process that holds its PID now.
+    #[tokio::test]
+    async fn an_exchange_from_the_previous_generation_cannot_verify_the_data_path() {
+        let state = state_dir("gen-state");
+        let run = state_dir("gen-run");
+        let me = std::process::id();
+        let now = unix_now();
+        let current = proc_start(me);
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "proc_start": current,
+                   "since_unix": now - 3_600})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "proc_start": current,
+                   "started_unix": now - 3_600, "sampled_unix": now,
+                   "bytes_from_peer": 100, "bytes_to_peer": 100,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("gen".into()), Some(run.clone()))
+            .with_units(units_with(me, "active"), state_dir("gen-config"));
+        // What the killed generation left in the ring: an exchange, from the same PID it held.
+        let previous = current + 1;
+        for (t, from_peer, to_peer) in [(now - 15, 0, 0), (now - 10, 500, 500)] {
+            ctx.record_traffic(traffic_sample(t, me, previous, from_peer, to_peer));
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "no_recent_traffic"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"],
+            Value::Null,
+            "the previous process's exchange is not this one's"
+        );
+        let (_, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(tr["available"], true, "{tr}");
+        assert_eq!(
+            tr["history"],
+            json!([]),
+            "no rate is carried across the restart: {tr}"
+        );
+
+        // Control: this process's own exchange verifies normally, and only its windows are rated.
+        for (t, from_peer, to_peer) in [(now - 4, 0, 0), (now - 2, 100, 100)] {
+            ctx.record_traffic(traffic_sample(t, me, current, from_peer, to_peer));
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "traffic_observed"
+        );
+        let (_, tr) = get_json(&ctx, "/v1/traffic").await;
+        let history = tr["history"].as_array().unwrap();
+        assert_eq!(history.len(), 1, "{tr}");
+        assert_eq!(history[0]["from_peer_bps"], 50.0);
+        assert_eq!(history[0]["to_peer_bps"], 50.0);
     }
 
     #[tokio::test]
@@ -6658,7 +6762,8 @@ mod tests {
             },
             Some(crate::observe::TrafficSample {
                 t: now,
-                pid: 5,
+                pid: u64::from(std::process::id()),
+                proc_start: proc_start(std::process::id()),
                 from_peer: 10,
                 to_peer: 20,
             }),
@@ -7342,6 +7447,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
