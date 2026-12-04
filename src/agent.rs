@@ -308,9 +308,24 @@ impl Ctx {
         list.push_back(sample);
     }
 
+    /// The samples the data-path claim may use: only those of the process the unit publishes now.
+    /// The counters belong to one process, so growth recorded for a process that has restarted away
+    /// says nothing about the session that replaced it. A restart publishes `session.json` before
+    /// the new process has written valid counters, so at that moment there is no process to
+    /// attribute to and no sample is evidence; the previous one's exchange reused as this session's
+    /// data path is exactly the false healthy claim this refuses. `observe::rates` already treats a
+    /// restart as a new series.
     fn traffic_samples(&self) -> Vec<crate::observe::TrafficSample> {
         let list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        list.iter().copied().collect()
+        let current = self
+            .evidence(None)
+            .counters
+            .as_ref()
+            .and_then(|c| c["pid"].as_u64());
+        list.iter()
+            .filter(|sample| Some(sample.pid) == current)
+            .copied()
+            .collect()
     }
 
     /// The unit's main PID as systemd last reported it. `None` means this agent does not know which
@@ -8839,6 +8854,125 @@ mod tests {
 
     fn post(path: &str) -> String {
         format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}")
+    }
+
+    /// After a restart the unit publishes a new PID. Its counters start again at zero, while the
+    /// agent's sample ring still held the previous process's samples; a data path computed over
+    /// both would credit the new session with an exchange the old process relayed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restarted_unit_does_not_inherit_the_previous_process_exchange() {
+        use crate::observe::TrafficSample;
+        let state = state_dir("restart-state");
+        let run = state_dir("restart-run");
+        let old = std::process::id();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a live process to own the new unit's records");
+        let new = child.id();
+        let now = unix_now();
+        // A restart republishes the session before the new process has written valid counters.
+        let session = || {
+            std::fs::write(
+                run.join("session.json"),
+                json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                       "direction": "direct", "pid": new, "since_unix": now - 5})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let counters = |from_peer: u64, to_peer: u64| {
+            std::fs::write(
+                run.join("counters.json"),
+                json!({"counters_version": 1, "pid": new, "started_unix": now - 4,
+                       "sampled_unix": now, "bytes_from_peer": from_peer, "bytes_to_peer": to_peer,
+                       "streams_total": 1, "sessions_total": 1})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        session();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "unknown".into(),
+                sub: "unknown".into(),
+                result: "unknown".into(),
+                main_pid: new,
+                enabled: "unknown".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("restarted".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+
+        // The process before the restart relayed payload in both directions 10 s ago.
+        for (t, a, b) in [(now - 20, 0, 0), (now - 10, 6_000, 3_000)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(old),
+                from_peer: a,
+                to_peer: b,
+            });
+        }
+        let refused = async |ctx: &Ctx, why: &str| {
+            let (code, st) = route(&get("/v1/status"), b"", ctx).await;
+            assert_eq!(code, 200);
+            assert_eq!(
+                st["tunnel"]["state"], "session_authorized",
+                "{why}: the new session carried nothing; the old process's exchange is not its data path: {st}"
+            );
+            assert_eq!(
+                st["tunnel"]["tiers"]["data_path"]["result"], "no_recent_traffic",
+                "{why}: {st}"
+            );
+            assert!(
+                st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"].is_null(),
+                "{why}: {st}"
+            );
+            let (code, d) = post_json(ctx, "/v1/diagnostics").await;
+            assert_eq!(code, 200);
+            assert_eq!(d["verified"], false, "{why}: {d}");
+            assert_ne!(d["highest_passed_tier"], "data_path", "{why}: {d}");
+        };
+        // The new process has not published counters yet: there is nothing to attribute to.
+        refused(&ctx, "before the new counters were written").await;
+
+        // The restarted unit has sampled counters since, with no growth of its own.
+        counters(100, 50);
+        for t in [now - 5, now - 3] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(new),
+                from_peer: 100,
+                to_peer: 50,
+            });
+        }
+
+        refused(&ctx, "after the new counters were written, without growth").await;
+
+        // The restarted process's own exchange is still evidence once it happens.
+        ctx.record_traffic(TrafficSample {
+            t: now - 1,
+            pid: u64::from(new),
+            from_peer: 900,
+            to_peer: 400,
+        });
+        let (_, st) = route(&get("/v1/status"), b"", &ctx).await;
+        assert_eq!(
+            st["tunnel"]["state"], "carrying_traffic",
+            "growth inside the new process is its own data path: {st}"
+        );
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["verified"], true, "{d}");
+        assert_eq!(d["highest_passed_tier"], "data_path", "{d}");
+
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
     }
 
     #[tokio::test]

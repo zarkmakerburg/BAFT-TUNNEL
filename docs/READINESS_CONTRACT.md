@@ -20,7 +20,7 @@ Levels are not cumulative claims: a higher level never follows from a lower one.
 - Level 3 is evidence about the session that is published *now*: relayed growth older than `session.json`'s `since_unix`, or observed only by a sample interval that began at or before it, never verifies it (a carrier cut keeps the unit and its counters), and `since_unix` is that session's own start — a session that outlives a peer keeps it.
 - Diagnostics highest_passed_tier may reach integrity only after a successful fresh in-product probe. The verified field describes observed data-path verification; it is not production readiness. Apply receipt ready remains Unknown.
 - Without unit evidence (no instance, unreadable runtime files, wrong PID) the unit and session tiers are `unknown`. `listener_accepting` is a separate, weaker fact.
-- Counters older than three sampling intervals are `fresh: false`; no rate is invented across a process restart.
+- Counters older than three sampling intervals are `fresh: false`; no rate and no data-path claim is invented across a process restart. The agent keeps no counters of a process it no longer reads, so a restarted unit's session starts with no growth of its own.
 - Apply receipt `ready` is `"unknown"` in every outcome. `session: observed` means the unit recorded an authorized session after start, not that bytes flow. The LAB stages assert a receipt claiming ready fails the run.
 - The panel renders only values the API returned. A failed or missing endpoint shows Unknown or Unavailable.
 
