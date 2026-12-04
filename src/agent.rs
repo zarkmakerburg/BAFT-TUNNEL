@@ -126,8 +126,16 @@ pub struct Ctx {
     /// Address the Fleet hub listener is bound to; `Some` only after `--fleet-config` bound it.
     #[allow(dead_code)] // read by GET /v1/fleet/nodes once that route reports the hub listener
     pub fleet_hub_listen: std::sync::Mutex<Option<SocketAddr>>,
+    /// Public, non-secret parameters used to create a one-time encoded Fleet Join offer.
+    pub fleet_join_offer: std::sync::Mutex<Option<crate::fleet_run::JoinOfferContext>>,
     /// ADR-0051 Path A enrollment offers (in memory only; nothing persists a token).
     pub fleet_enroll: std::sync::Mutex<crate::fleet_enroll::Enroller>,
+    /// The unit's main PID as systemd last reported it, or 0 while unknown. The unit's records are
+    /// attributed to this process and to no other; see `observe::owned`. Routes that ask systemd
+    /// themselves pass its answer, the others use this value.
+    unit_pid: std::sync::atomic::AtomicU32,
+    /// The start time systemd's main PID had when it was learned, so a reused PID is noticed.
+    unit_start: std::sync::atomic::AtomicU64,
     /// systemd access for the bound instance: state reads, and start/stop/enable/disable requests
     /// through the root control helper (ADR-0023). Tests substitute a fake.
     units: Arc<dyn crate::apply::Units + Send + Sync>,
@@ -160,6 +168,16 @@ impl crate::fleet_hub::HubStore for Ctx {
     fn hub(&self) -> &std::sync::Mutex<crate::fleet::Hub> {
         &self.fleet
     }
+
+    fn report_accepted(&self, identity: &crate::fleet_hub::Identity) {
+        // Capture time after the report has been read and accepted, not before a bounded body read.
+        let now = unix_now();
+        let mut enroller = self
+            .fleet_enroll
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _ = enroller.acknowledge_first_report(&identity.node_id, &identity.fingerprint, now);
+    }
 }
 
 impl Ctx {
@@ -186,7 +204,10 @@ impl Ctx {
             long: std::sync::Mutex::new(long),
             fleet: std::sync::Mutex::new(crate::fleet::Hub::default()),
             fleet_hub_listen: std::sync::Mutex::new(None),
+            fleet_join_offer: std::sync::Mutex::new(None),
             fleet_enroll: std::sync::Mutex::new(crate::fleet_enroll::Enroller::default()),
+            unit_pid: std::sync::atomic::AtomicU32::new(0),
+            unit_start: std::sync::atomic::AtomicU64::new(0),
             units: Arc::new(crate::apply::SystemUnits::default()),
             config_dir: PathBuf::from("/etc/baft-tunnel"),
             setup: Arc::new(crate::setup_helper::SystemSetupHelper::default()),
@@ -276,10 +297,9 @@ impl Ctx {
 
     fn record_traffic(&self, sample: crate::observe::TrafficSample) {
         let mut list = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-        if list
-            .back()
-            .is_some_and(|last| last.t == sample.t && last.pid == sample.pid)
-        {
+        if list.back().is_some_and(|last| {
+            last.t == sample.t && last.pid == sample.pid && last.proc_start == sample.proc_start
+        }) {
             return;
         }
         if list.len() >= TRAFFIC_LEN {
@@ -293,7 +313,36 @@ impl Ctx {
         list.iter().copied().collect()
     }
 
+    /// The unit's main PID as systemd last reported it. `None` means this agent does not know which
+    /// process its unit's records belong to, and then none of them is attributed.
+    fn unit_pid(&self) -> Option<u32> {
+        let pid = self.unit_pid.load(std::sync::atomic::Ordering::Relaxed);
+        (pid > 0).then_some(pid)
+    }
+
+    /// The identity this agent last learned for the unit: its main PID and that process's start
+    /// time. Both have to match a published record before it is trusted, so a reused PID shows up
+    /// as a changed identity and not as the same one.
+    fn unit_identity(&self) -> (Option<u32>, Option<u64>) {
+        let start = self.unit_start.load(std::sync::atomic::Ordering::Relaxed);
+        (self.unit_pid(), (start > 0).then_some(start))
+    }
+
+    fn remember_unit_pid(&self, pid: Option<u32>) {
+        self.unit_pid
+            .store(pid.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        let start = pid
+            .and_then(|pid| crate::observe::started_ticks(u64::from(pid)))
+            .unwrap_or(0);
+        self.unit_start
+            .store(start, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn evidence(&self, main_pid: Option<u32>) -> crate::observe::Evidence {
+        // Routes that already asked systemd pass its answer; the rest reuse the one this agent last
+        // learned, so every read is attributed to the unit's own process instead of to whichever
+        // process happens to be alive in the runtime directory.
+        let main_pid = main_pid.or_else(|| self.unit_pid());
         self.runtime_dir
             .as_deref()
             .map(|d| crate::observe::read(d, main_pid))
@@ -306,7 +355,7 @@ impl Ctx {
             sample.ts,
             sample.up,
             sample.rtt_ms,
-            traffic.map(|t| (t.pid, t.from_peer, t.to_peer)),
+            traffic.map(|t| (t.pid, t.proc_start, t.from_peer, t.to_peer)),
         );
         long.flush_if_due(sample.ts);
     }
@@ -379,6 +428,18 @@ async fn sampler(ctx: Arc<Ctx>) {
                 std::process::exit(0);
             }
             continue;
+        }
+        // The records name the process that wrote them. Ask systemd when this agent has not learned
+        // the unit's main PID yet, or the unit now publishes from a different process (a restart),
+        // so counters stay attributed to the process that owns them: one `systemctl show` per
+        // restart, not one per tick.
+        let published = ctx
+            .runtime_dir
+            .as_deref()
+            .map(crate::observe::published_identity)
+            .unwrap_or((None, None));
+        if published != ctx.unit_identity() {
+            let _ = unit_view(&ctx).await;
         }
         let sample = ctx.probe().await;
         ctx.record(sample);
@@ -930,6 +991,8 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
             | "/v1/probe/run"
             | "/v1/geo"
             | "/v1/fleet/nodes"
+            | "/v1/fleet/hub/provision"
+            | "/v1/fleet/hub/restart"
             | "/v1/fleet/enroll"
             | "/v1/fleet/enroll/offer"
             | "/v1/fleet/enroll/confirm"
@@ -962,6 +1025,8 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
             crate::geoip::geo_json(ctx.state_dir.as_deref(), config.remote()),
         ),
         ("GET", "/v1/fleet/nodes") => (200, fleet_nodes(ctx)),
+        ("POST", "/v1/fleet/hub/provision") => fleet_hub_provision_route(ctx, body).await,
+        ("POST", "/v1/fleet/hub/restart") => fleet_hub_restart_route(ctx, body).await,
         ("GET", "/v1/fleet/enroll") => fleet_enroll_route(ctx, "list", body),
         ("POST", "/v1/fleet/enroll/offer") => fleet_enroll_route(ctx, "offer", body),
         ("POST", "/v1/fleet/enroll/confirm") => fleet_enroll_route(ctx, "confirm", body),
@@ -1121,6 +1186,8 @@ async fn setup_mode_route(method: &str, path: &str, body: &[u8], ctx: &Ctx) -> (
         ("POST", "/v1/probe/run") => crate::probe_api::run(ctx.state_dir.as_deref(), body).await,
         ("GET", "/v1/geo") => (200, crate::geoip::geo_json(ctx.state_dir.as_deref(), None)),
         ("GET", "/v1/fleet/nodes") => (200, fleet_nodes(ctx)),
+        ("POST", "/v1/fleet/hub/provision") => fleet_hub_provision_route(ctx, body).await,
+        ("POST", "/v1/fleet/hub/restart") => fleet_hub_restart_route(ctx, body).await,
         ("GET", "/v1/fleet/enroll") => fleet_enroll_route(ctx, "list", body),
         ("POST", "/v1/fleet/enroll/offer") => fleet_enroll_route(ctx, "offer", body),
         ("POST", "/v1/fleet/enroll/confirm") => fleet_enroll_route(ctx, "confirm", body),
@@ -3989,6 +4056,36 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         });
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
+    let age = unix_now().saturating_sub(sampled);
+    // A publisher that died cannot refresh its own file. The supervisor leaves the plane's last
+    // known state with `publisher.state: dead` and a fresh timestamp, so waiting for the sample to
+    // age out would present a plane nobody is observing as current for three intervals. The death
+    // is answered here; a document written before the field existed makes no claim either way.
+    if udp["publisher"]["state"] == "dead" {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane status publisher died; it no longer observes the plane, so the last published state is not current evidence",
+            "sampled_unix": sampled,
+            "age_s": age,
+            "publisher": udp["publisher"],
+        });
+    }
+    // A dead publisher is answered above. A publisher that keeps failing its writes still cannot
+    // rewrite the file, so it keeps the last state it wrote — often `serving` — with a live `pid`,
+    // and the pid check in `evidence()` cannot see that. Report the last published state only while
+    // it is current; health and traffic already refuse a sample older than three intervals.
+    if age > 3 * crate::session_status::COUNTER_SECONDS {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane sample is stale (its publisher stopped or its writes keep failing); the last published state is not evidence of what the plane is doing now",
+            "sampled_unix": sampled,
+            "age_s": age,
+        });
+    }
     json!({
         "configured": true,
         "available": true,
@@ -4007,14 +4104,22 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
             "dropped_no_session": udp["dropped_no_session"],
             "refused_flows": udp["refused_flows"],
         },
+        // Which of those counters this plane's mode cannot move at all (`udp.json`'s
+        // `not_applicable`): a `0` there means "not possible here", not "did not happen". Null
+        // when the plane's document predates the field — the plane made no claim, so neither does
+        // this surface.
+        "not_applicable": udp["not_applicable"],
         "last_activity_unix": udp["last_activity_unix"],
         // The stage of the last failed datagram session, in the same `{stage, at_unix}` shape and
         // vocabulary as the tunnel's `last_failure`. Null means this plane has not recorded one.
         "last_failure": udp["last_failure"],
         "max_datagram_bytes": udp["max_datagram_bytes"],
         "max_payload_bytes": udp["max_payload_bytes"],
+        // The writer's own health: `failed_writes_total` explains sample gaps that the plane did
+        // not cause; null when the plane's document predates the field.
+        "publisher": udp["publisher"],
         "sampled_unix": sampled,
-        "age_s": unix_now().saturating_sub(sampled),
+        "age_s": age,
     })
 }
 
@@ -4106,13 +4211,14 @@ fn unix_now() -> u64 {
 /// systemd state of the instance and its main PID, when the agent knows the instance.
 async fn unit_view(ctx: &Ctx) -> (Value, Option<u32>) {
     let Some(name) = ctx.instance.clone() else {
+        ctx.remember_unit_pid(None);
         return (
             json!({"result": "unknown", "reason": "the agent was started without --instance"}),
             None,
         );
     };
     let units = ctx.units.clone();
-    match tokio::task::spawn_blocking(move || units.state(&name)).await {
+    let (unit, pid) = match tokio::task::spawn_blocking(move || units.state(&name)).await {
         Ok(st) => {
             let result = match st.active.as_str() {
                 "active" => "active",
@@ -4132,7 +4238,12 @@ async fn unit_view(ctx: &Ctx) -> (Value, Option<u32>) {
             )
         }
         Err(_) => (json!({"result": "unknown"}), None),
-    }
+    };
+    // Every route that reports on the unit goes through here, so this is where the agent learns
+    // which process its records may belong to. `None` (systemd unreachable, unit stopped) means the
+    // records cannot be attributed and `observe::read` refuses all of them.
+    ctx.remember_unit_pid(pid);
+    (unit, pid)
 }
 
 fn stored_diagnostics(ctx: &Ctx) -> Option<Value> {
@@ -4214,6 +4325,17 @@ fn integrity_tier(last_probe: Option<Value>, now: u64) -> Value {
     })
 }
 
+/// Whether the bound unit is running. An explicit systemd `inactive` (or any non-active state)
+/// wins over fallbacks: a port that answers or a still-live counters file must not call a stopped
+/// unit running. Fallbacks are used only while the unit state is genuinely `unknown`.
+fn unit_is_running(unit: &Value, counters_live: bool, listening: bool) -> bool {
+    match unit["result"].as_str() {
+        Some("active") => true,
+        Some("inactive") => false,
+        _ => counters_live || listening,
+    }
+}
+
 /// End-to-end tunnel state as separate evidence tiers (ADR-0024). The summary `state` is the
 /// highest tier actually observed; it never says "ready" and never implies integrity.
 async fn tunnel_status(
@@ -4225,7 +4347,15 @@ async fn tunnel_status(
 ) -> Value {
     let now = unix_now();
     let ev = ctx.evidence(pid);
-    let samples = ctx.traffic_samples();
+    // Only samples written by the process the counters describe can vouch for this unit. The ring
+    // outlives a restart, and a reused PID would otherwise let the previous generation's exchange
+    // stand for the new one.
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        ev.counters
+            .as_ref()
+            .and_then(crate::observe::published_generation),
+    );
     let last_bidi = crate::observe::last_bidirectional(&samples);
     let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
     let counters_age = ev
@@ -4235,9 +4365,11 @@ async fn tunnel_status(
         .map(|t| now.saturating_sub(t));
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
-    let running = unit["result"] == "active"
-        || counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS)
-        || (has_listener && listening);
+    let running = unit_is_running(
+        unit,
+        counters_age.is_some_and(|a| a <= 3 * crate::session_status::COUNTER_SECONDS),
+        has_listener && listening,
+    );
     let state = if session && traffic_recent {
         "carrying_traffic"
     } else if session {
@@ -4289,7 +4421,15 @@ fn health_view(h: Option<&Value>, now: u64) -> Value {
     let Some(h) = h else {
         return json!({"state": "unknown", "reason": "the unit publishes no health evidence"});
     };
-    let age = now.saturating_sub(h["sampled_unix"].as_u64().unwrap_or(0));
+    let sampled = h["sampled_unix"].as_u64().unwrap_or(0);
+    if sampled > now {
+        return json!({
+            "state": "unknown",
+            "reason": "health evidence is from the future",
+            "sampled_unix": sampled,
+        });
+    }
+    let age = now - sampled;
     if age > 3 * crate::session_status::COUNTER_SECONDS {
         return json!({"state": "unknown", "reason": "health evidence is stale", "age_s": age});
     }
@@ -4321,7 +4461,10 @@ fn traffic(ctx: &Ctx) -> Value {
             },
         });
     };
-    let samples = ctx.traffic_samples();
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        crate::observe::published_generation(&c),
+    );
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
     let age = now.saturating_sub(sampled);
@@ -4362,6 +4505,18 @@ fn parse_release(v: &str) -> Option<(u64, u64, u64)> {
     Some(t)
 }
 
+/// ADR-0035 accepts only a stable `vMAJOR.MINOR.PATCH` tag. Re-render the parsed numbers so the
+/// displayed tag and the installer URL never carry a noncanonical spelling such as leading zeros
+/// or a `+` sign from a hand-edited file. Missing `v`, prerelease and malformed tags stay rejected.
+fn canonical_release_tag(v: &str) -> Option<String> {
+    let core = v.strip_prefix('v')?;
+    if core.starts_with('v') {
+        return None;
+    }
+    let (major, minor, patch) = parse_release(core)?;
+    Some(format!("v{major}.{minor}.{patch}"))
+}
+
 /// ADR-0035: compare the running version with the tag `update-check.sh` recorded. The agent
 /// never goes online. Releases up to v0.2.1 report 0.1.0, which is "unknown", never a guess.
 fn update_state(installed: &str, latest: Option<&str>) -> &'static str {
@@ -4388,44 +4543,141 @@ fn update_notice(ctx: &Ctx) -> Value {
     let latest = file
         .as_ref()
         .and_then(|f| f["latest_tag"].as_str())
-        .filter(|t| parse_release(t).is_some() && t.starts_with('v'));
-    let state = update_state(installed, latest);
+        .and_then(canonical_release_tag);
+    let state = update_state(installed, latest.as_deref());
     let shown = matches!(state, "update_available" | "unknown_installed");
     json!({
         "state": state,
         "installed": installed,
-        "latest_tag": latest,
+        "latest_tag": latest.as_deref(),
         "checked_unix": file.as_ref().and_then(|f| f["checked_unix"].as_u64()),
-        "command": latest.filter(|_| shown).map(|t| format!(
+        "command": latest.as_deref().filter(|_| shown).map(|t| format!(
             "curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/{t}/scripts/quick-install.sh | sudo bash -s -- --register NAME"
         )),
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FleetHubProvisionRequest {
+    hub_name: String,
+    dial_san: String,
+    listen: String,
+    #[serde(default)]
+    join_listen: Option<String>,
+}
+
+/// Provision a Hub identity through the bounded root helper. The response is deliberately marked
+/// restart_required: the helper has installed the per-instance LoadCredential drop-in and config,
+/// but this Agent process does not claim the Hub listener is active until systemd restarts it.
+async fn fleet_hub_provision_route(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
+    if body.len() > 4096 {
+        return (413, json!({"error": "request too large"}));
+    }
+    let request: FleetHubProvisionRequest = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => return (400, json!({"error": "invalid Hub provisioning request"})),
+    };
+    let Some(instance) = ctx.instance.clone() else {
+        return (
+            503,
+            json!({"error": "this Agent is not bound to an instance"}),
+        );
+    };
+    let control_dir = ctx.pair_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::fleet_helper::request_hub_identity(
+            &control_dir,
+            &instance,
+            &request.hub_name,
+            &request.dial_san,
+            &request.listen,
+            request.join_listen.as_deref(),
+            Duration::from_secs(30),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => (202, value),
+        Ok(Err(error)) => (503, json!({"error": error})),
+        Err(_) => (500, json!({"error": "Hub provisioning worker failed"})),
+    }
+}
+
+/// Queue a bounded restart of this Agent after the operator has reviewed the pending Hub setup.
+/// The endpoint returns immediately; the browser reconnects and reads the real listener state.
+async fn fleet_hub_restart_route(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
+    if body.len() > 16 || (!body.is_empty() && body != b"{}") {
+        return (400, json!({"error": "invalid restart request"}));
+    }
+    let Some(instance) = ctx.instance.clone() else {
+        return (
+            503,
+            json!({"error": "this Agent is not bound to an instance"}),
+        );
+    };
+    let config_path = std::path::Path::new(crate::fleet_helper::FLEET_CONFIG_ROOT)
+        .join(format!("{instance}.json"));
+    let config_ready = std::fs::read(&config_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|config| {
+            config["hub"]["key_credential"] == crate::fleet_helper::HUB_CREDENTIAL_ID
+        });
+    if !config_ready {
+        return (
+            409,
+            json!({"error": "Hub configuration is not ready for activation"}),
+        );
+    }
+    let control_dir = ctx.pair_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::fleet_helper::queue_agent_restart(&control_dir, &instance)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => (202, json!({"state": "restart_queued"})),
+        Ok(Err(error)) => (409, json!({"error": error})),
+        Err(_) => (500, json!({"error": "Agent restart worker failed"})),
+    }
 }
 
 /// Fleet enrollment operator routes (ADR-0051 Path A). Signing goes through the root Fleet helper
 /// (the CA key never reaches the agent, M5); without an instance or helper `confirm` answers 503.
 fn fleet_enroll_route(ctx: &Ctx, op: &str, body: &[u8]) -> (u16, Value) {
     let now = unix_now();
+    if op == "confirm" {
+        let signer = ctx.instance.as_deref().map(|name| {
+            |node_id: &str, csr: &str| {
+                crate::fleet_helper::sign(
+                    &ctx.pair_dir,
+                    name,
+                    node_id,
+                    csr,
+                    std::time::Duration::from_secs(8),
+                )
+                .map_err(|_| crate::fleet_enroll::Error::Sign)
+            }
+        });
+        return match signer.as_ref() {
+            Some(sign) => {
+                crate::fleet_api::confirm_shared(&ctx.fleet_enroll, body, now, Some(sign))
+            }
+            None => crate::fleet_api::confirm_shared(&ctx.fleet_enroll, body, now, None),
+        };
+    }
+    let join_offer = if op == "offer" {
+        ctx.fleet_join_offer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    } else {
+        None
+    };
     let mut e = ctx.fleet_enroll.lock().unwrap_or_else(|e| e.into_inner());
     match op {
         "list" => crate::fleet_api::list(&mut e, now),
-        "offer" => crate::fleet_api::offer(&mut e, body, now),
-        "confirm" => match ctx.instance.as_deref() {
-            Some(name) => {
-                let signer = |node_id: &str, csr: &str| {
-                    crate::fleet_helper::sign(
-                        &ctx.pair_dir,
-                        name,
-                        node_id,
-                        csr,
-                        std::time::Duration::from_secs(8),
-                    )
-                    .map_err(|_| crate::fleet_enroll::Error::Sign)
-                };
-                crate::fleet_api::confirm(&mut e, body, now, Some(&signer))
-            }
-            None => crate::fleet_api::confirm(&mut e, body, now, None),
-        },
+        "offer" => crate::fleet_api::offer(&mut e, body, now, join_offer.as_ref()),
         _ => crate::fleet_api::deny(&mut e, body),
     }
 }
@@ -4482,8 +4734,26 @@ fn fleet_nodes(ctx: &Ctx) -> Value {
             })
         })
         .collect();
+    let hub_listen = ctx.fleet_hub_listen.lock().ok().and_then(|listen| *listen);
+    let hub_configured = ctx.instance.as_ref().is_some_and(|instance| {
+        let path = std::path::Path::new(crate::fleet_helper::FLEET_CONFIG_ROOT)
+            .join(format!("{instance}.json"));
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|config| {
+                config["hub"]["key_credential"] == crate::fleet_helper::HUB_CREDENTIAL_ID
+            })
+    });
+    let hub = json!({
+        "configured": hub_configured,
+        "listener": hub_listen.is_some(),
+        "listen": hub_listen.map(|address| address.to_string()),
+        "restart_required": hub_configured && hub_listen.is_none(),
+        "reason": if !hub_configured { Some("Hub is not configured") } else if hub_listen.is_none() { Some("Agent restart required to activate Hub") } else { None },
+    });
     json!({
-        "hub": {"listener": false, "reason": "hub listener not enabled (Preview, ADR-0045)"},
+        "hub": hub,
         "latest_tag": latest,
         "nodes": nodes,
     })
@@ -4702,7 +4972,12 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let now = unix_now();
     let (unit, pid) = unit_view(ctx).await;
     let ev = ctx.evidence(pid);
-    let samples = ctx.traffic_samples();
+    let samples = crate::observe::samples_of(
+        &ctx.traffic_samples(),
+        ev.counters
+            .as_ref()
+            .and_then(crate::observe::published_generation),
+    );
     let session = ev.session.as_ref();
     let since = session.and_then(|s| s["since_unix"].as_u64()).unwrap_or(0);
     let failure = ev
@@ -4812,7 +5087,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         };
         tiers.push(t);
     }
-    let running = unit["result"] == "active" || ev.counters.is_some();
+    let running = unit_is_running(&unit, ev.counters.is_some(), false);
     tiers.push(match session {
         Some(s) => tier_with_params(
             "session", "pass", "unit_session",
@@ -5023,6 +5298,129 @@ mod tests {
 
     const TOKEN: &str = "tttttttttttttttttttttttttttttttttttttttt";
 
+    #[test]
+    fn fleet_offer_unavailable_without_join_listener() {
+        let ctx = Ctx::with_config(None, TOKEN.to_string(), None);
+        let (status, body) = fleet_enroll_route(&ctx, "offer", br#"{"node_id":"edge-1"}"#);
+        assert_eq!(status, 503);
+        assert!(body["error"].as_str().unwrap().contains("Join listener"));
+        let (_, listed) = fleet_enroll_route(&ctx, "list", b"");
+        assert!(listed["offers"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fleet_offer_contains_configured_endpoint_and_hub_pin() {
+        let ctx = Ctx::with_config(None, TOKEN.to_string(), None);
+        *ctx.fleet_join_offer.lock().unwrap() = Some(crate::fleet_run::JoinOfferContext {
+            host: "join.example.test".into(),
+            port: 18444,
+            report_host: "join.example.test".into(),
+            report_port: 18443,
+            hub_id: "hub-1".into(),
+            hub_name: "hub-1.fleet.baft.invalid".into(),
+            hub_pin: "ab".repeat(32),
+        });
+        let (status, body) = fleet_enroll_route(&ctx, "offer", br#"{"node_id":"edge-1"}"#);
+        assert_eq!(status, 200);
+        let code = body["join_offer"].as_str().unwrap();
+        let decoded = crate::fleet_join::JoinOffer::decode(code, unix_now()).unwrap();
+        assert_eq!(decoded.host, "join.example.test");
+        assert_eq!(decoded.port, 18444);
+        assert_eq!(decoded.report_host, "join.example.test");
+        assert_eq!(decoded.report_port, 18443);
+        assert_eq!(decoded.hub_id, "hub-1");
+        assert_eq!(decoded.hub_name, "hub-1.fleet.baft.invalid");
+        assert_eq!(decoded.hub_pin, "ab".repeat(32));
+        assert_eq!(decoded.node_id, "edge-1");
+    }
+
+    #[tokio::test]
+    async fn fleet_hub_provision_route_requires_valid_request_and_bound_helper() {
+        let unbound = Ctx::with_config(None, TOKEN.to_string(), None);
+        let (status, _) = fleet_hub_provision_route(&unbound, b"{}").await;
+        assert_eq!(status, 400);
+
+        let request =
+            br#"{"hub_name":"hub-1","dial_san":"DNS:hub.example.test","listen":"0.0.0.0:18443"}"#;
+        let (status, body) = fleet_hub_provision_route(&unbound, request).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"], "this Agent is not bound to an instance");
+
+        let bound = Ctx::with_config(None, TOKEN.to_string(), None)
+            .with_unit(Some("edge".into()), None)
+            .with_pair_dir(
+                std::env::temp_dir().join(format!("missing-fleet-control-{}", std::process::id())),
+            );
+        let (status, body) = fleet_hub_provision_route(&bound, request).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"], "the root Fleet helper is not installed");
+
+        let oversized = vec![b'x'; 4097];
+        let (status, _) = fleet_hub_provision_route(&bound, &oversized).await;
+        assert_eq!(status, 413);
+
+        let (status, _) = fleet_hub_restart_route(&unbound, b"bad").await;
+        assert_eq!(status, 400);
+        let (status, _) = fleet_hub_restart_route(&unbound, b"{}").await;
+        assert_eq!(status, 503);
+        let (status, body) = fleet_hub_restart_route(&bound, b"{}").await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body["error"],
+            "Hub configuration is not ready for activation"
+        );
+    }
+
+    #[test]
+    fn hub_store_enrolls_only_the_exact_delivered_node_certificate() {
+        let ctx = Ctx::with_config(None, TOKEN.to_owned(), None);
+        let now = unix_now();
+        let mut enroller = crate::fleet_enroll::Enroller::default();
+        let (offer_id, delivered_fingerprint) =
+            crate::fleet_enroll::test_support::awaiting_report(&mut enroller, "edge-1", now);
+        *ctx.fleet_enroll.lock().unwrap() = enroller;
+
+        let identity = |node_id: &str, fingerprint: &str| crate::fleet_hub::Identity {
+            node_id: node_id.to_owned(),
+            serial: "01".to_owned(),
+            fingerprint: fingerprint.to_owned(),
+            ekus: vec![crate::fleet::EKU_FLEET_NODE.to_owned()],
+        };
+        <Ctx as crate::fleet_hub::HubStore>::report_accepted(
+            &ctx,
+            &identity("edge-1", &"cd".repeat(32)),
+        );
+        assert_eq!(
+            ctx.fleet_enroll.lock().unwrap().pending(now + 1)[0].state,
+            crate::fleet_enroll::State::AwaitingReport
+        );
+
+        <Ctx as crate::fleet_hub::HubStore>::report_accepted(
+            &ctx,
+            &identity("edge-2", &delivered_fingerprint),
+        );
+        assert_eq!(
+            ctx.fleet_enroll.lock().unwrap().pending(now + 2)[0].state,
+            crate::fleet_enroll::State::AwaitingReport
+        );
+
+        <Ctx as crate::fleet_hub::HubStore>::report_accepted(
+            &ctx,
+            &identity("edge-1", &delivered_fingerprint),
+        );
+        assert_eq!(
+            ctx.fleet_enroll
+                .lock()
+                .unwrap()
+                .pending(now + 3)
+                .into_iter()
+                .find(|pending| pending.id == offer_id)
+                .unwrap()
+                .state,
+            crate::fleet_enroll::State::Enrolled
+        );
+    }
+
     fn sample() -> RuntimeConfig {
         serde_json::from_value(json!({
             "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
@@ -5114,7 +5512,8 @@ mod tests {
         }))
         .unwrap();
         let ctx = Ctx::new(config, TOKEN.into(), None)
-            .with_unit(Some("udp-test".into()), Some(dir.clone()));
+            .with_unit(Some("udp-test".into()), Some(dir.clone()))
+            .with_units(units_with(std::process::id(), "active"), dir.clone());
         let config = ctx.config.as_ref().expect("loaded configuration");
         let payload = status(&ctx, config).await;
         assert_eq!(payload["udp"]["configured"], true);
@@ -5125,11 +5524,13 @@ mod tests {
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
                 "state": "serving", "sessions_active": 1, "sessions_total": 3,
                 "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
                 "dropped_malformed": 1, "dropped_oversize": 0, "dropped_no_session": 2,
-                "refused_flows": 0, "last_activity_unix": now,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
                 "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now
             })
             .to_string(),
@@ -5143,6 +5544,9 @@ mod tests {
         assert_eq!(payload["udp"]["sessions_total"], 3);
         assert_eq!(payload["udp"]["counters"]["received"], 9);
         assert_eq!(payload["udp"]["counters"]["replied"], 7);
+        // The mode's impossible counters travel with the numbers, so a reader can tell "not possible
+        // here" from "did not happen".
+        assert_eq!(payload["udp"]["not_applicable"][0], "dropped_rate");
         assert_eq!(payload["udp"]["last_failure"], Value::Null);
         assert!(payload["udp"]["age_s"].as_u64().unwrap() < 5);
         assert!(
@@ -5155,7 +5559,8 @@ mod tests {
         std::fs::write(
             dir.join(crate::session_status::UDP_FILE),
             json!({
-                "udp_version": 1, "pid": std::process::id(), "mode": "forward",
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
                 "state": "listening", "sessions_active": 0, "sessions_total": 0,
                 "received": 0, "forwarded": 0, "replied": 0, "dropped_rate": 0,
                 "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 3,
@@ -5171,6 +5576,131 @@ mod tests {
         assert_eq!(payload["udp"]["last_failure"]["stage"], "identity");
         assert_eq!(payload["udp"]["last_failure"]["at_unix"], now);
         assert_eq!(payload["udp"]["counters"]["dropped_no_session"], 3);
+        // A plane whose document predates `not_applicable` is reported as having made no claim, not
+        // guessed at from `mode`.
+        assert_eq!(payload["udp"]["not_applicable"], Value::Null);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The registered P2: `spawn_publisher` detaches the publishing task and never inspects its
+    /// handle, so a panic (or a write that fails for good) leaves `udp.json` frozen with whatever
+    /// state it last wrote — a live `pid`, `state: serving`, and a `sampled_unix` that stops
+    /// advancing. Passing that document through would report a served plane nobody is observing;
+    /// the agent already refuses stale health and counter samples for the same reason.
+    #[tokio::test]
+    async fn a_frozen_datagram_sample_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-frozen");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-frozen".into()), Some(dir.clone()))
+            // The record names `/proc/1`, the boot process, so the unit fake names it too.
+            .with_units(units_with(1, "active"), dir.clone());
+        let config = ctx.config.as_ref().expect("loaded configuration");
+
+        // A publisher that stopped 20 s ago: the file still names a live pid, still carries that
+        // process's own start time and still says `serving`, because nothing rewrites it and nothing
+        // reaps the task. The record names `/proc/1`, the boot process, so the unit fake names it too.
+        let frozen = unix_now() - 20;
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": 1, "proc_start": proc_start(1), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": frozen,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": frozen
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a frozen `serving` sample is not evidence of a served plane"
+        );
+        assert_eq!(payload["udp"]["available"], false);
+        assert!(payload["udp"]["age_s"].as_u64().unwrap() >= 20);
+        assert!(
+            payload["udp"]["reason"].as_str().unwrap().contains("stale"),
+            "the surface must say why it cannot answer: {}",
+            payload["udp"]["reason"]
+        );
+        // The frozen numbers must not be presented as current counters.
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "{}",
+            payload["udp"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dead publisher must be visible without waiting for its sample to age: the supervisor
+    /// republishes the last plane state with `publisher.state: dead` and a fresh timestamp, which
+    /// is not evidence that anything is still watching the plane.
+    #[tokio::test]
+    async fn a_dead_datagram_publisher_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-publisher-dead");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-publisher".into()), Some(dir.clone()))
+            .with_units(units_with(std::process::id(), "active"), dir.clone());
+        let config = ctx.config.as_ref().expect("loaded configuration");
+        let now = unix_now();
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": std::process::id(),
+                "proc_start": proc_start(std::process::id()), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": now,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": now,
+                "publisher": {
+                    "state": "dead", "published_unix": now,
+                    "failed_writes_total": 3, "last_failure_unix": now
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(
+            payload["udp"]["state"], "unknown",
+            "a sample whose publisher is dead is not current evidence"
+        );
+        assert!(
+            payload["udp"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("publisher"),
+            "the surface must name the dead publisher: {}",
+            payload["udp"]["reason"]
+        );
+        assert_eq!(payload["udp"]["publisher"]["failed_writes_total"], 3);
+        assert!(
+            payload["udp"].get("counters").is_none(),
+            "frozen counters must not be shown as current: {}",
+            payload["udp"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5548,6 +6078,343 @@ mod tests {
         task.abort();
         assert!(closed, "connection still open");
         assert!(started.elapsed() < IO_TIMEOUT + Duration::from_secs(3));
+    }
+
+    #[test]
+    fn future_health_evidence_is_unknown_not_fresh() {
+        let now = 1_700_000_000u64;
+        let at = |sampled| {
+            health_view(
+                Some(&json!({"state": "healthy", "sampled_unix": sampled, "rtt_ms": 12.5})),
+                now,
+            )
+        };
+
+        let ahead = at(now + 60);
+        assert_eq!(ahead["state"], "unknown", "{ahead}");
+        assert_eq!(ahead["reason"], "health evidence is from the future");
+        assert_eq!(
+            at(now)["state"],
+            "healthy",
+            "evidence exactly at now is current"
+        );
+        let stale = at(now - 3 * crate::session_status::COUNTER_SECONDS - 1);
+        assert_eq!(stale["state"], "unknown");
+        assert_eq!(stale["reason"], "health evidence is stale");
+    }
+
+    /// The runtime directory is writable by the unit's user. A second live process there — a stray
+    /// publisher, a leftover script, a process that reused the PID after a kill — must not light up
+    /// any unit surface: the agent knows the unit's main PID from systemd, and this is not it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_foreign_live_process_cannot_light_up_the_unit_surfaces() {
+        use crate::observe::TrafficSample;
+        let dir = state_dir("foreign-surface");
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let foreign = other.id();
+        let now = unix_now();
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": foreign, "proc_start": proc_start(foreign),
+                   "since_unix": now})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "started_unix": now - 60,
+                   "sampled_unix": now, "bytes_from_peer": 900, "bytes_to_peer": 400,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("health.json"),
+            json!({"health_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "sampled_unix": now,
+                   "state": "healthy", "rtt_ms": 12.0})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("udp.json"),
+            json!({"udp_version": 1, "pid": foreign, "proc_start": proc_start(foreign),
+                   "mode": "forward", "state": "serving",
+                   "sessions_active": 1, "sessions_total": 1, "received": 9, "forwarded": 9,
+                   "replied": 9, "sampled_unix": now, "max_datagram_bytes": 1200,
+                   "max_payload_bytes": 1181})
+            .to_string(),
+        )
+        .unwrap();
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "serve", "listen": "127.0.0.1:1", "target": "127.0.0.1:2",
+            "local_id": "abroad", "peer_id": "iran", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        // systemd reports the unit inactive and no main PID: nothing in the directory is attributable.
+        let ctx = Ctx::new(config, TOKEN.into(), Some(state_dir("foreign-state")))
+            .with_unit(Some("foreign".into()), Some(dir.clone()))
+            .with_units(units_with(0, "inactive"), state_dir("foreign-config"));
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(foreign),
+                proc_start: proc_start(foreign),
+                from_peer,
+                to_peer,
+            });
+        }
+
+        let (code, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(code, 200);
+        assert_eq!(st["tunnel"]["state"], "down", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"],
+            "not_observed"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+        assert_eq!(
+            st["tunnel"]["health"]["state"], "unknown",
+            "another process's health is not this unit's"
+        );
+        assert_eq!(st["udp"]["state"], "unknown");
+        assert_eq!(st["udp"]["available"], false);
+        let (code, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(code, 200);
+        assert_eq!(tr["available"], false, "{tr}");
+        let (_, d) = post_json(&ctx, "/v1/diagnostics").await;
+        assert_eq!(d["tiers"][4]["result"], "unknown");
+        assert_eq!(d["tiers"][5]["result"], "unknown");
+        assert_eq!(d["verified"], false);
+
+        other.kill().unwrap();
+        let _ = other.wait();
+    }
+
+    /// A PID the unit held before a `SIGKILL` can be reused. The leftover records then name a live
+    /// process, but one that started after they were written, so they cannot describe this unit —
+    /// and once the restarted unit publishes its own records the surfaces recover on their own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reused_pid_cannot_verify_the_data_path_and_a_restart_recovers() {
+        use crate::observe::TrafficSample;
+        let dir = state_dir("reused-surface");
+        let now = unix_now();
+        let mut old = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let reused = old.id();
+        let old_start = proc_start(reused);
+        // The unit is killed outright, so no shutdown code removes its files.
+        old.kill().unwrap();
+        let _ = old.wait();
+        // The kernel can hand the PID to an unrelated process; two spawns can share a clock tick, a
+        // new generation cannot, so the holder starts after the one that wrote the files.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut holder = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let reused = holder.id();
+        assert!(proc_start(reused) > old_start);
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": reused, "proc_start": old_start,
+                   "since_unix": now - 3_600})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": reused, "proc_start": old_start,
+                   "started_unix": now - 3_600,
+                   "sampled_unix": now - 3_600, "bytes_from_peer": 900, "bytes_to_peer": 400,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(
+            serve_config(),
+            TOKEN.into(),
+            Some(state_dir("reused-state")),
+        )
+        .with_unit(Some("reused".into()), Some(dir.clone()))
+        .with_units(units_with(reused, "active"), state_dir("reused-config"));
+        for (t, from_peer, to_peer) in [(now - 20, 0, 0), (now - 10, 900, 400)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(reused),
+                proc_start: old_start,
+                from_peer,
+                to_peer,
+            });
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["tiers"]["unit"]["result"], "active");
+        assert_eq!(st["tunnel"]["state"], "running_no_session", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["authorized_session"]["result"], "not_observed",
+            "a record that predates the process holding its PID is not a session"
+        );
+        assert_eq!(st["tunnel"]["tiers"]["data_path"]["result"], "unknown");
+
+        // The restarted unit: a new PID, its own session, counters and exchange.
+        let mut new = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let restarted = new.id();
+        let fresh = unix_now();
+        std::fs::write(
+            dir.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": restarted, "proc_start": proc_start(restarted),
+                   "since_unix": now - 6})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("counters.json"),
+            json!({"counters_version": 1, "pid": restarted, "proc_start": proc_start(restarted),
+                   "started_unix": fresh,
+                   "sampled_unix": fresh, "bytes_from_peer": 0, "bytes_to_peer": 0,
+                   "streams_total": 0, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        for (t, from_peer, to_peer) in [(now - 5, 0, 0), (now - 4, 800, 300)] {
+            ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(restarted),
+                proc_start: proc_start(restarted),
+                from_peer,
+                to_peer,
+            });
+        }
+        let restarted_ctx = Ctx::new(
+            serve_config(),
+            TOKEN.into(),
+            Some(state_dir("restart-state")),
+        )
+        .with_unit(Some("reused".into()), Some(dir.clone()))
+        .with_units(units_with(restarted, "active"), state_dir("restart-config"));
+        for (t, from_peer, to_peer) in [(now - 5, 0, 0), (now - 4, 800, 300)] {
+            restarted_ctx.record_traffic(TrafficSample {
+                t,
+                pid: u64::from(restarted),
+                proc_start: proc_start(restarted),
+                from_peer,
+                to_peer,
+            });
+        }
+        let (_, st) = get_json(&restarted_ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "traffic_observed"
+        );
+        let (_, tr) = get_json(&restarted_ctx, "/v1/traffic").await;
+        assert_eq!(tr["available"], true, "{tr}");
+
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        new.kill().unwrap();
+        let _ = new.wait();
+    }
+
+    /// A sample as the agent reads it from a published counters record.
+    fn traffic_sample(
+        t: u64,
+        pid: u32,
+        start: u64,
+        from_peer: u64,
+        to_peer: u64,
+    ) -> crate::observe::TrafficSample {
+        crate::observe::sample(&json!({
+            "counters_version": 1, "sampled_unix": t, "pid": pid, "proc_start": start,
+            "bytes_from_peer": from_peer, "bytes_to_peer": to_peer
+        }))
+        .expect("a complete counters record is a sample")
+    }
+
+    /// The ring outlives a restart. An exchange the previous generation relayed is its own traffic,
+    /// so it cannot establish the data path of the process that holds its PID now.
+    #[tokio::test]
+    async fn an_exchange_from_the_previous_generation_cannot_verify_the_data_path() {
+        let state = state_dir("gen-state");
+        let run = state_dir("gen-run");
+        let me = std::process::id();
+        let now = unix_now();
+        let current = proc_start(me);
+        std::fs::write(
+            run.join("session.json"),
+            json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
+                   "direction": "direct", "pid": me, "proc_start": current,
+                   "since_unix": now - 3_600})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "proc_start": current,
+                   "started_unix": now - 3_600, "sampled_unix": now,
+                   "bytes_from_peer": 100, "bytes_to_peer": 100,
+                   "streams_total": 1, "sessions_total": 1})
+            .to_string(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("gen".into()), Some(run.clone()))
+            .with_units(units_with(me, "active"), state_dir("gen-config"));
+        // What the killed generation left in the ring: an exchange, from the same PID it held.
+        let previous = current + 1;
+        for (t, from_peer, to_peer) in [(now - 15, 0, 0), (now - 10, 500, 500)] {
+            ctx.record_traffic(traffic_sample(t, me, previous, from_peer, to_peer));
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "session_authorized", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "no_recent_traffic"
+        );
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["last_bidirectional_unix"],
+            Value::Null,
+            "the previous process's exchange is not this one's"
+        );
+        let (_, tr) = get_json(&ctx, "/v1/traffic").await;
+        assert_eq!(tr["available"], true, "{tr}");
+        assert_eq!(
+            tr["history"],
+            json!([]),
+            "no rate is carried across the restart: {tr}"
+        );
+
+        // Control: this process's own exchange verifies normally, and only its windows are rated.
+        for (t, from_peer, to_peer) in [(now - 4, 0, 0), (now - 2, 100, 100)] {
+            ctx.record_traffic(traffic_sample(t, me, current, from_peer, to_peer));
+        }
+        let (_, st) = get_json(&ctx, "/v1/status").await;
+        assert_eq!(st["tunnel"]["state"], "carrying_traffic", "{st}");
+        assert_eq!(
+            st["tunnel"]["tiers"]["data_path"]["result"],
+            "traffic_observed"
+        );
+        let (_, tr) = get_json(&ctx, "/v1/traffic").await;
+        let history = tr["history"].as_array().unwrap();
+        assert_eq!(history.len(), 1, "{tr}");
+        assert_eq!(history[0]["from_peer_bps"], 50.0);
+        assert_eq!(history[0]["to_peer_bps"], 50.0);
     }
 
     #[tokio::test]
@@ -6152,7 +7019,8 @@ mod tests {
             },
             Some(crate::observe::TrafficSample {
                 t: now,
-                pid: 5,
+                pid: u64::from(std::process::id()),
+                proc_start: proc_start(std::process::id()),
                 from_peer: 10,
                 to_peer: 20,
             }),
@@ -6265,6 +7133,20 @@ mod tests {
     }
 
     #[test]
+    fn release_tags_are_canonicalized_before_use() {
+        assert_eq!(canonical_release_tag("v1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(
+            canonical_release_tag("v01.02.003").as_deref(),
+            Some("v1.2.3")
+        );
+        assert_eq!(canonical_release_tag("v+1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(canonical_release_tag("1.2.3"), None);
+        assert_eq!(canonical_release_tag("vv1.2.3"), None);
+        assert_eq!(canonical_release_tag("v1.2.3-rc.1"), None);
+        assert_eq!(canonical_release_tag("v1.2.3; rm -rf /"), None);
+    }
+
+    #[test]
     fn update_state_never_guesses() {
         assert_eq!(update_state("0.2.2", None), "unchecked");
         assert_eq!(update_state("0.2.2", Some("junk")), "unchecked");
@@ -6310,6 +7192,26 @@ mod tests {
         let (_, body) = get_json(&ctx, "/v1/update").await;
         assert_eq!(body["state"], "unchecked");
         assert!(body["latest_tag"].is_null());
+    }
+
+    #[tokio::test]
+    async fn update_notice_normalizes_the_release_tag_before_the_command() {
+        let dir = state_dir("update-tag-normalization");
+        let ctx = Ctx::new(sample(), TOKEN.into(), Some(dir.clone()));
+        std::fs::write(
+            dir.join(UPDATE_FILE),
+            r#"{"latest_tag":"v01.02.003","checked_unix":1700000000}"#,
+        )
+        .unwrap();
+        let (_, body) = get_json(&ctx, "/v1/update").await;
+        assert_eq!(body["state"], "update_available", "{body}");
+        assert_eq!(body["latest_tag"], "v1.2.3", "{body}");
+        let command = body["command"].as_str().unwrap();
+        assert!(
+            command.contains("/v1.2.3/scripts/quick-install.sh"),
+            "{body}"
+        );
+        assert!(!command.contains("01.02.003"), "{body}");
     }
 
     #[tokio::test]
@@ -6771,13 +7673,15 @@ mod tests {
         std::fs::write(
             run.join("session.json"),
             json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 30})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me),
+                   "since_unix": now - 30})
             .to_string(),
         )
         .unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 60, "sampled_unix": now,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": now - 60, "sampled_unix": now,
                    "bytes_from_peer": 100, "bytes_to_peer": 50, "streams_total": 1, "sessions_total": 1})
             .to_string(),
         )
@@ -6800,6 +7704,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
@@ -6931,6 +7836,81 @@ mod tests {
         assert_eq!(d["verified"], false);
     }
 
+    #[tokio::test]
+    async fn an_explicitly_inactive_unit_is_not_running_because_a_port_answers() {
+        let state = state_dir("status-inactive");
+        let run = state_dir("status-inactive-run");
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let (unit, pid) = unit_view(&ctx).await;
+        assert_eq!(unit["result"], "inactive", "{unit}");
+        let tunnel = tunnel_status(&ctx, &serve_config(), true, &unit, pid).await;
+        assert_eq!(
+            tunnel["state"], "down",
+            "an inactive unit must not be called running just because the port answers: {tunnel}"
+        );
+        assert_eq!(tunnel["tiers"]["unit"]["result"], "inactive");
+        assert_eq!(tunnel["tiers"]["listener"]["result"], "pass");
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
+    #[tokio::test]
+    async fn diagnostics_do_not_call_an_inactive_unit_running_from_live_counters() {
+        let state = state_dir("diag-inactive");
+        let run = state_dir("diag-inactive-run");
+        let me = std::process::id();
+        std::fs::write(
+            run.join("counters.json"),
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me),
+                   "started_unix": unix_now(),
+                   "sampled_unix": unix_now(), "bytes_from_peer": 0, "bytes_to_peer": 0,
+                   "streams_total": 0, "sessions_total": 0})
+            .to_string(),
+        )
+        .unwrap();
+        let fake_units = Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: "inactive".into(),
+                sub: "dead".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        });
+        let ctx = Ctx::new(serve_config(), TOKEN.into(), Some(state.clone()))
+            .with_unit(Some("edge".into()), Some(run.clone()))
+            .with_units(fake_units, state.clone());
+        let report = run_diagnostics(&ctx, &serve_config()).await;
+        let session = report["tiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tier| tier["id"] == "session")
+            .expect("session tier");
+        assert_eq!(
+            session["result"], "unknown",
+            "a counters file does not make an inactive unit run: {report}"
+        );
+        assert!(
+            !session["evidence"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unit runs"),
+            "{report}"
+        );
+        std::fs::remove_dir_all(&state).unwrap();
+        std::fs::remove_dir_all(&run).unwrap();
+    }
+
     #[test]
     fn listen_must_be_loopback() {
         assert!(parse_listen("127.0.0.1:9000").is_ok());
@@ -6969,6 +7949,27 @@ mod tests {
             self.st.lock().unwrap().clone()
         }
         fn settle(&self, _: Duration) {}
+    }
+
+    /// A `Units` fake that reports exactly one main PID: the process this test says wrote the
+    /// runtime records. `observe::read` attributes evidence only to that process.
+    /// The kernel start time a writer publishes, so a hand-written record carries a real identity.
+    fn proc_start(pid: u32) -> u64 {
+        crate::observe::started_ticks(u64::from(pid)).expect("a live process has a start time")
+    }
+
+    fn units_with(main_pid: u32, active: &str) -> Arc<dyn crate::apply::Units + Send + Sync> {
+        Arc::new(AgentFake {
+            st: std::sync::Mutex::new(crate::apply::UnitState {
+                active: active.into(),
+                sub: active.into(),
+                result: active.into(),
+                main_pid,
+                enabled: "enabled".into(),
+                ..Default::default()
+            }),
+            log: std::sync::Mutex::new(vec![]),
+        })
     }
 
     fn lifecycle_ctx(dir: &Path, instance: Option<&str>, active: &str) -> (Ctx, Arc<AgentFake>) {

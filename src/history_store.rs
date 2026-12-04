@@ -1,7 +1,7 @@
 //! Bounded, persisted operational history (B5). One-minute buckets of real local probe results and
 //! unit payload-counter deltas, kept for 24 hours in `<state_dir>/history.json` so they survive an
 //! agent restart. Nothing is invented: a minute with no probe has no bucket, and a counter delta is
-//! counted only between two readings of the same unit process.
+//! counted only between two readings of the same process generation of the unit.
 use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -28,7 +28,7 @@ pub struct Bucket {
     pub up: u32,
     /// Sum of round-trip times of the successful probes, milliseconds.
     pub rtt_sum_ms: f64,
-    /// Payload bytes relayed in this minute, from counter deltas of one unit process.
+    /// Payload bytes relayed in this minute, from counter deltas of one process generation.
     pub from_peer_bytes: u64,
     pub to_peer_bytes: u64,
 }
@@ -43,7 +43,9 @@ struct Stored {
 pub struct LongHistory {
     path: Option<PathBuf>,
     buckets: VecDeque<Bucket>,
-    last_counters: Option<(u64, u64, u64)>,
+    /// The last counters reading: `(pid, proc_start, from_peer, to_peer)`. The start time is part of
+    /// the identity, so a reused PID does not continue the previous process's series.
+    last_counters: Option<(u64, u64, u64, u64)>,
     dirty: bool,
     last_flush: u64,
     /// Why the stored file was ignored or could not be written; reported, never hidden.
@@ -76,13 +78,15 @@ impl LongHistory {
         self.path.is_some()
     }
 
-    /// Count one real probe and, when the unit published counters, their growth.
+    /// Count one real probe and, when the unit published counters, their growth. A growth is only
+    /// counted between two readings of the same process generation; a restart at the same PID is a
+    /// new series, because the new process's counters do not continue the old one's.
     pub fn record(
         &mut self,
         now: u64,
         up: bool,
         rtt_ms: Option<f64>,
-        counters: Option<(u64, u64, u64)>,
+        counters: Option<(u64, u64, u64, u64)>,
     ) {
         let t = now - now % BUCKET_SECONDS;
         if self.buckets.back().is_none_or(|b| b.t < t) {
@@ -111,14 +115,14 @@ impl LongHistory {
             b.up += 1;
             b.rtt_sum_ms += rtt_ms.unwrap_or(0.0);
         }
-        if let Some((pid, from, to)) = counters {
-            if let Some((p, f, o)) = self.last_counters {
-                if p == pid && from >= f && to >= o {
+        if let Some((pid, start, from, to)) = counters {
+            if let Some((p, s, f, o)) = self.last_counters {
+                if p == pid && s == start && from >= f && to >= o {
                     b.from_peer_bytes = b.from_peer_bytes.saturating_add(from - f);
                     b.to_peer_bytes = b.to_peer_bytes.saturating_add(to - o);
                 }
             }
-            self.last_counters = Some((pid, from, to));
+            self.last_counters = Some((pid, start, from, to));
         }
         self.dirty = true;
     }
@@ -155,13 +159,22 @@ impl LongHistory {
         &self.buckets
     }
 
+    /// A bucket is current only when it is stamped at or before `now` and lies inside `window`.
+    /// A backward clock step can leave a bucket in the future; it remains stored so it can count
+    /// once `now` reaches it, but it is not current evidence in the meantime. The subtraction is
+    /// safe because the first condition proves `b.t <= now`.
+    fn counts_as_current(b: &Bucket, now: u64, window: u64) -> bool {
+        b.t <= now && now - b.t < window
+    }
+
+    /// Current buckets only: a future-dated bucket left by a clock step back is not exposed as a
+    /// sample or counted in the totals until `now` reaches it.
     pub fn view(&self, now: u64) -> Value {
-        let cutoff = now.saturating_sub(RETENTION_SECONDS);
         let (mut probes, mut up, mut from, mut to) = (0u64, 0u64, 0u64, 0u64);
         let samples: Vec<Value> = self
             .buckets
             .iter()
-            .filter(|b| b.t > cutoff)
+            .filter(|b| Self::counts_as_current(b, now, RETENTION_SECONDS))
             .map(|b| {
                 probes += u64::from(b.probes);
                 up += u64::from(b.up);
@@ -189,7 +202,8 @@ impl LongHistory {
         })
     }
 
-    /// Alerts derived only from stored probes; each carries its evidence.
+    /// Alerts derived only from stored probes; each carries its evidence. A bucket in the future
+    /// is not current evidence and cannot contribute to an alert window.
     pub fn alerts(&self, now: u64) -> Vec<Value> {
         let mut out = Vec::new();
         for (id, window, min, threshold) in [
@@ -202,7 +216,11 @@ impl LongHistory {
             ),
         ] {
             let (mut probes, mut up) = (0u32, 0u32);
-            for b in self.buckets.iter().filter(|b| b.t + window > now) {
+            for b in self
+                .buckets
+                .iter()
+                .filter(|b| Self::counts_as_current(b, now, window))
+            {
                 probes += b.probes;
                 up += b.up;
             }
@@ -263,11 +281,17 @@ impl LongHistory {
         }
     }
 
+    /// Runs that are current evidence at `now`.
+    ///
+    /// A run stamped ahead of the clock is kept in the file (so it can count once `now` catches
+    /// up) but is not reported as current in the meantime. Filtering here, not in `read_diag`,
+    /// keeps `record_diagnostics` from discarding it.
     pub fn diagnostics_runs(&self, now: u64) -> Vec<DiagRun> {
         self.path
             .as_ref()
             .and_then(|p| p.parent())
             .and_then(|d| read_diag(&d.join(DIAG_FILE), now))
+            .map(|runs| runs.into_iter().filter(|r| r.at_unix <= now).collect())
             .unwrap_or_default()
     }
 }
@@ -380,14 +404,21 @@ mod tests {
     }
 
     #[test]
-    fn counter_deltas_only_within_one_process() {
+    fn counter_deltas_only_within_one_process_generation() {
         let mut h = LongHistory::open(None, T0);
-        h.record(T0, true, Some(1.0), Some((7, 100, 200)));
-        h.record(T0 + 5, true, Some(1.0), Some((7, 150, 260)));
-        h.record(T0 + 10, true, Some(1.0), Some((8, 10, 10))); // restart: no delta
-        h.record(T0 + 15, true, Some(1.0), Some((8, 30, 15)));
+        h.record(T0, true, Some(1.0), Some((7, 11, 100, 200)));
+        h.record(T0 + 5, true, Some(1.0), Some((7, 11, 150, 260)));
+        h.record(T0 + 10, true, Some(1.0), Some((8, 12, 10, 10))); // restart: no delta
+        h.record(T0 + 15, true, Some(1.0), Some((8, 12, 30, 15)));
+        // The kernel reused PID 7 for a new process, whose counters are already above the old
+        // generation's last reading: that is not growth, because it is not the same process.
+        h.record(T0 + 20, true, Some(1.0), Some((7, 13, 1_000, 10)));
+        h.record(T0 + 25, true, Some(1.0), Some((7, 13, 1_030, 25)));
         let b = h.buckets().back().unwrap();
-        assert_eq!((b.from_peer_bytes, b.to_peer_bytes), (50 + 20, 60 + 5));
+        assert_eq!(
+            (b.from_peer_bytes, b.to_peer_bytes),
+            (50 + 20 + 30, 60 + 5 + 15)
+        );
     }
 
     #[test]
@@ -450,6 +481,111 @@ mod tests {
         assert_eq!(runs.len(), MAX_DIAG_RUNS);
         assert_eq!(runs[0].at_unix, T0 + 5, "oldest runs are dropped first");
         assert!(h.diagnostics_runs(T0 + RETENTION_SECONDS + 500).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bucket_in_the_future_is_not_current_after_a_clock_step_back() {
+        let mut h = LongHistory::open(None, T0);
+        let empty = h.view(T0);
+        assert_eq!(empty["totals"]["probes"], 0, "{empty}");
+        assert!(empty["samples"].as_array().unwrap().is_empty(), "{empty}");
+
+        // A bucket recorded at 3600 s is left in the future when the clock steps back to 3540 s.
+        h.record(T0 + 3600, true, Some(4.0), Some((7, 11, 0, 0)));
+        h.record(T0 + 3605, true, Some(4.0), Some((7, 11, 120, 30)));
+
+        let stepped_back = h.view(T0 + 3540);
+        assert_eq!(stepped_back["totals"]["probes"], 0, "{stepped_back}");
+        assert_eq!(
+            stepped_back["totals"]["from_peer_bytes"], 0,
+            "{stepped_back}"
+        );
+        assert_eq!(stepped_back["totals"]["to_peer_bytes"], 0, "{stepped_back}");
+        assert!(
+            stepped_back["samples"].as_array().unwrap().is_empty(),
+            "{stepped_back}"
+        );
+
+        // Exactly at the bucket's minute it is current, and it stays current while it spans now.
+        let at_now = h.view(T0 + 3600);
+        assert_eq!(at_now["totals"]["probes"], 2, "{at_now}");
+        assert_eq!(at_now["totals"]["from_peer_bytes"], 120, "{at_now}");
+        assert_eq!(at_now["totals"]["to_peer_bytes"], 30, "{at_now}");
+        assert_eq!(at_now["samples"][0]["t"], T0 + 3600);
+
+        let spans_now = h.view(T0 + 3630);
+        assert_eq!(spans_now["totals"]["probes"], 2, "{spans_now}");
+    }
+
+    #[test]
+    fn a_future_bucket_cannot_raise_an_availability_alert() {
+        let mut h = LongHistory::open(None, T0);
+        assert!(h.alerts(T0).is_empty(), "no probes, no alert");
+        for _ in 0..MIN_PROBES_1H {
+            h.record(T0 + 3600, false, None, None);
+        }
+        assert!(
+            h.alerts(T0).is_empty(),
+            "a future bucket must not drive an alert: {:?}",
+            h.alerts(T0)
+        );
+
+        // The same evidence becomes current only when now reaches the bucket.
+        let alerts = h.alerts(T0 + 3600);
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0]["id"], "availability_1h");
+        assert_eq!(
+            alerts[0]["evidence"]["probes"],
+            json!(MIN_PROBES_1H),
+            "{alerts:?}"
+        );
+    }
+
+    #[test]
+    fn a_future_diagnostics_run_is_not_current_until_now_reaches_it() {
+        let d = dir("diagfuture");
+        std::fs::write(d.join(DIAG_FILE), "[]").unwrap();
+        let mut h = LongHistory::open(Some(&d), T0);
+        assert!(
+            h.diagnostics_runs(T0).is_empty(),
+            "an empty file has no runs"
+        );
+
+        let run = |at_unix| DiagRun {
+            at_unix,
+            highest_passed_tier: "tcp_reachability".into(),
+            verified: false,
+            tiers: vec![("tcp_reachability".into(), "pass".into())],
+        };
+        h.record_diagnostics(run(T0));
+        h.record_diagnostics(run(T0 + 3600));
+
+        let times = |now| {
+            h.diagnostics_runs(now)
+                .into_iter()
+                .map(|r| r.at_unix)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(times(T0), vec![T0]);
+        assert_eq!(times(T0 + 3599), vec![T0]);
+        assert_eq!(
+            times(T0 + 3600),
+            vec![T0, T0 + 3600],
+            "the run becomes current when now reaches it"
+        );
+
+        let reloaded = LongHistory::open(Some(&d), T0 + 3600);
+        assert_eq!(
+            reloaded.diagnostics_runs(T0 + 3600).len(),
+            2,
+            "a future run stays stored while it is hidden"
+        );
+        assert!(
+            reloaded
+                .diagnostics_runs(T0 + 3600 + RETENTION_SECONDS)
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

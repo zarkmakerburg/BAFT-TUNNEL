@@ -10,8 +10,9 @@
 //!
 //!   1. **running facts** — the freshest `policy.json` written by the live unit. Only this source
 //!      can produce `active` or `fallback`, `profile.running` or an effective adaptive value. A
-//!      pid that does not match the unit's `MainPID`, a stale sample or an unreadable file is not
-//!      evidence, and the object says `unknown` rather than guessing;
+//!      pid that does not match the unit's `MainPID`, a `proc_start` the kernel does not repeat for
+//!      that pid now, a stale or future-dated sample or an unreadable file is not evidence, and
+//!      the object says `unknown` rather than guessing;
 //!   2. **configured intent** — the tunnel config the agent already loaded (`policy.profile`,
 //!      `policy.adaptive`) and the same read-only `Environment=` scan of the instance unit, the
 //!      template unit and their drop-in directories that the root helper uses before writing;
@@ -123,10 +124,14 @@ pub fn start_publisher(engine: &'static str, configured: Option<PolicyProfile>, 
             started,
         });
     }
-    session_status::publish_json(
+    // A snapshot that could not be written leaves the previous one in place; say so instead of
+    // letting `policy.json` freeze with no explanation in the journal.
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(engine, configured, adaptive, started, now(), None),
+        &mut streak,
     );
 }
 
@@ -149,7 +154,8 @@ pub fn note_row(row: PolicyProfile) {
     let Some(dir) = session_status::runtime_dir() else {
         return;
     };
-    session_status::publish_json(
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(
@@ -160,6 +166,7 @@ pub fn note_row(row: PolicyProfile) {
             now(),
             Some(row),
         ),
+        &mut streak,
     );
 }
 
@@ -194,6 +201,10 @@ fn snapshot(
         "fallback": Value::Null,
         "metrics": metrics_block(),
         "pid": std::process::id(),
+        // This process's own start time, so the reader can tell the writer that holds the PID now
+        // from an earlier generation that held the same PID. Same field, same parse, same rule as
+        // every other runtime record (`observe::started_ticks`).
+        "proc_start": session_status::process_start(),
         "started_unix": started,
         "sampled_unix": sampled,
         "interval_s": INTERVAL_SECONDS,
@@ -387,6 +398,7 @@ fn state_of(
             match running {
                 Running::Fresh(value) if value["resolved_profile"].is_string() => ("active", None),
                 Running::Fresh(_) | Running::Unreadable => ("unknown", Some("no_running_evidence")),
+                Running::Future => ("unknown", Some("no_running_evidence")),
                 Running::Stale => ("unknown", Some("stale_running_evidence")),
                 Running::Missing => {
                     if inputs.unit_result == Some("inactive") {
@@ -440,6 +452,7 @@ fn tuples(engine: &str, configured: Option<PolicyProfile>) -> Value {
 
 enum Running {
     Missing,
+    Future,
     Stale,
     Unreadable,
     Fresh(Value),
@@ -473,11 +486,35 @@ fn read_running(runtime_dir: Option<&Path>, main_pid: Option<u32>, at: u64) -> R
             return Running::Unreadable;
         }
     }
+    // A PID is not identity. The snapshot names the process that wrote it the way the other runtime
+    // records do — `pid` plus that process's own start time — and both must still describe the
+    // process the kernel has for that PID now. After the unit stops its PID can be reused by any
+    // process, and the file it left behind would otherwise name a live stranger; a writer killed
+    // but not yet reaped is not running either. A snapshot written before this field existed proves
+    // nothing, so it is refused whole rather than partially believed.
+    let Some(pid) = value["pid"].as_u64() else {
+        return Running::Unreadable;
+    };
+    // A start time of `0` is a real value (a process started within the first clock tick after
+    // boot), so the field's presence is the claim; a writer that could not read `/proc` publishes
+    // `null`, which is refused here like an absent field.
+    let Some(start) = value["proc_start"].as_u64() else {
+        return Running::Unreadable;
+    };
+    if crate::observe::live_start(pid) != Some(start) {
+        return Running::Unreadable;
+    }
     let sampled = value["sampled_unix"].as_u64().unwrap_or(0);
     let interval = value["interval_s"]
         .as_u64()
         .unwrap_or(INTERVAL_SECONDS)
         .max(1);
+    // A sample ahead of the reader's clock is not evidence of current state. This covers a clock
+    // step back after the publisher wrote the snapshot, where the saturating age would otherwise
+    // be zero and the snapshot would look maximally fresh.
+    if sampled > at {
+        return Running::Future;
+    }
     if at.saturating_sub(sampled) > interval.saturating_mul(FRESH_INTERVALS) {
         return Running::Stale;
     }
@@ -716,6 +753,7 @@ mod tests {
             "fallback": Value::Null,
             "metrics": metrics_block(),
             "pid": pid,
+            "proc_start": crate::observe::started_ticks(u64::from(pid)),
             "started_unix": sampled,
             "sampled_unix": sampled,
             "interval_s": INTERVAL_SECONDS,
@@ -815,14 +853,63 @@ mod tests {
             "sched",
         );
         let at = 1_700_000_000;
-        write_snapshot(&runtime, 4242, at - 1, Some("gaming/1"));
+        let me = std::process::id();
+        write_snapshot(&runtime, me, at - 1, Some("gaming/1"));
         let cfg = config(r#"{"profile":"gaming/1"}"#);
-        let value = compose_with(&units, &runtime, &cfg, Some(4242), at);
+        let value = compose_with(&units, &runtime, &cfg, Some(me), at);
         assert_eq!(value["state"], "active");
         assert_eq!(value["reason"], Value::Null);
         assert_eq!(value["profile"]["configured"], "gaming/1");
         assert_eq!(value["profile"]["running"], "gaming/1");
-        assert_eq!(value["evidence"]["running"]["pid"], 4242);
+        assert_eq!(value["evidence"]["running"]["pid"], me);
+    }
+
+    /// `policy.json` names its writer the same way the other records do: a PID alone is not
+    /// identity. A snapshot a stopped unit left behind still names the PID it held, and once the
+    /// kernel hands that PID to another process the file would otherwise be read as the present.
+    /// The writer's own start time must be the one the kernel reports for that PID now, and a
+    /// snapshot written before the field existed cannot be tied to any process at all.
+    #[cfg(feature = "policy-pack")]
+    #[test]
+    fn a_snapshot_must_name_the_start_time_of_the_process_that_holds_its_pid() {
+        let units = dir("identity-u");
+        let runtime = dir("identity-r");
+        write_switch(
+            &units,
+            "baft-tunnel@edge.service.d/50-policy-pack.conf",
+            "sched",
+        );
+        let cfg = config(r#"{"profile":"gaming/1"}"#);
+        let at = 1_700_000_000;
+        let me = std::process::id();
+        let start = crate::observe::started_ticks(u64::from(me)).expect("a live writer");
+        write_snapshot(&runtime, me, at, Some("gaming/1"));
+        // Control: the live writer's own start time is accepted.
+        let value = compose_with(&units, &runtime, &cfg, Some(me), at);
+        assert_eq!(value["state"], "active", "{value}");
+
+        // What an earlier generation of this PID left behind: its start time beside a PID another
+        // live process now holds.
+        let path = runtime.join(FILE);
+        let mut body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        body["proc_start"] = json!(start + 1);
+        std::fs::write(&path, body.to_string()).unwrap();
+        let reused = compose_with(&units, &runtime, &cfg, Some(me), at);
+        assert_eq!(reused["state"], "unknown", "{reused}");
+        assert_eq!(reused["reason"], "no_running_evidence", "{reused}");
+        assert_eq!(reused["profile"]["running"], Value::Null, "{reused}");
+        assert_eq!(reused["evidence"]["running"], Value::Null, "{reused}");
+        assert_eq!(
+            reused["metrics"]["queued_bytes"]["available"], false,
+            "{reused}"
+        );
+
+        // A snapshot written before this field existed names no start time, so it is not evidence.
+        body["proc_start"] = Value::Null;
+        std::fs::write(&path, body.to_string()).unwrap();
+        let absent = compose_with(&units, &runtime, &cfg, Some(me), at);
+        assert_eq!(absent["state"], "unknown", "{absent}");
+        assert_eq!(absent["reason"], "no_running_evidence", "{absent}");
     }
 
     #[cfg(feature = "policy-pack")]
@@ -843,11 +930,34 @@ mod tests {
         assert_eq!(foreign["state"], "unknown");
         assert_eq!(foreign["reason"], "no_running_evidence");
 
-        write_snapshot(&runtime, 4242, at - 10, Some("gaming/1"));
-        let stale = compose_with(&units, &runtime, &cfg, Some(4242), at);
+        let me = std::process::id();
+        write_snapshot(&runtime, me, at - 10, Some("gaming/1"));
+        let stale = compose_with(&units, &runtime, &cfg, Some(me), at);
         assert_eq!(stale["state"], "unknown");
         assert_eq!(stale["reason"], "stale_running_evidence");
         assert_eq!(stale["profile"]["running"], Value::Null);
+    }
+
+    #[cfg(feature = "policy-pack")]
+    #[test]
+    fn a_snapshot_from_the_future_is_not_fresh_evidence() {
+        let units = dir("future-u");
+        let runtime = dir("future-r");
+        write_switch(
+            &units,
+            "baft-tunnel@edge.service.d/50-policy-pack.conf",
+            "sched",
+        );
+        let cfg = config(r#"{"profile":"gaming/1"}"#);
+        let at = 1_700_000_000;
+        let me = std::process::id();
+        write_snapshot(&runtime, me, at + 3_600, Some("gaming/1"));
+
+        let value = compose_with(&units, &runtime, &cfg, Some(me), at);
+        assert_eq!(value["state"], "unknown", "{value}");
+        assert_eq!(value["reason"], "no_running_evidence", "{value}");
+        assert_eq!(value["profile"]["running"], Value::Null, "{value}");
+        assert_eq!(value["evidence"]["running"], Value::Null, "{value}");
     }
 
     #[cfg(feature = "policy-pack")]
@@ -861,13 +971,14 @@ mod tests {
             "sched",
         );
         let at = 1_700_000_000;
-        write_snapshot(&runtime, 4242, at, Some("balanced/1"));
+        let me = std::process::id();
+        write_snapshot(&runtime, me, at, Some("balanced/1"));
         let path = runtime.join(FILE);
         let mut body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         body["fallback"] = json!({"cause": "guard_violation", "since_unix": at - 5});
         std::fs::write(&path, body.to_string()).unwrap();
         let cfg = config(r#"{"profile":"balanced/1"}"#);
-        let value = compose_with(&units, &runtime, &cfg, Some(4242), at);
+        let value = compose_with(&units, &runtime, &cfg, Some(me), at);
         assert_eq!(value["state"], "fallback");
         assert_eq!(value["reason"], "guard_violation");
         assert_eq!(value["fallback"]["since_unix"], at - 5);

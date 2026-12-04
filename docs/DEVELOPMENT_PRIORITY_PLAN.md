@@ -1,18 +1,33 @@
 # BAFT-TUNNEL — برنامه اولویت‌بندی ادامه توسعه
 
-تاریخ: 2026-11-30
-مبنای محصول: نسخه منتشرشده v0.5.0
+تاریخ بازبینی: 2026-12-02 (نسخه اول: 2026-11-30)
+مبنای محصول: نسخه منتشرشده v0.5.0 (`Cargo.toml` = `0.5.0`؛ تگ annotated `v0.5.0` روی `aa6cb43`)؛ `v0.6.0` فقط هدف برنامه‌ریزی است و منتشر نشده.
 مأموریت اجرایی: [Issue #543 — M06 Operational Readiness & Trustworthy Dataplane](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543)
-مبنای وضعیت تاریخی این برنامه: main در checkpoint مورخ 2026-11-30 با SHA `dbdd453d40e1a6010b2106365f5fd903a5e94349`. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
+مبنای وضعیت این برنامه: `main` در بازبینی 2026-12-02 با SHA `6fac91639df35cd1fc3a4b86de16f2dfc0840d26` (ادغام PR #626). baselineهای `e3083b6` و `dbdd453` تاریخی‌اند و دیگر مبنای وضعیت زنده نیستند. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
 
 ## تصمیم راهبردی
 
 اولویت این چرخه افزایش تعداد قابلیت‌ها نیست؛ هدف، تبدیل مسیر موجود به یک تجربه قابل‌اعتماد برای اپراتور است: نصب، اتصال دو سرور، ساخت تونل، انتقال داده، مشاهده وضعیت درست، و بازیابی پس از خطا. شواهد CI، شبیه‌سازی، LAB دو‌سروری، ممیزی مستقل و Production باید جدا ثبت شوند.
 
+## وضعیت همگام‌شده با v0.5.0 و main (2026-12-02)
+
+این بخش فرض‌های تاریخ‌دار نسخه 2026-11-30 را اصلاح می‌کند. وضعیت زنده فقط از Issue #2 و `docs/PRODUCT_ROADMAP.md` خوانده می‌شود؛ جدول زیر عکس یک لحظه است.
+
+| مورد | وضعیت واقعی در 2026-12-02 | معنا برای این برنامه |
+|---|---|---|
+| main | `6fac91639df35cd1fc3a4b86de16f2dfc0840d26`؛ شاخه protected | چهار اجرای push روی همین SHA: phase0، phase1-rust، Same-SHA package/signature و CodSpeed همگی SUCCESS؛ runها در §9.16 Roadmap ثبت شده‌اند |
+| نسخه | `v0.5.0` آخرین release (تگ روی `aa6cb43`) و `Cargo.toml` = `0.5.0` | `v0.6.0` فقط هدف برنامه‌ریزی است؛ هیچ release جدیدی از این checkpoint نتیجه نمی‌شود |
+| امنیت وابستگی | #614 (`snow 0.9.7` برای رفع `RUSTSEC-2026-0626`) merged؛ #613 (`observe::last_bidirectional`) نیز merged | مانع قبلی audit از main رفع شده؛ وضعیت هر PR باز باید با CI همان head سنجیده شود |
+| صحت زمان/شواهد | #610 (future-dated health → unknown) merged؛ #611/#607/#609/#612 هنوز open | موارد باز مستقل‌اند و تا merge/CI دقیقاً همان وضعیت باز را دارند |
+| UDP status/counters | #620–#623 merged؛ publisher status، frozen-sample refusal و counter truthfulness در main هستند | رفتار افزایشی است؛ UDP همچنان Preview، Direct-only و opt-in است و path performance را اثبات نمی‌کند |
+| heavy-loss harness | #625 و #626 merged؛ arm تزریق heavy-loss و اصلاح quoting در `lab/trusted/phase1-transport-health.sh` روی main است | وجود harness و CI سبز، اجرای واقعی این arm روی دو میزبان نیست؛ نتیجه LAB برای این سناریو **UNKNOWN (NOT VERIFIED)** |
+| Fleet | #445 باز؛ stack باید با main زنده reconcile شود و recovery gap خودش را ببندد | پیش از پذیرش، mergeability و تست اختصاصی Fleet دوباره بررسی شود |
+| LAB CRL | هشدار انقضای حدود 2026-12-01 گذشته؛ وضعیت زنده دو میزبان **UNKNOWN (NOT VERIFIED)** | در این بازبینی هیچ SSH یا تغییری روی میزبان انجام نشد؛ renewal/push فقط با مجوز task-specific |
+
 ## اولویت صفر — سلامت پیش‌نیازهای LAB (فوری و مسدودکننده)
 
 - وضعیت و زمان انقضای CRL دو میزبان LAB را از روش مستند و بدون افشای اسرار بررسی کن.
-- در آخرین checkpoint هشدار انقضای CRL حوالی 2026-12-01 ثبت شده است.
+- در آخرین checkpoint هشدار انقضای CRL حوالی 2026-12-01 ثبت شده است؛ آن پنجره اکنون (2026-12-02) گذشته و وضعیت زنده هر دو میزبان تا انجام بررسی مستند **UNKNOWN (NOT VERIFIED)** است.
 - اگر تمدید لازم است، قبل از renew/push/SSH یا هر تغییر روی میزبان توقف کن و مجوز مشخص مالک برای همان عملیات را بگیر.
 - تا زمان رفع مانع، فقط کارهای امن و بدون تغییر میزبان را ادامه بده.
 
@@ -35,7 +50,7 @@
 
 به ترتیب وابستگی:
 
-1. نمایش و مدیریت PKI، certificate و CRL با مرزبندی امن
+1. نمایش و مدیریت PKI، certificate و CRL با مرزبندی امن — گام ثبت/بازیابی CSR، فرمان امضای آفلاین و نصب مجموعهٔ گواهی در ویزارد React اضافه شد (۲۰۲۶-۱۲-۰۱)؛ شاهد آن تست واحد، typecheck و i18n است، نه مرورگر یا LAB.
 2. Add Server واقعی از enrollment تا امضای CA، pairing و recovery
 3. کنترل‌های UDP و نمایش صادقانه محدودیت‌ها و وضعیت‌ها
 4. Backup/Restore با بررسی صحت و بازیابی
@@ -47,7 +62,8 @@
 
 ## اولویت ۳ — اندازه‌گیری واقعی Dataplane
 
-- رفع شکاف ADR-0046 decision 17: اندازه‌گیری loss/jitter روی مسیر واقعی بین دو endpoint، نه تزریق مصنوعی در endpoint.
+- بخش «قابل مشاهده بودن» این اولویت در `v0.5.0` تحویل شد: `udp.json` و عضو `udp` در `GET /v1/status` با `configured`/`available`/`state` و شمارنده‌های drop (ADR-0046 decision 19). این تحویل هیچ عدد مسیر واقعی تولید نمی‌کند.
+- شکاف باز ADR-0046 decision 17: اندازه‌گیری loss/jitter روی مسیر واقعی بین دو endpoint، نه تزریق مصنوعی در endpoint.
 - ثبت روش، تعداد نمونه، جهت، اندازه payload/MTU، مفروضات ساعت، محیط و محدودیت‌ها.
 - NAT rebinding، PMTU، per-tuple performance و Reverse UDP تا زمان تست مستقل UNKNOWN/NOT VERIFIED باقی بمانند.
 - Reverse UDP فقط پس از ADR پذیرفته‌شده و بررسی امنیتی مستقل قابل شروع است.
@@ -59,8 +75,8 @@
 - همگام‌سازی README، quickstart فارسی، ARCHITECTURE، Roadmap، Release docs و همین برنامه با کد و نسخه واقعی.
 - تفکیک دقیق Stable، Preview و Experimental.
 - تعیین تکلیف ناسازگاری metadata مجوز بین ریشه پروژه (proprietary/All Rights Reserved) و `panel-react` (AGPL-3.0-only) پیش از توزیع.
-- پس از اولویت‌های Core و React، PR #445 را با main زنده همگام و مسیر expired-offer / queue-restart recovery را رفع کن؛ سپس پذیرش اختصاصی Fleet دو‌سروری اجرا شود.
-- PR #498 صرفاً قابلیت دستی است؛ این برنامه مجوز dispatch یا استفاده روی میزبان واقعی را صادر نمی‌کند.
+- پس از اولویت‌های Core و React، PR #445 را با main زنده همگام و مسیر expired-offer / queue-restart recovery را رفع کن؛ سپس پذیرش اختصاصی Fleet دو‌سروری اجرا شود. وضعیت mergeability آن باید روی head و base زنده دوباره خوانده شود؛ گزارش تعارض قدیمی روی `e3083b6` به‌تنهایی وضعیت فعلی را اثبات نمی‌کند.
+- PR #498 با merge commit `139e3649` ادغام شده و قابلیت آن همچنان دستی است؛ این برنامه مجوز dispatch یا استفاده روی میزبان واقعی را صادر نمی‌کند.
 
 ## اولویت ۵ — ممیزی مستقل و آمادگی امنیتی
 
