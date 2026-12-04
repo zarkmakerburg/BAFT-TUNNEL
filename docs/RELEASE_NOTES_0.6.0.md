@@ -10,8 +10,11 @@ release order from one place.
 - Composed tree: `verify/m06-plus-445` @ `da3e863ec62d3e5a476b0925eb78b5273de8ff19`
   = `verify/m06-chain` @ `4c3f4b13aa82cd44c3d345e02fa69b5bc41a1969` (eight chain PRs over `cdf6667`,
   plus one fixtures commit) merged with `hq/fleet-stack-integration` (`41b81b2681e3`, PR #445).
-- Diff over `v0.5.0`: **205 non-merge commits, 25 merged PRs, 140 files, +23,385 / −1,010**
-  (measured on this tree; the number includes this record and the benchmark change).
+- Diff over `v0.5.0`: **291 non-merge commits / 79 merges, 158 files, +25,569 / −1,047**
+  (`git diff --shortstat v0.5.0` on the RC tree that carries this record; the first draft measured
+  205 / 140 / +23,385 / −1,010 on `da3e863`, before #639, #641, #643, #638 and the menu fix landed).
+- Artifact-evidence tree: `verify/rc-plus-menu-escq` @ `d481e3d` plus the version/artifact commit on
+  `verify/rc-plus-artifacts`; the Issue #2 checkpoint records that commit's exact SHA.
 
 ## What this release would ship
 
@@ -46,6 +49,80 @@ missing. This closes the evidence gap recorded for gate (d) without turning loop
 performance claim: real-path loss, path jitter, NAT rebinding/PMTU, head-of-line blocking under
 competing bulk traffic, delivered goodput and the wired plane's benchmark (ADR-0046 decision 17) stay
 open.
+
+## Artifacts this release would publish
+
+The tag would be `v0.6.0`. `release.yml` stages **six** files, checksums them, signs the checksum file
+and self-verifies the signature before publishing — eight assets in total:
+
+| Asset | What it is |
+|---|---|
+| `baft-tunnel-v0.6.0-linux-x86_64` | the release binary with `udp-carrier` compiled in; the workflow refuses it unless the published bytes contain ALPN `baft-udp-datagram/1` and its glibc floor is 2.35 (Ubuntu 22.04) |
+| `baft-tunnel-v0.6.0-linux-x86_64.tar.gz` | the install package — binary, operator scripts, `systemd/` units, both quickstarts — built with a deterministic tar (`--sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner`) and extracted-installed in staging before publish |
+| `baft-engine-v0.6.0-linux-amd64` | the pinned BAFT engine; the build fails unless its SHA-256 equals `release/engine-manifest.json` |
+| `baft-engine-v0.6.0-licenses.tar.gz` | the pinned engine's license set |
+| `engine-manifest-v0.6.0.json` | the engine manifest the build verified against |
+| `baft-tunnel-v0.6.0.sbom.cdx.json` | CycloneDX SBOM |
+| `SHA256SUMS` | `sha256sum` over the six files above |
+| `SHA256SUMS.cosign.bundle` | keyless cosign signature over `SHA256SUMS`, produced by GitHub OIDC |
+
+The panel is not a separate asset: it is embedded in the binary and reports the same version through
+`GET /v1/status` and the Overview tile. `tests/version_coherence.rs` fails if this list, the workflow's
+staged set and `Cargo.toml`'s version drift apart.
+
+## Reproducible artifact evidence (local run, 2026-12-04)
+
+All of this is **local evidence on one Ubuntu 24.04 host**. It proves the tree builds the same bytes
+twice; it is not a LAB result, not a signature, and not the published asset.
+
+### One version, quoted from every source
+
+| Surface | Source (quoted) |
+|---|---|
+| crate + binary | `Cargo.toml`: `version = "0.6.0"`; `Cargo.lock`: `name = "baft-tunnel"` / `version = "0.6.0"`; `baft-tunnel --version` → `baft-tunnel 0.6.0` |
+| panel | `panel-react/package.json`: `"version": "0.6.0"`; `panel-react/package-lock.json`: the same in both root entries |
+| panel display | `src/agent.rs` publishes `"version": env!("CARGO_PKG_VERSION")` in `GET /v1/status`; the panel renders that value, so it carries no second copy of the number |
+| release gate | `release.yml` rejects any tag whose version is not `Cargo.toml`'s (`tag $tag does not match Cargo.toml version`) |
+| these notes | this heading, and every asset name in the table above |
+
+Before this pass the crate was `0.5.0` while these notes described `v0.6.0`; `release.yml` would have
+refused the tag outright, so the version pass is a release prerequisite, not cosmetics.
+`tests/version_coherence.rs` now fails if the crate, both panel metadata files, this heading or the
+artifact names drift apart. It was shown to fail by reverting `panel-react/package.json` to `0.1.0`
+(`assertion left == right failed: panel-react/package.json version`), then restored.
+
+### Two clean builds, byte-identical
+
+`cargo build --locked --release --features udp-carrier`, three independent target directories — two in
+the same source tree, one from a copy of the tree at a different path to catch absolute-path embedding:
+
+| Build | Target dir | Source path | `sha256sum baft-tunnel` |
+|---|---|---|---|
+| A | `/tmp/repA` | `/tmp/chain` | `346fca24afb6b8dd99db255a60afdd98f5aed87f240ce916c04b62a4b6cfd544` |
+| B | `/tmp/repB` | `/tmp/chain` | `346fca24afb6b8dd99db255a60afdd98f5aed87f240ce916c04b62a4b6cfd544` |
+| C | `/tmp/repC` | `/tmp/chain2` (copy) | `346fca24afb6b8dd99db255a60afdd98f5aed87f240ce916c04b62a4b6cfd544` |
+
+The install package is reproducible too: staging the same 49-entry package twice, and once from build C,
+produced `baft-tunnel-v0.6.0-linux-x86_64.tar.gz`
+`e7362c0baec4b36624a738fd089d77b619812a180333665af575088a7a68cc5b` every time (`cmp` clean), because
+`release.yml` already builds the tar with `--sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0
+--numeric-owner`.
+
+### Installer and upgrade resolve the package, not a copy
+
+Extracting that tarball and running its own `scripts/install.sh --binary … --destdir <root>
+--systemd-version 249` installed a binary **byte-identical** (`cmp`) to the built one, and the installed
+path reports `baft-tunnel 0.6.0`. `scripts/quick-install.sh` keeps resolving the release tag from the
+GitHub release metadata (`PINNED_TAG`) and refuses a binary whose `--version` does not run; its mock
+server harness (`scripts/test-quick-install.sh`, negative cases included) passes unchanged.
+
+### What this does *not* prove
+
+This host is Ubuntu 24.04 / glibc 2.39, so the locally built binary requires `GLIBC_2.39`
+(`pidfd_getpid`, `pidfd_spawnp`). It is therefore **not** the publishable artifact: `release.yml` builds
+on `ubuntu-22.04` and fails the release if the floor exceeds `GLIBC_2.35`. Reproducibility is proven for
+this tree on this host; the shipped asset's glibc floor, the signature and the published checksums
+remain CI/owner evidence.
 
 ## Evidence
 
@@ -129,7 +206,7 @@ CI and local results are not LAB evidence. No host was contacted for this record
 - [ ] Full `phase1-rust` matrix green on the final `main` PR head, not only push jobs.
 - [ ] Two-host LAB window: Fleet Join acceptance, plus one transport-health pass on the final SHA.
 - [ ] S5 sign-off on the final exact SHA by a reviewer outside the implementers.
-- [ ] `Cargo.toml` version bump to `0.6.0` and a `CHANGELOG`/release-notes entry (owner-side at tag time).
+- [x] `Cargo.toml`, `Cargo.lock` and the panel metadata carry `0.6.0` on the RC branch — `release.yml` rejects a tag that disagrees with `Cargo.toml`, so the bump cannot be deferred past the release build. The `CHANGELOG` entry, the tag and the signature remain owner-side.
 - [ ] Signed `v0.6.0-rc.1` from a reviewed `main`; `release.yml` builds `--features udp-carrier` and
       verifies the datagram marker in both the bare and installed binaries.
 - [ ] Verify published assets outside CI (`sha256sum -c`, `cosign verify-blob`) before Stable.
