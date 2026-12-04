@@ -32,12 +32,21 @@ accepted only when it can be tied to this unit's own process:
    unreachable systemd, or an agent started without `--instance` reports no PID, and then none of
    the four records is evidence: the session tier is `not_observed`, `data_path` is `unknown`, and
    the traffic and datagram surfaces are `unknown`.
-2. **The record's `pid` must be that main PID, and that process must be alive.**
+2. **The record's `pid` must be that main PID, and the kernel must report that PID as a live
+   process now.** A zombie (`Z`) or dead (`X`) entry is a process that has ended but not been
+   reaped; it is not the unit, and its last records are not evidence.
 3. **The record's `proc_start` must be that process's start time as the kernel reports it now.**
    Every writer publishes `proc_start`, its own field 22 of `/proc/<pid>/stat` in clock ticks since
-   boot, and the reader compares it with the same field read from the live process. A PID can be
-   reused; a start time cannot repeat while the machine is up, so a record left behind by a killed
-   process is refused when the kernel has handed its PID to someone else.
+   boot, and the reader compares it with the same field read from the live process. The field is
+   read after the last `)` of the stat line, because a command name may itself contain spaces and
+   parentheses.
+
+   The agent resolves the unit's identity once per read, so every record in one snapshot is judged
+   against one generation, and it also asks the kernel for the record's own PID when it accepts the
+   record. The snapshot alone is not sufficient: a unit killed between the lookup and the record
+   checks leaves its records behind, and once the kernel has handed its PID to another process the
+   record still names the dead generation's start time while the PID names a live stranger. A PID
+   can be reused; a start time cannot repeat while the machine is up.
 
 Consequences:
 
@@ -46,10 +55,47 @@ Consequences:
 - Records from different process generations cannot be combined into one claim: each record is
   judged against the same main PID and the same start time, so a mixed set never forms one
   authorized session or one observed data path.
+- A record that is missing, malformed, truncated, oversized, or written before `proc_start`
+  existed is refused whole; no field of it is partially believed, even when its prefix already
+  names this unit's own process.
 - `last_failure.json` is history, not a claim about now. It keeps its stage and time even from an
   earlier process, and every consumer reports it with that time.
 - Unknown identity fails closed. Nothing becomes `verified`, `carrying_traffic` or `pass` because a
   process happened to be alive in the directory.
+
+### Threat boundary of this rule
+
+Trusted inputs are the kernel's `/proc` view (PID, state, start time), systemd's `MainPID` answer,
+and the identity of the user the unit runs as.
+
+- **systemd is trusted for `MainPID`.** If systemd itself names an unrelated live process as the
+  unit's main PID, that process is accepted. `MainPID` is derived from the unit's cgroup, so this
+  needs systemd (or the `systemctl` binary the agent executes) to be wrong or replaced — a
+  root-level compromise, outside this mechanism. A separate cgroup-membership check would read the
+  same systemd-controlled view and risk refusing legitimate evidence on a differently configured
+  host, so it is not part of this rule.
+- **A process running as the unit's user is inside the boundary.** It can read the unit's start
+  time and write in its runtime directory, and it can signal the unit. These rules prevent
+  accidental, foreign and cross-generation attribution; they are not a defence against an attacker
+  who already holds that account.
+- **A record is history, not a heartbeat about the reader.** `counters.json` and `health.json` are
+  additionally bounded by their own freshness checks; `last_failure.json` is unattributed history
+  with its own `at_unix`. A stopped process's session record cannot by itself make a stopped unit
+  look running, because the unit tier comes from systemd and the other tiers need their own fresh
+  evidence.
+- **The pulse-derived traffic series is keyed by PID.** The in-memory samples used for the
+  data-path claim carry the writer PID; if the kernel reuses the same PID across a restart, a
+  bidirectional pairing can span the restart. Both samples are the unit's own traffic, rates still
+  refuse a counter decrease, and a stopped unit cannot reach the claim at all (there is no
+  authorized session), so this cannot turn a stopped unit into a verified one; it can only overstate
+  how close an exchange was to a restart boundary.
+- **`policy.json` is attributed by PID only.** It carries `pid` but no `proc_start`, so within its
+  freshness window a snapshot from an earlier generation that shared the PID could be reported as
+  current. It describes the configured/running policy row and explicitly unavailable metrics; it
+  cannot establish session authorization, health or a data path. Adding `proc_start` there is a
+  candidate follow-up, not part of this rule.
+- **The runtime directory is `/run` (tmpfs).** Records do not survive a reboot, so start-time reuse
+  across boots is not reachable in the supported deployment.
 
 Compatibility: `proc_start` is an additive field on all four records; no version number changes and
 no existing field moves. Readers ignore the file when the field is absent, so an agent of this
@@ -58,6 +104,13 @@ restarts on this build — the conservative direction, and the tunnel itself is 
 TCP/TLS operation, the listener and the carried traffic do not depend on these rules. Old agents
 ignore the new field and keep reading these files as before, so a mixed-version pair during an
 upgrade loses no transport behaviour.
+
+Migration and rollback need no script: the four records are rewritten by the running unit (counters
+and health every interval, session on the next authorized session), so a restart of the unit on the
+new build is sufficient, and nothing is deleted. Rolling the agent back restores the previous
+liveness-only reading immediately; the field stays in the files and is ignored. A unit that keeps
+running an older build under a newer agent simply reads `unknown` on the identity-gated tiers until
+it restarts — it is never reported as healthy on stale evidence.
 
 ## Verification status (what has actually been run)
 
