@@ -10,7 +10,7 @@ release order from one place.
 - Composed tree: `verify/m06-plus-445` @ `da3e863ec62d3e5a476b0925eb78b5273de8ff19`
   = `verify/m06-chain` @ `4c3f4b13aa82cd44c3d345e02fa69b5bc41a1969` (eight chain PRs over `cdf6667`,
   plus one fixtures commit) merged with `hq/fleet-stack-integration` (`41b81b2681e3`, PR #445).
-- Diff over `v0.5.0`: **291 non-merge commits / 79 merges, 158 files, +25,569 / −1,047**
+- Diff over `v0.5.0`: **292 non-merge commits / 79 merges, 159 files, +25,722 / −1,047**
   (`git diff --shortstat v0.5.0` on the RC tree that carries this record; the first draft measured
   205 / 140 / +23,385 / −1,010 on `da3e863`, before #639, #641, #643, #638 and the menu fix landed).
 - Artifact-evidence tree: `verify/rc-plus-menu-escq` @ `d481e3d` plus the version/artifact commit on
