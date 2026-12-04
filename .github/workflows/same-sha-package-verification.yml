@@ -67,7 +67,10 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.88.0
         run: |
           set -euo pipefail
-          bash scripts/test-reproducible-release.sh
+          # --second-source rebuilds from a copy of the tree at a different path, so
+          # any source-path embedding (file!(), panic paths, debug info) makes the
+          # two builds diverge and fails the check.
+          bash scripts/test-reproducible-release.sh --second-source
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
         with:
           cosign-release: v2.5.3

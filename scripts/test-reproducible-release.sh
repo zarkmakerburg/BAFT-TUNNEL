@@ -13,6 +13,7 @@
 #   TOOLCHAIN        Rust toolchain (default 1.88.0)
 #   CARGO_TARGET_DIR  ignored; two private target dirs are used
 set -Eeuo pipefail
+export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 TOOLCHAIN="${TOOLCHAIN:-1.88.0}"
@@ -90,6 +91,20 @@ alpn_count="$(strings -a "$BIN1" | grep -c 'baft-udp-datagram/1' || true)"
 [[ "$alpn_count" -ge 1 ]] \
     || { echo "::error::the release binary does not carry the datagram plane ALPN" >&2; exit 1; }
 echo "DATAGRAM_ALPN=PASS"
+
+# portability: the release binary must not embed the source tree or a user home path,
+# and must not carry a RUNPATH/RPATH (it must be relocatable).
+leak_count="$(strings -a "$BIN1" | grep -cF "$ROOT" || true)"
+home_leak_count="$(strings -a "$BIN1" | grep -cE '/home/[^/]+/' || true)"
+[[ "$leak_count" -eq 0 ]] \
+    || { echo "::error::release binary leaks source-tree path ($ROOT): $leak_count occurrence(s)" >&2; exit 1; }
+[[ "$home_leak_count" -eq 0 ]] \
+    || { echo "::error::release binary leaks a home directory path: $home_leak_count occurrence(s)" >&2; exit 1; }
+if readelf -d "$BIN1" 2>/dev/null | grep -qiE 'rpath|runpath'; then
+    echo "::error::release binary carries RPATH/RUNPATH (not relocatable)" >&2
+    exit 1
+fi
+echo "PORTABILITY=PASS"
 
 # stage the install package from build 1
 PKGNAME="baft-tunnel-verify-linux-x86_64"
