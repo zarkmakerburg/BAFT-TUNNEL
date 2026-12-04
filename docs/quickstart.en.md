@@ -23,6 +23,7 @@ The sections below describe the manual / own-CA path, still available as **Manua
 
 - Two x86_64 Ubuntu 22.04 LTS hosts with systemd 249; one is **serve** (normally abroad), the other **forward** (normally Iran).
 - A reachable TCP tunnel port on the serve host. Open it in your provider/network firewall yourself; BAFT-TUNNEL does not change firewall rules.
+- `/usr/bin/openssl` on every host that uses the panel's PKI/CSR path, automatic pairing (`baft-tunnel pair`) or Fleet: those commands create keys, CSRs and certificates through it.
 - A local TCP service on the serve host, bound to loopback, whose port will be carried through the tunnel.
 - Supported pre-release path: **tcp-tls + Direct**. Reverse is Preview; noise-tcp is Experimental Direct only; BAFT is Preview and cannot yet be configured by the Wizard.
 

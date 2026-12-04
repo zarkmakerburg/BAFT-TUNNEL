@@ -71,9 +71,12 @@ assumptions:
      `schema`, `switch` (the raw `BAFT_TUNNEL_POLICY_PACK` string it saw, or `null`),
      `feature_compiled`, `engine`, `carrier`, `configured_profile`, `resolved_profile`,
      `adaptive_effective`, `fallback` (`null` or `{cause, since_unix}`), the `metrics` snapshot of
-     decision 8, and `pid`, `started_unix`, `sampled_unix`, `interval_s`. The agent accepts it only
-     from a live `MainPID` when systemd reports one, and only while fresh (decision 11), exactly as
-     it already does for `session.json` and `counters.json`. This file, and only this file, can
+     decision 8, and its own identity `pid`, `proc_start`, `started_unix`, `sampled_unix`,
+     `interval_s`. The agent accepts it only from a live `MainPID` when systemd reports one, only
+     while the kernel repeats the writer's own start time for the PID the file names, and only
+     while fresh (decision 11), exactly as it already does for `session.json` and `counters.json`:
+     a PID is not identity, so a snapshot a stopped unit left behind cannot describe the process
+     that holds that PID now. This file, and only this file, can
      produce `active`, `fallback`, `profile.running` or an effective `adaptive` value. The default
      build writes it too, with `feature_compiled:false` and no resolved profile, so "off because the
      feature is not compiled" is an observed fact rather than an inference.

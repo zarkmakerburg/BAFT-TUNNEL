@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { offerState, offersWithHistory, withExpiry } from '../src/enroll-offers.mjs';
+import { expiryUtc, offerState, offersWithHistory, withExpiry } from '../src/enroll-offers.mjs';
 
 const source = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 const NOW = 1_800_000_000;
@@ -27,6 +27,13 @@ test('time alone does not override an enrolled offer or an absent timestamp', ()
   assert.equal(offerState({ state: 'waiting-for-node' }, NOW), 'waiting-for-node');
   assert.equal(offerState({ state: 'nonsense', expires: NOW }, NOW), 'closed');
   assert.equal(offerState(null, NOW), 'closed');
+});
+
+test('an expiry is quoted as the UTC instant the run note records', () => {
+  assert.equal(expiryUtc(NOW), '2027-01-15 08:00 UTC');
+  for (const bad of [undefined, null, NaN, Infinity, 0, -1, '1800000000']) {
+    assert.equal(expiryUtc(bad), '', `${String(bad)} is not an expiry`);
+  }
 });
 
 test('withExpiry corrects only the state and keeps every other field', () => {
