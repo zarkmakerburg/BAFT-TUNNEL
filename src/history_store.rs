@@ -1,7 +1,7 @@
 //! Bounded, persisted operational history (B5). One-minute buckets of real local probe results and
 //! unit payload-counter deltas, kept for 24 hours in `<state_dir>/history.json` so they survive an
 //! agent restart. Nothing is invented: a minute with no probe has no bucket, and a counter delta is
-//! counted only between two readings of the same unit process.
+//! counted only between two readings of the same process generation of the unit.
 use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -28,7 +28,7 @@ pub struct Bucket {
     pub up: u32,
     /// Sum of round-trip times of the successful probes, milliseconds.
     pub rtt_sum_ms: f64,
-    /// Payload bytes relayed in this minute, from counter deltas of one unit process.
+    /// Payload bytes relayed in this minute, from counter deltas of one process generation.
     pub from_peer_bytes: u64,
     pub to_peer_bytes: u64,
 }
@@ -43,7 +43,9 @@ struct Stored {
 pub struct LongHistory {
     path: Option<PathBuf>,
     buckets: VecDeque<Bucket>,
-    last_counters: Option<(u64, u64, u64)>,
+    /// The last counters reading: `(pid, proc_start, from_peer, to_peer)`. The start time is part of
+    /// the identity, so a reused PID does not continue the previous process's series.
+    last_counters: Option<(u64, u64, u64, u64)>,
     dirty: bool,
     last_flush: u64,
     /// Why the stored file was ignored or could not be written; reported, never hidden.
@@ -76,13 +78,15 @@ impl LongHistory {
         self.path.is_some()
     }
 
-    /// Count one real probe and, when the unit published counters, their growth.
+    /// Count one real probe and, when the unit published counters, their growth. A growth is only
+    /// counted between two readings of the same process generation; a restart at the same PID is a
+    /// new series, because the new process's counters do not continue the old one's.
     pub fn record(
         &mut self,
         now: u64,
         up: bool,
         rtt_ms: Option<f64>,
-        counters: Option<(u64, u64, u64)>,
+        counters: Option<(u64, u64, u64, u64)>,
     ) {
         let t = now - now % BUCKET_SECONDS;
         if self.buckets.back().is_none_or(|b| b.t < t) {
@@ -111,14 +115,14 @@ impl LongHistory {
             b.up += 1;
             b.rtt_sum_ms += rtt_ms.unwrap_or(0.0);
         }
-        if let Some((pid, from, to)) = counters {
-            if let Some((p, f, o)) = self.last_counters {
-                if p == pid && from >= f && to >= o {
+        if let Some((pid, start, from, to)) = counters {
+            if let Some((p, s, f, o)) = self.last_counters {
+                if p == pid && s == start && from >= f && to >= o {
                     b.from_peer_bytes = b.from_peer_bytes.saturating_add(from - f);
                     b.to_peer_bytes = b.to_peer_bytes.saturating_add(to - o);
                 }
             }
-            self.last_counters = Some((pid, from, to));
+            self.last_counters = Some((pid, start, from, to));
         }
         self.dirty = true;
     }
@@ -400,14 +404,21 @@ mod tests {
     }
 
     #[test]
-    fn counter_deltas_only_within_one_process() {
+    fn counter_deltas_only_within_one_process_generation() {
         let mut h = LongHistory::open(None, T0);
-        h.record(T0, true, Some(1.0), Some((7, 100, 200)));
-        h.record(T0 + 5, true, Some(1.0), Some((7, 150, 260)));
-        h.record(T0 + 10, true, Some(1.0), Some((8, 10, 10))); // restart: no delta
-        h.record(T0 + 15, true, Some(1.0), Some((8, 30, 15)));
+        h.record(T0, true, Some(1.0), Some((7, 11, 100, 200)));
+        h.record(T0 + 5, true, Some(1.0), Some((7, 11, 150, 260)));
+        h.record(T0 + 10, true, Some(1.0), Some((8, 12, 10, 10))); // restart: no delta
+        h.record(T0 + 15, true, Some(1.0), Some((8, 12, 30, 15)));
+        // The kernel reused PID 7 for a new process, whose counters are already above the old
+        // generation's last reading: that is not growth, because it is not the same process.
+        h.record(T0 + 20, true, Some(1.0), Some((7, 13, 1_000, 10)));
+        h.record(T0 + 25, true, Some(1.0), Some((7, 13, 1_030, 25)));
         let b = h.buckets().back().unwrap();
-        assert_eq!((b.from_peer_bytes, b.to_peer_bytes), (50 + 20, 60 + 5));
+        assert_eq!(
+            (b.from_peer_bytes, b.to_peer_bytes),
+            (50 + 20 + 30, 60 + 5 + 15)
+        );
     }
 
     #[test]
@@ -481,8 +492,8 @@ mod tests {
         assert!(empty["samples"].as_array().unwrap().is_empty(), "{empty}");
 
         // A bucket recorded at 3600 s is left in the future when the clock steps back to 3540 s.
-        h.record(T0 + 3600, true, Some(4.0), Some((7, 0, 0)));
-        h.record(T0 + 3605, true, Some(4.0), Some((7, 120, 30)));
+        h.record(T0 + 3600, true, Some(4.0), Some((7, 11, 0, 0)));
+        h.record(T0 + 3605, true, Some(4.0), Some((7, 11, 120, 30)));
 
         let stepped_back = h.view(T0 + 3540);
         assert_eq!(stepped_back["totals"]["probes"], 0, "{stepped_back}");

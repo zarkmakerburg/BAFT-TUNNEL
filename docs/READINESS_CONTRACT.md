@@ -83,12 +83,14 @@ and the identity of the user the unit runs as.
   with its own `at_unix`. A stopped process's session record cannot by itself make a stopped unit
   look running, because the unit tier comes from systemd and the other tiers need their own fresh
   evidence.
-- **The pulse-derived traffic series is keyed by PID.** The in-memory samples used for the
-  data-path claim carry the writer PID; if the kernel reuses the same PID across a restart, a
-  bidirectional pairing can span the restart. Both samples are the unit's own traffic, rates still
-  refuse a counter decrease, and a stopped unit cannot reach the claim at all (there is no
-  authorized session), so this cannot turn a stopped unit into a verified one; it can only overstate
-  how close an exchange was to a restart boundary.
+- **The traffic series is keyed by process generation.** The in-memory samples used for the
+  data-path claim carry the writer's `pid` and `proc_start`, and only samples written by the
+  process the live `counters.json` describes are used: a rate needs consecutive samples of one
+  generation, and a bidirectional exchange must be seen in one generation's samples. A restart —
+  including a reused PID — starts an empty series, so the previous generation's exchange cannot
+  establish the new process's data path or `carrying_traffic`. The persisted one-minute history
+  applies the same rule to counter deltas. A counters record whose `proc_start` is missing or zero
+  contributes no sample at all.
 - **`policy.json` follows rules 2 and 3 too.** It carries `pid` and the writer's `proc_start`, and
   within its freshness window it is accepted only while the kernel reports that PID as a live
   process with that start time; a PID that does not match the reported `MainPID`, a reused PID, a
