@@ -96,13 +96,24 @@ pub(crate) fn started_ticks(pid: u64) -> Option<u64> {
 /// a live process that never wrote them. Unknown identity therefore fails closed, and so does a
 /// record written before this field existed.
 fn owned(v: &Value, owner: Option<&Owner>) -> bool {
+    judge(v, owner, live_start(v["pid"].as_u64().unwrap_or(0)))
+}
+
+/// The identity rule itself, with the kernel's current answer for the record's PID supplied by the
+/// caller.
+///
+/// A start time of `0` is a value the kernel reports: a process started within the first clock tick
+/// after boot has field 22 equal to `0`, and that is what PID 1 looks like on a fast-booting
+/// container or VM host. So the identity claim is the field's *presence*, never a non-zero
+/// sentinel — a writer that cannot read `/proc` publishes `null`, which no reader accepts. Both
+/// halves are still checked: the per-read snapshot and the kernel's answer now must each repeat the
+/// record's own value, so a `0` is believed only for a process the kernel really reports as having
+/// started at tick 0.
+fn judge(v: &Value, owner: Option<&Owner>, live: Option<u64>) -> bool {
     let Some(owner) = owner else {
         return false;
     };
-    let Some(start) = v["proc_start"].as_u64().filter(|ticks| *ticks > 0) else {
-        return false;
-    };
-    let Some(pid) = v["pid"].as_u64().filter(|p| *p == u64::from(owner.pid)) else {
+    let (Some(pid), Some(start)) = (v["pid"].as_u64(), v["proc_start"].as_u64()) else {
         return false;
     };
     // The owner is a snapshot taken before the records were read, and that snapshot is not enough.
@@ -110,7 +121,7 @@ fn owned(v: &Value, owner: Option<&Owner>) -> bool {
     // another process, the record's start time still matches the dead owner while the PID now
     // names a live stranger. So the kernel's answer *now* must repeat the record's own start time,
     // which also refuses a writer that has died and has not been reaped yet.
-    owner.start == Some(start) && live_start(pid) == Some(start)
+    pid == u64::from(owner.pid) && owner.start == Some(start) && live == Some(start)
 }
 
 /// The process one read attributes records to: the caller's main PID and that PID's start time,
@@ -159,7 +170,7 @@ pub fn published_identity(dir: &Path) -> (Option<u32>, Option<u64>) {
         counters["pid"]
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok()),
-        counters["proc_start"].as_u64().filter(|ticks| *ticks > 0),
+        counters["proc_start"].as_u64(),
     )
 }
 
@@ -187,13 +198,11 @@ impl TrafficSample {
 }
 
 /// The process generation a counters record names, or `None` when it names none. A PID without a
-/// start time cannot say which holder of that PID wrote the bytes, and a zero start time is not a
-/// value the kernel reports.
+/// start time cannot say which holder of that PID wrote the bytes; the field's presence is that
+/// claim, and `0` is a start time the kernel reports for a process started within the first clock
+/// tick after boot, so it is a generation like any other.
 pub fn published_generation(counters: &Value) -> Option<(u64, u64)> {
-    Some((
-        counters["pid"].as_u64()?,
-        counters["proc_start"].as_u64().filter(|ticks| *ticks > 0)?,
-    ))
+    Some((counters["pid"].as_u64()?, counters["proc_start"].as_u64()?))
 }
 
 /// The samples written by one process generation, and nothing else. `generation` is the identity a
@@ -215,8 +224,9 @@ pub fn sample(counters: &Value) -> Option<TrafficSample> {
         t: counters["sampled_unix"].as_u64()?,
         pid: counters["pid"].as_u64()?,
         // Unknown generation is not evidence: a counters record with no start time cannot be tied
-        // to the process that wrote it, so it contributes no sample at all.
-        proc_start: counters["proc_start"].as_u64().filter(|ticks| *ticks > 0)?,
+        // to the process that wrote it, so it contributes no sample at all. A reported `0` is not
+        // unknown — it is the start time of a process that began within the first clock tick.
+        proc_start: counters["proc_start"].as_u64()?,
         from_peer: counters["bytes_from_peer"].as_u64()?,
         to_peer: counters["bytes_to_peer"].as_u64()?,
     })
@@ -372,8 +382,10 @@ mod tests {
         rows.iter().filter_map(sample).collect()
     }
 
-    /// A PID number alone does not say which process wrote the bytes. A record with no start time,
-    /// or a zero one, is not evidence and contributes no sample.
+    /// A PID number alone does not say which process wrote the bytes, so a record with no start
+    /// time contributes no sample. A reported `0` is a start time like any other — a process
+    /// started within the first clock tick reports it — and `null` is a writer saying it does not
+    /// know its own identity.
     #[test]
     fn a_counters_record_without_a_start_time_is_not_a_sample() {
         let no_start = json!({
@@ -385,8 +397,17 @@ mod tests {
             "a PID alone names no generation"
         );
         assert!(
-            sample(&c(10, 7, 0, 1, 1)).is_none(),
-            "a zero start time is not a generation"
+            sample(&json!({
+                "counters_version": 1, "sampled_unix": 10, "pid": 7, "proc_start": Value::Null,
+                "bytes_from_peer": 1, "bytes_to_peer": 1
+            }))
+            .is_none(),
+            "a writer that does not know its identity names no generation"
+        );
+        assert_eq!(
+            sample(&c(10, 7, 0, 1, 1)).map(|s| s.proc_start),
+            Some(0),
+            "a zero start time is a real generation"
         );
         assert!(sample(&c(10, 7, 4242, 1, 1)).is_some());
     }
@@ -495,6 +516,41 @@ mod tests {
             .arg("60")
             .spawn()
             .unwrap()
+    }
+
+    /// A start time of `0` is a value the kernel reports, not a sentinel for "unknown": PID 1 on a
+    /// fast-booting container host starts within the first clock tick. Identity is the field's
+    /// presence plus the kernel's corroboration, so a zero is believed only when both the per-read
+    /// snapshot and the kernel's current answer repeat it, and an absent or `null` field is refused
+    /// whatever the owner says.
+    #[test]
+    fn a_zero_start_time_is_identity_when_the_kernel_repeats_it() {
+        let owner = Owner {
+            pid: 7,
+            start: Some(0),
+        };
+        let zero = json!({"pid": 7, "proc_start": 0});
+        assert!(judge(&zero, Some(&owner), Some(0)), "0 is a start time");
+        // A zero is not a wildcard: the kernel's current answer must still repeat it.
+        assert!(!judge(&zero, Some(&owner), Some(5)), "another start time");
+        assert!(!judge(&zero, Some(&owner), None), "process is gone");
+        assert!(!judge(&zero, None, Some(0)), "owner is unknown");
+        // A zero owner cannot vouch for a record naming another generation, and a PID mismatch at
+        // zero is still a mismatch.
+        let nonzero = json!({"pid": 7, "proc_start": 5});
+        assert!(!judge(&nonzero, Some(&owner), Some(5)));
+        assert!(!judge(
+            &json!({"pid": 8, "proc_start": 0}),
+            Some(&owner),
+            Some(0)
+        ));
+        // Missing and `null` are unknown identity, whatever the owner says.
+        assert!(!judge(&json!({"pid": 7}), Some(&owner), Some(0)));
+        assert!(!judge(
+            &json!({"pid": 7, "proc_start": null}),
+            Some(&owner),
+            Some(0)
+        ));
     }
 
     #[test]

@@ -41,6 +41,12 @@ accepted only when it can be tied to this unit's own process:
    read after the last `)` of the stat line, because a command name may itself contain spaces and
    parentheses.
 
+   The comparison is numeric, and `0` is a legitimate value: a process started within the first
+   clock tick after boot reports `0` for field 22, which is what PID 1 looks like on a fast-booting
+   container or VM host. Identity is therefore the field's *presence* together with the kernel's
+   corroboration, never a non-zero sentinel. A writer that cannot read `/proc` publishes `null`,
+   and an absent or `null` field is refused whole.
+
    The agent resolves the unit's identity once per read, so every record in one snapshot is judged
    against one generation, and it also asks the kernel for the record's own PID when it accepts the
    record. The snapshot alone is not sufficient: a unit killed between the lookup and the record
@@ -89,7 +95,7 @@ and the identity of the user the unit runs as.
   generation, and a bidirectional exchange must be seen in one generation's samples. A restart —
   including a reused PID — starts an empty series, so the previous generation's exchange cannot
   establish the new process's data path or `carrying_traffic`. The persisted one-minute history
-  applies the same rule to counter deltas. A counters record whose `proc_start` is missing or zero
+  applies the same rule to counter deltas. A counters record whose `proc_start` is missing
   contributes no sample at all.
 - **`policy.json` follows rules 2 and 3 too.** It carries `pid` and the writer's `proc_start`, and
   within its freshness window it is accepted only while the kernel reports that PID as a live
