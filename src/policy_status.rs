@@ -33,7 +33,6 @@
 //! * `queueing_delay_estimate_ms` is `signal_blind` while the arbiter's rendezvous cannot expose
 //!   the write-side wait (TP-4.1's record), which is "not observable", not "no delay".
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +42,7 @@ use serde_json::{Value, json};
 use crate::config::RuntimeConfig;
 use crate::policy_profile::PolicyProfile;
 use crate::session_status;
+use crate::systemd_units::{drop_in_files, effective_unit};
 
 /// The unit-published running snapshot.
 pub const FILE: &str = "policy.json";
@@ -582,69 +582,32 @@ impl SwitchScan {
 /// presence makes the switch `unknown`, as does any source that exists but cannot be read.
 fn scan_switch_in(roots: &[PathBuf], instance: &str) -> SwitchScan {
     let mut scan = SwitchScan::default();
-    let instance_unit = format!("baft-tunnel@{instance}.service");
-    if let Some(path) = first_unit(roots, &instance_unit, &mut scan) {
-        collect_file(&path, &mut scan);
-    } else if let Some(path) = first_unit(roots, "baft-tunnel@.service", &mut scan) {
-        collect_file(&path, &mut scan);
+    match effective_unit(roots, instance) {
+        Ok(Some(path)) => collect_file(&path, &mut scan),
+        Ok(None) => {}
+        Err(_) => scan.unreadable = true,
     }
 
     let units = roots
         .first()
         .map(PathBuf::as_path)
         .unwrap_or(Path::new(UNITS_DIR));
+    let instance_unit = format!("baft-tunnel@{instance}.service");
     let managed = units
         .join(format!("{instance_unit}.d"))
         .join(crate::tunnel_helper::DROP_IN);
-    let mut seen = BTreeSet::new();
-    for unit in [instance_unit.as_str(), "baft-tunnel@.service"] {
-        for root in roots {
-            let dir = root.join(format!("{unit}.d"));
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    scan.unreadable = true;
-                    continue;
-                }
-            };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-            paths.sort();
+    match drop_in_files(roots, instance, &managed) {
+        Ok(paths) => {
             for path in paths {
-                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given drop-in name is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
                 collect_file(&path, &mut scan);
             }
         }
+        Err(_) => scan.unreadable = true,
     }
+    // The helper's own file is excluded from external ownership detection, but it remains
+    // an effective switch source for the read-only status surface.
     collect_file(&managed, &mut scan);
     scan
-}
-
-/// The first regular unit file named `file` in the ordered roots: the one systemd loads.
-fn first_unit(roots: &[PathBuf], file: &str, scan: &mut SwitchScan) -> Option<PathBuf> {
-    for root in roots {
-        let path = root.join(file);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => return Some(path),
-            Ok(_) => {
-                scan.unreadable = true;
-                return None;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => scan.unreadable = true,
-        }
-    }
-    None
 }
 
 fn collect_file(path: &Path, scan: &mut SwitchScan) {
@@ -685,6 +648,7 @@ fn collect_switch(path: &Path, scan: &mut SwitchScan) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::ffi::OsString;
 
     fn config(policy: &str) -> RuntimeConfig {
         let mut body = json!({
@@ -1213,25 +1177,114 @@ mod tests {
                 .ends_with("50-policy-pack.conf"),
             "{value}"
         );
-        // A same-named operator file in a lower root must not be filtered out by file name.
+        // A same-named file in a lower-priority root is masked, not merged: systemd loads one
+        // file per drop-in name, so it cannot become a second switch source. That is the
+        // documented precedence of `drop_in_files`, and the managed file is still credited
+        // because it is excluded by path inside that scan and read explicitly here.
         let same_name = run.join("baft-tunnel@edge.service.d/50-policy-pack.conf");
         write_unit(&same_name, Some("gaming/1"));
         let value = compose_roots(&roots, &runtime, 1_700_000_000);
-        assert_eq!(value["switch"]["state"], "unknown", "{value}");
-        assert_eq!(value["switch"]["scan"], "set_in_multiple_sources");
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert_eq!(value["switch"]["value"], "sched", "{value}");
         let sources = value["switch"]["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{value}");
         assert!(
-            sources
-                .iter()
-                .any(|source| source.as_str().unwrap().contains("/run/systemd/system/")),
+            sources[0]
+                .as_str()
+                .unwrap()
+                .ends_with("50-policy-pack.conf"),
             "{value}"
         );
+    }
+
+    #[test]
+    fn system_control_drop_in_precedes_persistent_unit_roots() {
+        let (_base, roots) = fixture("system-control-precedence");
+        let control = root_for(&roots, "/etc/systemd/system.control");
+        let etc = root_for(&roots, "/etc/systemd/system");
+        let runtime = dir("system-control-precedence-r");
+        write_unit(
+            &control.join("baft-tunnel@edge.service.d/20-shared.conf"),
+            Some("sched"),
+        );
+        write_unit(
+            &etc.join("baft-tunnel@edge.service.d/20-shared.conf"),
+            Some("off"),
+        );
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert_eq!(value["switch"]["sources"].as_array().unwrap().len(), 1);
         assert!(
-            sources
-                .iter()
-                .any(|source| source.as_str().unwrap().ends_with("50-policy-pack.conf")),
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system.control/"),
             "{value}"
         );
+    }
+
+    #[test]
+    fn a_higher_priority_template_drop_in_shadows_a_vendor_instance_drop_in() {
+        let (_base, roots) = fixture("cross-root-template");
+        let etc = root_for(&roots, "/etc/systemd/system");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("cross-root-template-r");
+        write_unit(
+            &etc.join("baft-tunnel@.service.d/20-shared.conf"),
+            Some("sched"),
+        );
+        write_unit(
+            &vendor.join("baft-tunnel@edge.service.d/20-shared.conf"),
+            None,
+        );
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+        assert!(
+            value["switch"]["sources"][0]
+                .as_str()
+                .unwrap()
+                .contains("/etc/systemd/system/baft-tunnel@.service.d/"),
+            "{value}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_drop_in_filename_is_still_scanned() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let (_base, roots) = fixture("non-utf8-drop-in");
+        let vendor = root_for(&roots, "/usr/lib/systemd/system");
+        let runtime = dir("non-utf8-drop-in-r");
+        let drop_dir = vendor.join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        let name = OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
+        std::fs::write(
+            drop_dir.join(name),
+            format!("[Service]\nEnvironment={SWITCH}=sched\n"),
+        )
+        .unwrap();
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "on", "{value}");
+    }
+
+    #[test]
+    fn an_unenumerable_drop_in_directory_is_unknown_not_absent() {
+        let (_base, roots) = fixture("unreadable-drop-in-dir");
+        let run = root_for(&roots, "/run/systemd/system");
+        let runtime = dir("unreadable-drop-in-dir-r");
+        let path = run.join("baft-tunnel@edge.service.d");
+        // The root itself is not created by the fixture, so make the parent before placing a
+        // non-directory at the drop-in directory's path.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a directory").unwrap();
+
+        let value = compose_roots(&roots, &runtime, 1_700_000_000);
+        assert_eq!(value["switch"]["state"], "unknown", "{value}");
+        assert_eq!(value["switch"]["scan"], "unreadable");
     }
 
     #[test]

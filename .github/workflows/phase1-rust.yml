@@ -175,6 +175,10 @@ jobs:
         run: cargo +1.88.0 build --locked --release
       - name: Record host systemd version
         run: systemctl --version | head -n 1
+      - name: Verify cross-root systemd drop-in precedence on disposable systemd 249
+        run: |
+          bash -n scripts/pki/test-systemd-dropin-precedence.sh
+          sudo bash scripts/pki/test-systemd-dropin-precedence.sh
       - name: Validate control-directory migration on real systemd (two active, one inactive)
         run: |
           bash -n scripts/pki/test-agent-control-migration-systemd.sh

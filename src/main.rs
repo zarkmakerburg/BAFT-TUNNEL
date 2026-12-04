@@ -60,6 +60,7 @@ mod security_cli;
 mod session_status;
 mod setup;
 mod setup_helper;
+mod systemd_units;
 mod target_guard;
 mod tls;
 mod transport_health;
