@@ -7,6 +7,8 @@ export function offerState(
   now: number,
 ): string;
 
+export function expiryUtc(expires: unknown): string;
+
 export function withExpiry<T>(offers: T[] | null | undefined, now: number): T[];
 
 export function offersWithHistory<T extends { id?: string }>(
