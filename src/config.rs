@@ -1068,11 +1068,14 @@ fn validate_udp_plane(
             "udp applies to the tcp-tls engine only: the datagram plane authenticates with the tunnel's certificate identity (CA, CRL and pinned fingerprint)"
         );
     }
-    if direction == ConnectionDirection::Reverse {
-        bail!(
-            "udp supports Direct tunnels only in this pass; Reverse needs its own acceptance (ADR-0046 decision 3)"
-        );
-    }
+    // ADR-0058: Reverse mode is now permitted. The socket ownership split is the same as Direct:
+    // serve side (public node) owns the QUIC endpoint + target, forward side (service node)
+    // owns the user-facing socket + remote. The reverse flag is carried in the control hello
+    // and verified by both sides (udp_relay: hello.reverse == params.reverse).
+    // Mode-specific field validation (listen/target vs listen/remote) is handled by
+    // validate_udp_serve and validate_udp_forward respectively, which already enforce
+    // "no target socket on the service side" and "no remote on the serve side".
+    let _ = direction;
     Ok(())
 }
 
@@ -1776,4 +1779,100 @@ mod tests {
         assert!(error.contains("baft"), "{error}");
         assert!(validate_policy(&PolicySettings::default(), EngineKind::Baft).is_ok());
     }
+    #[cfg(feature = "udp-carrier")]
+    #[test]
+    fn udp_reverse_mode_is_permitted_on_tcp_tls() {
+        // ADR-0058: Reverse mode UDP validation must not refuse.
+        let udp = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+        // Forward side.
+        let udp_fwd = Some(UdpSettings {
+            listen: "127.0.0.1:9443".to_string(),
+            target: String::new(),
+            remote: "203.0.113.7:9443".to_string(),
+        });
+        assert!(validate_udp_plane(&udp_fwd, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+    }
+
+    #[cfg(feature = "udp-carrier")]
+    #[test]
+    fn udp_reverse_serve_validates_listen_and_target() {
+        let udp = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_serve(&udp, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+        // Missing target rejected.
+        let no_target = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: String::new(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_serve(&no_target, ConnectionDirection::Reverse, EngineKind::TcpTls).is_err());
+        // Remote on serve side rejected (socket split).
+        let with_remote = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: "203.0.113.7:9443".to_string(),
+        });
+        assert!(validate_udp_serve(&with_remote, ConnectionDirection::Reverse, EngineKind::TcpTls).is_err());
+    }
+
+    #[cfg(feature = "udp-carrier")]
+    #[test]
+    fn udp_reverse_forward_validates_listen_and_remote() {
+        let udp = Some(UdpSettings {
+            listen: "127.0.0.1:9443".to_string(),
+            target: String::new(),
+            remote: "203.0.113.7:9443".to_string(),
+        });
+        assert!(validate_udp_forward(&udp, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_ok());
+        // Missing remote rejected.
+        let no_remote = Some(UdpSettings {
+            listen: "127.0.0.1:9443".to_string(),
+            target: String::new(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_forward(&no_remote, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_err());
+        // Target on forward side rejected (socket split: no target socket on service side).
+        let with_target = Some(UdpSettings {
+            listen: "127.0.0.1:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: "203.0.113.7:9443".to_string(),
+        });
+        assert!(validate_udp_forward(&with_target, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_err());
+    }
+
+    #[cfg(feature = "udp-carrier")]
+    #[test]
+    fn udp_reverse_requires_tcp_tls_engine() {
+        let udp = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::NoiseTcp).is_err());
+        assert!(validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::Baft).is_err());
+    }
+
+    #[cfg(feature = "udp-carrier")]
+    #[test]
+    fn udp_direct_mode_behavior_preserved() {
+        // Direct mode still works as before.
+        let udp = Some(UdpSettings {
+            listen: "0.0.0.0:9443".to_string(),
+            target: "127.0.0.1:8080".to_string(),
+            remote: String::new(),
+        });
+        assert!(validate_udp_plane(&udp, ConnectionDirection::Direct, EngineKind::TcpTls).is_ok());
+        assert!(validate_udp_serve(&udp, ConnectionDirection::Direct, EngineKind::TcpTls).is_ok());
+        // None is always ok.
+        assert!(validate_udp_plane(&None, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+    }
+
 }
