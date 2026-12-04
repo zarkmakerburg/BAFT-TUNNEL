@@ -7,6 +7,7 @@ This guide covers the Member-side activation command. Fleet Join is Preview: a s
 - Run the command as root (`sudo` or a root shell). It writes root-managed credentials and `/etc/baft-tunnel/fleet/NAME.json`.
 - Use an instance name accepted by the existing `baft-tunnel@NAME` service naming rules.
 - Obtain one valid, unexpired, encoded JoinOffer from the Hub operator. The offer is a one-time secret; do not put it in command arguments, shell history, tickets, logs, or chat.
+- `/usr/bin/openssl` must be installed. The Member key and the challenge-bound CSR are created through it, so a host without it fails before any network contact.
 - The Hub must be reachable at the address and TLS identity pinned by the offer. The command does not configure firewalls, routes, sysctls, or network interfaces.
 
 ## Start a Member Join

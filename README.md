@@ -129,6 +129,20 @@ If HTTPS setup fails it is rolled back and the panel stays loopback-only; it nev
 
 **نصب یک‌خطی (فارسی):** دستور بالا آخرین نسخه پایدار امضاشده را نصب می‌کند. اسکریپت به تگ نسخه قفل شده (نه `main`) و پیش از هر اجرا امضای Sigstore و SHA-256 را بررسی می‌کند. برای بررسی قبل از اجرا، اسکریپت را دانلود کنید و بخوانید (دستورهای بالا)، یا با `--verify-only` فقط راستی‌آزمایی کنید. `t1` نام دلخواه نمونه است.
 
+### Build and install from source
+
+A checkout of this repository (an unreleased commit, or a release tag) installs with the same script. It needs the Rust toolchain pinned in `rust-toolchain.toml` (1.88) and a C toolchain; `panel-react/dist` is committed, so Node is only needed after changing `panel-react/src` (`npm ci && npm run build`, then commit `dist`).
+
+```bash
+cargo build --release
+sudo scripts/install.sh --binary target/release/baft-tunnel --register t1
+sudo baft-tunnel menu        # or open the panel: ssh -L 18080:127.0.0.1:18080 HOST
+```
+
+To rehearse it without touching the host, add `--destdir /tmp/root` (staging: no user, ownership, systemd or Agent-token changes). Upgrade an existing install with `sudo scripts/update.sh --binary target/release/baft-tunnel`; remove it with `sudo scripts/uninstall.sh --stop`, which keeps configuration and keys unless `--purge-config --yes` is given. The PKI, automatic pairing and Fleet commands call `/usr/bin/openssl`, so hosts that use them need `openssl` installed.
+
+**ساخت و نصب از سورس (فارسی):** مخزن را با `cargo build --release` بسازید و با `sudo scripts/install.sh --binary target/release/baft-tunnel --register t1` نصب کنید. برای آزمایش بدون تغییر میزبان، `--destdir /tmp/root` را اضافه کنید (فقط فایل؛ بدون کاربر، مالکیت، systemd یا توکن). ارتقا با `sudo scripts/update.sh --binary target/release/baft-tunnel` و حذف با `sudo scripts/uninstall.sh --stop` انجام می‌شود؛ پیکربندی و کلیدها بدون `--purge-config --yes` می‌مانند. دستورهای PKI، جفت‌سازی خودکار و Fleet به `/usr/bin/openssl` نیاز دارند.
+
 ## Security model
 
 Security is part of the transport design, not an optional add-on.
