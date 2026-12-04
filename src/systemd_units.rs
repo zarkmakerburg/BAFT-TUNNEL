@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 pub(crate) const TEMPLATE_UNIT: &str = "baft-tunnel@.service";
 
@@ -98,10 +98,8 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     fn fixture(tag: &str) -> (PathBuf, Vec<PathBuf>) {
-        let base = std::env::temp_dir().join(format!(
-            "baft-systemd-units-{tag}-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("baft-systemd-units-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let roots = crate::tunnel_helper::SYSTEMD_UNIT_ROOTS
             .iter()
@@ -124,8 +122,8 @@ mod tests {
     #[test]
     fn higher_root_template_drop_in_shadows_lower_root_instance_copy() {
         let (_base, roots) = fixture("cross-root");
-        let high = root_for(&roots, "/etc/systemd/system")
-            .join("baft-tunnel@.service.d/20-shared.conf");
+        let high =
+            root_for(&roots, "/etc/systemd/system").join("baft-tunnel@.service.d/20-shared.conf");
         let low = root_for(&roots, "/usr/lib/systemd/system")
             .join("baft-tunnel@edge.service.d/20-shared.conf");
         std::fs::create_dir_all(high.parent().unwrap()).unwrap();
@@ -156,8 +154,7 @@ mod tests {
     #[test]
     fn non_utf8_conf_filename_is_preserved_and_selected() {
         let (_base, roots) = fixture("non-utf8");
-        let dir = root_for(&roots, "/usr/lib/systemd/system")
-            .join("baft-tunnel@edge.service.d");
+        let dir = root_for(&roots, "/usr/lib/systemd/system").join("baft-tunnel@edge.service.d");
         std::fs::create_dir_all(&dir).unwrap();
         let name = OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
         let path = dir.join(name);
@@ -179,8 +176,7 @@ mod tests {
     #[test]
     fn directory_open_errors_are_not_silently_ignored() {
         let (_base, roots) = fixture("not-directory");
-        let path = root_for(&roots, "/run/systemd/system")
-            .join("baft-tunnel@edge.service.d");
+        let path = root_for(&roots, "/run/systemd/system").join("baft-tunnel@edge.service.d");
         std::fs::write(&path, b"not a directory").unwrap();
         assert!(drop_in_files(&roots, "edge", Path::new("/managed")).is_err());
     }
