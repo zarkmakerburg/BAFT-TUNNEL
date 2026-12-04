@@ -10,7 +10,7 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 **Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
-<img alt="release" src="https://img.shields.io/badge/release-v0.4.0-blue">
+<img alt="release" src="https://img.shields.io/badge/release-v0.5.0-blue">
 <img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
 <img alt="UDP datagram plane" src="https://img.shields.io/badge/UDP%20datagram%20plane-preview%20%C2%B7%20opt--in%20%C2%B7%20Direct%20only-yellow">
 
@@ -128,6 +128,20 @@ curl -fsSL .../scripts/quick-install.sh | sudo bash -s -- --register t1 --ip 203
 If HTTPS setup fails it is rolled back and the panel stays loopback-only; it never falls back to plain HTTP. After installation the interactive menu opens on a terminal (`--no-menu` to skip, or run `sudo baft-tunnel menu` later). HTTPS is available from the first release that ships `scripts/panel-https.sh`.
 
 **نصب یک‌خطی (فارسی):** دستور بالا آخرین نسخه پایدار امضاشده را نصب می‌کند. اسکریپت به تگ نسخه قفل شده (نه `main`) و پیش از هر اجرا امضای Sigstore و SHA-256 را بررسی می‌کند. برای بررسی قبل از اجرا، اسکریپت را دانلود کنید و بخوانید (دستورهای بالا)، یا با `--verify-only` فقط راستی‌آزمایی کنید. `t1` نام دلخواه نمونه است.
+
+### Build and install from source
+
+A checkout of this repository (an unreleased commit, or a release tag) installs with the same script. It needs the Rust toolchain pinned in `rust-toolchain.toml` (1.88) and a C toolchain; `panel-react/dist` is committed, so Node is only needed after changing `panel-react/src` (`npm ci && npm run build`, then commit `dist`).
+
+```bash
+cargo build --release
+sudo scripts/install.sh --binary target/release/baft-tunnel --register t1
+sudo baft-tunnel menu        # or open the panel: ssh -L 18080:127.0.0.1:18080 HOST
+```
+
+To rehearse it without touching the host, add `--destdir /tmp/root` (staging: no user, ownership, systemd or Agent-token changes). Upgrade an existing install with `sudo scripts/update.sh --binary target/release/baft-tunnel`; remove it with `sudo scripts/uninstall.sh --stop`, which keeps configuration and keys unless `--purge-config --yes` is given. The PKI, automatic pairing and Fleet commands call `/usr/bin/openssl`, so hosts that use them need `openssl` installed.
+
+**ساخت و نصب از سورس (فارسی):** مخزن را با `cargo build --release` بسازید و با `sudo scripts/install.sh --binary target/release/baft-tunnel --register t1` نصب کنید. برای آزمایش بدون تغییر میزبان، `--destdir /tmp/root` را اضافه کنید (فقط فایل؛ بدون کاربر، مالکیت، systemd یا توکن). ارتقا با `sudo scripts/update.sh --binary target/release/baft-tunnel` و حذف با `sudo scripts/uninstall.sh --stop` انجام می‌شود؛ پیکربندی و کلیدها بدون `--purge-config --yes` می‌مانند. دستورهای PKI، جفت‌سازی خودکار و Fleet به `/usr/bin/openssl` نیاز دارند.
 
 ## Security model
 

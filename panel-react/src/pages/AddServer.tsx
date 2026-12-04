@@ -2,14 +2,24 @@ import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
 import { actionOutcome } from '../enroll-action.mjs';
-import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
+import { expiryUtc, offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
 import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
-interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
-const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown', expired: 'warn', unlisted: 'unknown' };
+interface Secrets { id: string; node_id: string; join_offer: string; expires?: number }
+const KIND: Record<string, Kind> = {
+  'waiting-for-node': 'info',
+  'needs-confirmation': 'warn',
+  signing: 'info',
+  'issued-unconfirmed': 'info',
+  'awaiting-first-report': 'warn',
+  enrolled: 'ok',
+  closed: 'unknown',
+  expired: 'warn',
+  unlisted: 'unknown',
+};
 
-/** Add server, Path A (ADR-0051): one-time offer, the operator types the fingerprint the new node prints. Secrets are shown once. */
+/** Add server, Path A (ADR-0051): one-time offer, the operator compares the fingerprint the new node prints with the one the Agent derived and types it to sign. The Join code is shown once. */
 export function AddServer() {
   const { t, call, toast } = useApp();
   const [nodeId, setNodeId] = useState('');
@@ -74,6 +84,7 @@ export function AddServer() {
   if (list.status === 'loading') return <p className="muted">{t('fleet.add.loading')}</p>;
   if (list.status === 'unavailable' && !secrets) return <p className="muted">{t('fleet.add.unavail')}</p>;
   const offers = list.offers ?? [];
+  const createdExpiry = expiryUtc(secrets?.expires);
   return (
     <div className="stack">
       {list.status === 'error' && (
@@ -92,21 +103,33 @@ export function AddServer() {
         <Banner kind="info" title={t('fleet.add.secrets', { id: secrets.node_id })}
           action={<button type="button" className="ghost" onClick={() => setSecrets(null)}>{t('fleet.add.hide')}</button>}>
           <p>{t('fleet.add.once')}</p>
-          <div className="row"><Ltr><code>{secrets.token}</code></Ltr><CopyButton text={secrets.token} label={t('fleet.add.copy.token')} /></div>
-          <div className="row"><Ltr><code>{secrets.nonce}</code></Ltr><CopyButton text={secrets.nonce} label={t('fleet.add.copy.nonce')} /></div>
+          {/* The run note quotes the offer by id and expiry; both come from this one response. */}
+          <p className="muted">{t('fleet.enr.id')}: <Ltr><code>{secrets.id}</code></Ltr>
+            {createdExpiry ? <> · {t('fleet.enr.expires')} <Ltr>{createdExpiry}</Ltr></> : null}</p>
+          <div className="row"><Ltr><code>{secrets.join_offer}</code></Ltr><CopyButton text={secrets.join_offer} label={t('fleet.add.copy.offer')} /></div>
         </Banner>
       )}
       {offers.length > 0 && (
         <ul className="list">
-          {offers.map((o) => (
+          {offers.map((o) => {
+            const expiry = expiryUtc(o.expires);
+            return (
             <li key={o.id}>
               <div className="row"><Ltr>{o.node_id}</Ltr> <Pill kind={KIND[o.state] ?? 'unknown'}>{t('fleet.enr.' + (KIND[o.state] ? o.state : 'closed'))}</Pill></div>
+              <p className="muted">{t('fleet.enr.id')}: <Ltr><code>{o.id}</code></Ltr>
+                {expiry ? <> · {t('fleet.enr.expires')} <Ltr>{expiry}</Ltr></> : null}</p>
               {o.state === 'waiting-for-node' && <p className="muted">{t('fleet.enr.waiting')}</p>}
               {o.state === 'expired' && <p className="muted">{t('fleet.enr.expired.hint')}</p>}
               {o.state === 'unlisted' && <p className="muted">{t('fleet.enr.unlisted.hint')}</p>}
               {o.state === 'needs-confirmation' && (
                 <>
                   <p className="muted">{t('fleet.enr.type')}</p>
+                  {o.fingerprint && (
+                    <>
+                      <p className="muted">{t('fleet.enr.fp.hub')}</p>
+                      <div className="row"><Ltr><code>{o.fingerprint}</code></Ltr><CopyButton text={o.fingerprint} label={t('fleet.add.copy.fp')} /></div>
+                    </>
+                  )}
                   <Pill kind="info">{t('fleet.enr.preview')}</Pill>
                   <Field label={t('fleet.enr.fp')}>
                     {(p) => <input {...p} dir="ltr" value={typed[o.id] ?? ''} autoComplete="off" onChange={(e) => setTyped({ ...typed, [o.id]: e.target.value })} />}
@@ -118,7 +141,8 @@ export function AddServer() {
                 <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>

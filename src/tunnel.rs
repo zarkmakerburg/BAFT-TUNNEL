@@ -333,9 +333,44 @@ fn policy_session(profile: Option<PolicyProfile>, adaptive: bool) -> Option<Poli
     }
 }
 
+/// Name a relayed stream's failure so the unit can publish why a transfer did not complete. Purely
+/// descriptive: the kind is never read as a link-health signal on its own.
+fn stream_failure_kind(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::TimedOut => "idle_timeout",
+        ErrorKind::ConnectionReset => "reset",
+        ErrorKind::ConnectionAborted => "aborted",
+        ErrorKind::BrokenPipe => "broken_pipe",
+        ErrorKind::UnexpectedEof => "unexpected_eof",
+        _ => "io_error",
+    }
+}
+
+/// Relay a stream and record how it ended. A stream that ends in error did not complete, and the
+/// bytes it moved before dying must not later be read as a working data path: the unit publishes
+/// the failure, its kind and its time, and the agent stops calling the path healthy until a later
+/// exchange completes (mission rule: a cut transfer is never Healthy).
+async fn relay_stream<A, B>(
+    peer: A,
+    local: B,
+    idle: Duration,
+    policy: Option<&PolicySessionHandle>,
+) -> std::io::Result<()>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let result = relay_stream_inner(peer, local, idle, policy).await;
+    if let Err(error) = &result {
+        crate::session_status::stream_failed(stream_failure_kind(error.kind()));
+    }
+    result
+}
+
 /// Relay a stream with the pack's scheduler when one was requested for this session, otherwise
 /// exactly as before. The idle timeout, EOF shutdown and byte counters are the same in both paths.
-async fn relay_stream<A, B>(
+async fn relay_stream_inner<A, B>(
     peer: A,
     local: B,
     idle: Duration,
@@ -3746,6 +3781,42 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// The kind is a description of the error, never an interpretation of the link.
+    #[test]
+    fn stream_failure_kinds_name_the_io_error() {
+        use std::io::ErrorKind;
+        assert_eq!(stream_failure_kind(ErrorKind::TimedOut), "idle_timeout");
+        assert_eq!(stream_failure_kind(ErrorKind::ConnectionReset), "reset");
+        assert_eq!(stream_failure_kind(ErrorKind::ConnectionAborted), "aborted");
+        assert_eq!(stream_failure_kind(ErrorKind::BrokenPipe), "broken_pipe");
+        assert_eq!(
+            stream_failure_kind(ErrorKind::UnexpectedEof),
+            "unexpected_eof"
+        );
+        assert_eq!(stream_failure_kind(ErrorKind::Other), "io_error");
+    }
+
+    /// A relay that dies is counted as a failed stream, not only printed: an idle stream has to
+    /// end in error and the unit's evidence has to say so, or a cut transfer is indistinguishable
+    /// from a completed one on every API surface.
+    #[tokio::test]
+    async fn a_relay_that_dies_records_a_failed_stream() {
+        let (before, _, _) = crate::session_status::stream_failure_snapshot();
+        let (_client, peer) = duplex(1024);
+        let (local, _server) = duplex(1024);
+        let result = timeout(
+            Duration::from_secs(5),
+            relay_stream(peer, local, Duration::from_millis(50), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let (after, at, kind) = crate::session_status::stream_failure_snapshot();
+        assert!(after > before, "a dead relay is a recorded failure");
+        assert!(at.is_some(), "with the time it was observed");
+        assert_eq!(kind, "idle_timeout", "and the way it ended");
     }
 
     /// ADR-0048 decision 5: when a session is selected the relay takes the scheduled path, and it
