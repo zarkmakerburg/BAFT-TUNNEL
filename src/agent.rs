@@ -5964,6 +5964,129 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 405 "), "{out}");
     }
 
+    /// S5 resource-bound check: once all 16 Agent connection slots are occupied by
+    /// incomplete requests, the next accepted socket is dropped instead of being queued.
+    #[tokio::test]
+    async fn excess_agent_connections_are_dropped_at_the_semaphore_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(serve(
+            listener,
+            Arc::new(Ctx::new(sample(), TOKEN.into(), None)),
+        ));
+
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            // An incomplete header holds the real handler inside read_request until IO_TIMEOUT.
+            stream
+                .write_all(b"GET /v1/health HTTP/1.1\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            held.push(stream);
+        }
+
+        let mut excess = TcpStream::connect(addr).await.unwrap();
+        excess
+            .write_all(b"GET /v1/health HTTP/1.1\r\n")
+            .await
+            .unwrap();
+        let mut excess_response = Vec::new();
+        let excess_result = timeout(
+            Duration::from_secs(1),
+            excess.read_to_end(&mut excess_response),
+        )
+        .await;
+        // The server drops the socket while unread request bytes are still queued, so the
+        // kernel may answer with RST and the client sees ECONNRESET instead of a clean EOF.
+        // Both mean "refused"; neither may carry a response.
+        let excess_refused = matches!(&excess_result, Ok(Ok(0)))
+            || matches!(&excess_result,
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        assert!(
+            excess_refused,
+            "the 17th connection must be closed immediately, not admitted or queued: {excess_result:?}"
+        );
+        assert!(
+            excess_response.is_empty(),
+            "the 17th connection must not be served: {:?}",
+            String::from_utf8_lossy(&excess_response)
+        );
+
+        // Releasing one request must return exactly one permit to the accept loop.
+        let mut released = held.remove(0);
+        released
+            .write_all(b"Host: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut released_response = Vec::new();
+        timeout(
+            Duration::from_secs(1),
+            released.read_to_end(&mut released_response),
+        )
+        .await
+        .expect("the released request did not finish")
+        .unwrap();
+        assert!(released_response.starts_with(b"HTTP/1.1 200 "));
+
+        let mut replacement_response = Vec::new();
+        let mut replacement_admitted = false;
+        // The client can observe EOF just before the handler task drops its semaphore permit.
+        // Retry only the replacement probe, with a strict bound, to avoid a scheduling race.
+        for _ in 0..20 {
+            let mut replacement = TcpStream::connect(addr).await.unwrap();
+            replacement
+                .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            match timeout(
+                Duration::from_secs(1),
+                replacement.read_to_end(&mut response),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                // A probe refused before a permit was released sees the same RST.
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("replacement probe did not close: {other:?}"),
+            }
+            if response.starts_with(b"HTTP/1.1 200 ") {
+                replacement_response = response;
+                replacement_admitted = true;
+                break;
+            }
+            assert!(
+                response.is_empty(),
+                "replacement probe returned an unexpected response: {}",
+                String::from_utf8_lossy(&response)
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            replacement_admitted,
+            "a replacement connection was not admitted after a permit was released: {}",
+            String::from_utf8_lossy(&replacement_response)
+        );
+
+        // The remaining 15 requests were still occupying their permits while the replacement ran.
+        for stream in &mut held {
+            stream.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(1), stream.read_to_end(&mut response))
+                .await
+                .expect("an admitted request did not finish")
+                .unwrap();
+            assert!(
+                response.starts_with(b"HTTP/1.1 200 "),
+                "an admitted request should still be served: {}",
+                String::from_utf8_lossy(&response)
+            );
+        }
+        task.abort();
+    }
+
     /// S5-AUD-01: whitespace before the colon and a line without a colon are refused rather than
     /// dropped, so no framing header can be visible to a proxy and invisible to this parser.
     #[tokio::test]
