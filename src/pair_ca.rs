@@ -103,10 +103,27 @@ pub(crate) fn run(args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
     let out = child.wait_with_output()?;
     ensure!(
         out.status.success(),
-        "openssl {} failed",
-        args.first().unwrap_or(&"")
+        "openssl {} failed: {}",
+        args.first().unwrap_or(&""),
+        openssl_reason(&out.stderr)
     );
     Ok(out.stdout)
+}
+
+/// The first non-empty line of openssl's own stderr, bounded to one line.
+/// `openssl ... failed` alone hides the cause (a missing `openssl.cnf`, an unreadable file, a
+/// rejected key); the reason is what turns a dead end into a fixable message.
+fn openssl_reason(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if line.is_empty() {
+        return "no diagnostic output".to_string();
+    }
+    line.chars().take(300).collect()
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
@@ -357,6 +374,25 @@ pub fn sign(dir: &Path, node_id: &str, csr_pem: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_openssl_invocation_reports_its_own_diagnostic() {
+        let error = run(
+            &["req", "-in", "/nonexistent/pair-ca-test.csr", "-noout"],
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("openssl req failed: "), "{error}");
+        assert!(
+            !error.ends_with("failed: no diagnostic output"),
+            "openssl said nothing about the failure: {error}"
+        );
+        assert!(
+            !error.contains('\n'),
+            "the reason stays on one line: {error}"
+        );
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("pair-ca-{tag}-{:x}", rand::random::<u64>()))
