@@ -4,6 +4,8 @@
 
 **S5 remains OPEN / NOT SIGNED OFF.** This document updates the evidence inventory for the exact current `main` SHA. It is not an independent security review, owner risk acceptance, or production-readiness claim.
 
+> **Later note (2026-12-04):** this file is the **2026-12-01** inventory for `ed9561a` and its numbers (22/22 checks, 512 tests) stay scoped to that date. The composed v0.6.0 release-candidate verification branch carries 692 Rust tests and 2/2 push check-runs; see the dated note in [S5_STATUS.md](S5_STATUS.md). Nothing here is merged into `main`, and S5 is still **OPEN**.
+
 ## Baseline and exact-SHA CI
 
 - Repository: `zarkmakerburg/BAFT-TUNNEL`
