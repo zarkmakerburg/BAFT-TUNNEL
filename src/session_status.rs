@@ -23,6 +23,10 @@ struct LiveSession {
     tunnel: String,
     peer: String,
     direction: String,
+    /// When *this* session was authorized. The published `since_unix` is this fact and never the
+    /// time of the publish: a session that survives a membership change did not start when its
+    /// peer left, and the agent compares failures and payload growth against it (P1).
+    since: u64,
 }
 /// The live sessions of this unit process, in the order they were authorized.
 static ACTIVE: Mutex<Vec<LiveSession>> = Mutex::new(Vec::new());
@@ -190,7 +194,7 @@ pub(crate) fn publish_or_report(
     }
 }
 
-fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
+fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, since: u64, count: u32) {
     let body = serde_json::json!({
         "state": "authorized",
         "authorized_sessions": count,
@@ -199,7 +203,7 @@ fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
         "direction": direction,
         "pid": std::process::id(),
         "proc_start": process_start(),
-        "since_unix": now(),
+        "since_unix": since,
     });
     let mut streak = 0;
     publish_or_report(dir, FILE, &body, &mut streak);
@@ -527,6 +531,7 @@ impl SessionMark {
     pub fn open(tunnel: &str, peer: &str, direction: impl std::fmt::Debug) -> Self {
         let direction = format!("{direction:?}").to_lowercase();
         let id = NEXT_MARK.fetch_add(1, Ordering::Relaxed);
+        let since = now();
         SESSIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
         {
             let mut live = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -535,10 +540,11 @@ impl SessionMark {
                 tunnel: tunnel.to_owned(),
                 peer: peer.to_owned(),
                 direction: direction.clone(),
+                since,
             });
             let count = count(&live);
             if let Some(d) = dir() {
-                write(&d, tunnel, peer, &direction, count);
+                write(&d, tunnel, peer, &direction, since, count);
             }
         }
         // The link is authenticated from this moment; do not keep advertising the state that was
@@ -575,6 +581,8 @@ impl Drop for SessionMark {
                         &survivor.tunnel,
                         &survivor.peer,
                         &survivor.direction,
+                        // The survivor's own start, not the moment its peer left.
+                        survivor.since,
                         count(&live),
                     ),
                     None => {
@@ -646,6 +654,36 @@ mod tests {
         assert!(ev["rotations_total"].as_u64().unwrap() >= 1);
         assert!(ev["link_switches_total"].as_u64().unwrap() >= 1);
         assert!(ev["last_rotation_unix"].is_u64() && ev["last_link_switch_unix"].is_u64());
+
+        // `since_unix` is a fact about the session, not about the publish: when one session ends, the
+        // survivor must keep the start it was authorized at. Restamping it with the time of the
+        // write made every session look freshly established and let the agent treat a failure on a
+        // live session as older than the session itself.
+        let read_since = || -> u64 {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(d.join(FILE)).unwrap()).unwrap();
+            v["since_unix"].as_u64().unwrap()
+        };
+        let first = SessionMark::open("t1", "one", "Direct");
+        let first_since = read_since();
+        // The stamp has one-second resolution; sleep past it so a restamp is visible.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        let survivor = SessionMark::open("t1", "two", "Direct");
+        let survivor_since = read_since();
+        assert!(
+            survivor_since > first_since,
+            "the second session started later"
+        );
+        // Cross a second boundary again: a restamp on drop would now store a different value, so the
+        // assertion below detects it rather than relying on the two writes landing in one second.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        drop(first);
+        assert_eq!(
+            read_since(),
+            survivor_since,
+            "the surviving session did not start when its peer left"
+        );
+        drop(survivor);
         unsafe { std::env::remove_var("RUNTIME_DIRECTORY") };
     }
 
