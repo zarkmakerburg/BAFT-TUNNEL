@@ -218,6 +218,31 @@ enable_manage_sockets_for_registered_agents() {
     systemctl enable --now "baft-tunnel-control-manage@$name.socket"
   done
 }
+
+# Ensure every installed Agent instance has the exact directory that its Fleet helper sandbox
+# permits writing. Existing per-instance drop-ins are preserved.
+prepare_agent_dropin_dirs() {
+  local path unit
+  shopt -s nullglob
+  for path in "$UNIT_DIR"/multi-user.target.wants/baft-tunnel-agent@*.service "$UNIT_DIR"/baft-tunnel-agent@*.service.d; do
+    unit="$(basename "$path")"
+    if [[ "$unit" =~ ^baft-tunnel-agent@([A-Za-z0-9][A-Za-z0-9_-]{0,62})\.service(\.d)?$ ]]; then
+      install -d -m 0755 "$UNIT_DIR/baft-tunnel-agent@${BASH_REMATCH[1]}.service.d"
+    fi
+  done
+  shopt -u nullglob
+  if [[ "$STAGING" == "0" ]]; then
+    local -a existing=()
+    mapfile -t existing < <({
+      systemctl list-unit-files --no-legend 'baft-tunnel-agent@*.service' 2>/dev/null | awk '{print $1}'
+      systemctl list-units --all --no-legend 'baft-tunnel-agent@*.service' 2>/dev/null | awk '{print $1}'
+    } | sort -u)
+    for unit in "${existing[@]}"; do
+      [[ "$unit" =~ ^baft-tunnel-agent@([A-Za-z0-9][A-Za-z0-9_-]{0,62})\.service$ ]] || continue
+      install -d -m 0755 "$UNIT_DIR/baft-tunnel-agent@${BASH_REMATCH[1]}.service.d"
+    done
+  fi
+}
 # Enforce the request-group boundary and migrate the request directory if needed (fail-closed).
 enforce_control_boundary() {
   local AGENT_GID OTHER_PRIMARY_USERS
@@ -247,6 +272,7 @@ if (( UPGRADE )); then
   fi
   retire_all_legacy_manage_paths
   install_templates
+  prepare_agent_dropin_dirs
   if [[ "$STAGING" == "1" ]]; then
     echo "CONTROL_BOUNDARY=staged-not-verified"
     exit 0
@@ -280,8 +306,9 @@ fi
 
 retire_all_legacy_manage_paths
 install_templates
+# The Fleet helper is sandboxed to this per-instance directory when it writes the Hub credential drop-in.
+install -d -m 0755 "$DROPIN_DIR"
 if [[ -n "$LISTEN" ]]; then
-  install -d -m 0755 "$DROPIN_DIR"
   printf '# Managed by BAFT-TUNNEL scripts/install-agent-control.sh\n[Service]\nEnvironment=BAFT_AGENT_LISTEN=%s\n' "$LISTEN" > "$DROPIN_DIR/listen.conf"
   chmod 0644 "$DROPIN_DIR/listen.conf"
 fi
@@ -328,9 +355,17 @@ else
   install -d -m 0700 "$STATE"
 fi
 echo "Registered instance $INSTANCE with the local agent."
+if [[ "$STAGING" == "1" ]]; then
+  # Staging installs files under --destdir only: no user, ownership, systemd or token, so the
+  # live paths below would name things that do not exist on this host yet.
+  echo "  agent:  baft-tunnel-agent@$INSTANCE staged under $ROOT_PREFIX (not started; --destdir does no systemd work)"
+  echo "  panel:  http://${LISTEN:-127.0.0.1:18080}/ after a real install (staging creates no service)"
+  echo "  token:  not created in --destdir staging; a real install writes /var/lib/baft-tunnel-agent/token"
+else
 echo "  agent:  baft-tunnel-agent@$INSTANCE (user $AGENT_USER), running now and at boot (setup mode until /etc/baft-tunnel/$INSTANCE.json exists)"
 echo "  panel:  http://${LISTEN:-127.0.0.1:18080}/ (loopback; from another machine: ssh -L 18080:127.0.0.1:18080 HOST)"
 echo "  token:  /var/lib/baft-tunnel-agent/token (read it as root: sudo cat ...; never share it)"
+fi
 echo "  helper: lifecycle/setup/PKI requests use the existing fixed path units; remove/edit use a root-owned Unix socket"
 echo "          and verify the connecting PID belongs to baft-tunnel-agent@$INSTANCE.service before changing files."
 echo "The tunnel itself was not started."

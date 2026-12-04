@@ -118,7 +118,12 @@ cmp -s "$KEY1" "$CRED_DIR/node-key"
 
 write_fake 0.3.0
 # One step: binary plus agent service and control helper for an instance (--register).
-"$INSTALL" --binary "$FAKE" --register iran --agent-listen 127.0.0.1:18085 --destdir "$STAGE" >/dev/null
+REG_OUT="$TMP/register.out"
+"$INSTALL" --binary "$FAKE" --register iran --agent-listen 127.0.0.1:18085 --destdir "$STAGE" >"$REG_OUT"
+# Staging starts no service and creates no token: the report must not name the live ones as present.
+grep -Fq 'not started; --destdir does no systemd work' "$REG_OUT"
+grep -Fq 'not created in --destdir staging' "$REG_OUT"
+! grep -Fq 'running now and at boot' "$REG_OUT"
 for v in start stop enable disable setup pki pair fleet; do
   [[ -f "$STAGE/etc/systemd/system/baft-tunnel-control-$v@.path" && -f "$STAGE/etc/systemd/system/baft-tunnel-control-$v@.service" ]]
 done
@@ -139,6 +144,8 @@ grep -qx 'FileDescriptorName=manage' "$STAGE/etc/systemd/system/baft-tunnel-cont
 grep -qx 'CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE' "$STAGE/etc/systemd/system/baft-tunnel-control-manage@.service"
 grep -qx 'ProtectControlGroups=true' "$STAGE/etc/systemd/system/baft-tunnel-control-manage@.service"
 grep -qx 'd /run/baft-tunnel/manage 0755 root root -' "$STAGE/etc/tmpfiles.d/baft-tunnel-control.conf"
+
+grep -Fq 'ReadWritePaths=-/etc/baft-tunnel -/var/lib/baft-tunnel -/var/lib/baft-tunnel-control /run/baft-tunnel/control -/etc/systemd/system/baft-tunnel-agent@%i.service.d' "$STAGE/etc/systemd/system/baft-tunnel-control-fleet@.service" || { echo 'fleet helper may only write its per-instance Agent drop-in' >&2; exit 1; }
 grep -qx 'ExecStart=/usr/local/bin/baft-tunnel pair helper --instance %i' "$STAGE/etc/systemd/system/baft-tunnel-control-pair@.service"
 grep -qx 'PathExists=/run/baft-tunnel/control/%i.pair' "$STAGE/etc/systemd/system/baft-tunnel-control-pair@.path"
 grep -qx 'ReadWritePaths=-/etc/baft-tunnel -/var/lib/baft-tunnel -/var/lib/baft-tunnel-control /run/baft-tunnel/control' "$STAGE/etc/systemd/system/baft-tunnel-control-pki@.service"
@@ -166,6 +173,13 @@ grep -Fq 'inactive|failed) return 0 ;;' "$ROOT/scripts/uninstall.sh"
 grep -Fq 'inactive|failed) return 0 ;;' "$ROOT/scripts/install-agent-control.sh"
 grep -q -- '--listen ${BAFT_AGENT_LISTEN}' "$AGENT_UNIT" && grep -q -- '--instance %i' "$AGENT_UNIT"
 grep -qx 'Environment=BAFT_AGENT_LISTEN=127.0.0.1:18085' "$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d/listen.conf"
+[[ -d "$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d" ]]
+# Simulate an older staged install whose instance drop-in directory was never created.
+mkdir -p "$STAGE/etc/systemd/system/multi-user.target.wants"
+ln -s ../baft-tunnel-agent@.service "$STAGE/etc/systemd/system/multi-user.target.wants/baft-tunnel-agent@iran.service"
+rm -rf "$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d"
+"$ROOT/scripts/install-agent-control.sh" --upgrade-boundary --destdir "$STAGE" >/dev/null
+[[ -d "$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d" ]]
 [[ -f "$STAGE/etc/systemd/system/baft-tunnel-agent@.path" ]]
 grep -qx 'RuntimeDirectoryMode=0750' "$UNIT" && grep -q 'InaccessiblePaths=.*/var/lib/baft-tunnel-agent' "$UNIT"
 grep -qx 'Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/%i/control.sock' "$UNIT"
@@ -213,7 +227,10 @@ if "$UNINSTALL" --destdir "$STAGE" --purge-config >/dev/null 2>&1; then
   echo "uninstall accepted config purge without --yes" >&2
   exit 1
 fi
+FLEET_DROPIN="$STAGE/etc/systemd/system/baft-tunnel-agent@iran.service.d/fleet-hub.conf"
+printf '# Managed by BAFT-TUNNEL fleet helper; do not edit.\n' > "$FLEET_DROPIN"
 "$UNINSTALL" --destdir "$STAGE" --purge-config --yes >/dev/null
+[[ ! -e "$FLEET_DROPIN" ]]
 [[ ! -e "$STAGE/etc/baft-tunnel" && ! -e "$STAGE/var/lib/baft-tunnel" && ! -e "$STAGE/var/lib/baft-tunnel-control" ]]
 [[ ! -e "$DROPIN" && ! -e "$(dirname "$DROPIN")" ]]
 [[ ! -e "$STAGE/usr/local/bin/baft-tunnel" && ! -e "$STAGE/etc/systemd/system/baft-tunnel@.service" ]]
