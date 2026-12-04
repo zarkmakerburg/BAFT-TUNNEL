@@ -485,7 +485,7 @@ Nothing in this list authorizes a production deployment, and no item above is a 
 **Execution priorities / acceptance boundaries:**
 
 1. Preserve the proven core install/connect/transfer path. Do not broaden UDP claims: Reverse datagrams, real-path loss/jitter, NAT rebinding, PMTU and per-tuple performance remain unverified/open.
-2. Finish essential React panel parity: PKI/certificate management, Add Server end-to-end signing and pairing, Backup/Restore, and Update/Rollback. CI or visual scaffolding alone is not end-to-end acceptance.
+2. Finish essential React panel parity: Add Server end-to-end signing and pairing, Backup/Restore, and Update/Rollback. PKI/certificate enrollment is now present in the React setup wizard (2026-12-01: create/recover CSR, offline signing command, leaf/CA/CRL import with strict receipt checks); its evidence is source/unit/typecheck/i18n only, not browser or two-host acceptance. CI or visual scaffolding alone is not end-to-end acceptance.
 3. Reconcile documentation against `v0.5.0` and current main. In particular, `docs/DEVELOPMENT_PRIORITY_PLAN.md` still labels its baseline `v0.4.0`; update that separate planning document in a follow-up.
 4. Continue Fleet only after the core user path and panel priorities, with its own two-host acceptance evidence.
 5. Keep independent datagram security review and human S5 sign-off OPEN. Production readiness remains NOT VERIFIED; `ready` must not be promoted from Unknown.
