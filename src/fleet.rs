@@ -172,7 +172,13 @@ impl Hub {
                 if seq <= p.last_seq {
                     return Err(Reject::Replay);
                 }
-                if now.saturating_sub(p.last_report_unix) < MIN_REPORT_INTERVAL_S {
+                // A hub clock that moved behind the last accepted report makes the saturating age
+                // zero forever. Do not turn that into a permanent 429: accept one report so its
+                // timestamp can catch up, then enforce normal spacing again.
+                let clock_moved_back = p.last_report_unix > now;
+                if !clock_moved_back
+                    && now.saturating_sub(p.last_report_unix) < MIN_REPORT_INTERVAL_S
+                {
                     return Err(Reject::TooFast);
                 }
             }
@@ -368,6 +374,21 @@ mod tests {
         h.accept(&peer("n", "1", NODE), &body(6), 110).unwrap();
         // A reinstall restarts seq only under a new certificate serial.
         h.accept(&peer("n", "2", NODE), &body(1), 111).unwrap();
+    }
+
+    #[test]
+    fn a_clock_step_back_does_not_freeze_report_ingestion() {
+        let mut h = Hub::default();
+        h.accept(&peer("n", "1", NODE), &body(1), 100).unwrap();
+        // The hub clock moved backwards after the last accepted report. A fresh report must be
+        // accepted so the stored timestamp can catch up with the new clock.
+        assert_eq!(h.accept(&peer("n", "1", NODE), &body(2), 50), Ok(()));
+        assert_eq!(h.freshness("n", 50), Freshness::Live);
+        // The normal minimum spacing is still enforced once the clock is current.
+        assert_eq!(
+            h.accept(&peer("n", "1", NODE), &body(3), 51),
+            Err(Reject::TooFast)
+        );
     }
 
     #[test]
