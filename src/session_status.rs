@@ -89,6 +89,22 @@ impl std::fmt::Display for Stage {
     }
 }
 
+/// This process's start time as the kernel reports it, in clock ticks since boot (field 22 of
+/// `/proc/self/stat`), or `None` when that field cannot be read. A PID can be reused, this value
+/// cannot repeat while the machine is up, so every evidence file carries it and the agent accepts a
+/// file only while the process holding its `pid` reports the same start.
+///
+/// `None` is published as `null` and readers refuse that file (`observe::owned`), which is the
+/// conservative direction. A start time of `0` is *not* unknown: a process started within the first
+/// clock tick after boot reports it, as PID 1 does on a fast-booting container host, and it is
+/// published and read as the real value it is.
+pub fn process_start() -> Option<u64> {
+    // The writer and the reader must read field 22 the same way — one parse, in `observe`.
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| crate::observe::start_from_stat(&stat))
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -176,6 +192,7 @@ fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
         "peer_id": peer,
         "direction": direction,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "since_unix": now(),
     });
     let mut streak = 0;
@@ -201,6 +218,7 @@ fn counters_body(started: u64) -> serde_json::Value {
     serde_json::json!({
         "counters_version": 1,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "started_unix": started,
         "sampled_unix": now(),
         "interval_s": COUNTER_SECONDS,
@@ -379,6 +397,7 @@ fn health_body(at_unix: u64) -> serde_json::Value {
     serde_json::json!({
         "health_version": 1,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "sampled_unix": at_unix,
         "state": state,
         "reasons": r.reasons,
@@ -448,7 +467,12 @@ pub fn record_failure(error: &anyhow::Error) {
         publish_or_report(
             &d,
             FAILURE_FILE,
-            &serde_json::json!({"stage": stage.as_str(), "at_unix": now(), "pid": std::process::id()}),
+            &serde_json::json!({
+                "stage": stage.as_str(),
+                "at_unix": now(),
+                "pid": std::process::id(),
+                "proc_start": process_start(),
+            }),
             &mut streak,
         );
     }

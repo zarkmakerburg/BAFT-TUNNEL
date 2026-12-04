@@ -644,6 +644,10 @@ impl PlaneStatus {
         serde_json::json!({
             "udp_version": 1,
             "pid": process_id(),
+            // The writer's kernel start time: the agent accepts this file only while the process
+            // holding `pid` reports the same value, so a reused PID cannot inherit the plane's
+            // last state.
+            "proc_start": crate::session_status::process_start(),
             "mode": self.mode,
             "state": match self.state.load(Ordering::Relaxed) {
                 STATE_LISTENING => "listening",
@@ -1958,7 +1962,9 @@ mod tests {
         counters.replied.fetch_add(1, Ordering::Relaxed);
         counters.touch();
         publish_once(&plane, &counters, &dir).expect("publish the plane's status");
-        let udp = crate::observe::read(&dir, None)
+        // Read as the agent does: it names the process the plane runs in, so the document is
+        // attributed instead of being taken on PID liveness.
+        let udp = crate::observe::read(&dir, Some(std::process::id()))
             .udp
             .expect("the agent must read what this plane publishes");
         assert_eq!(udp["udp_version"], 1);
