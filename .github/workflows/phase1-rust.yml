@@ -99,6 +99,7 @@ jobs:
           grep -q 'udp_relay::tests::the_operator_guide_example_names_the_fields_the_line_prints_in_order ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::ending_a_session_stops_its_reply_workers ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::datagrams_forge_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::udp_reverse_topology_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       - name: Prove the default test list has no carrier test
         run: |
