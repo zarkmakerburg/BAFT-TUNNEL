@@ -31,6 +31,11 @@ static BYTES_FROM_PEER: AtomicU64 = AtomicU64::new(0);
 static BYTES_TO_PEER: AtomicU64 = AtomicU64::new(0);
 static STREAMS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static SESSIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
+/// Relayed streams that ended in error, with the newest one's time and a coarse kind. A stream
+/// total alone cannot tell a completed transfer from a cut one (P1).
+static STREAMS_FAILED: AtomicU64 = AtomicU64::new(0);
+static LAST_STREAM_FAILURE: AtomicU64 = AtomicU64::new(0);
+static LAST_STREAM_FAILURE_KIND: Mutex<&'static str> = Mutex::new("");
 struct HealthState {
     tracker: crate::transport_health::HealthTracker,
     feed: crate::transport_health::LinkFeed,
@@ -215,7 +220,36 @@ pub fn stream_opened() {
     STREAMS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Count one relayed stream that ended in error instead of reaching end of stream on both sides:
+/// an idle timeout, a reset or a broken pipe. The bytes such a stream moved before it died stay
+/// counted, so the byte counters alone cannot tell a cut transfer from a completed one; this record
+/// is how the agent learns that the newest growth may belong to a transfer that then failed.
+pub fn stream_failed(kind: &'static str) {
+    STREAMS_FAILED.fetch_add(1, Ordering::Relaxed);
+    LAST_STREAM_FAILURE.store(now(), Ordering::Relaxed);
+    *LAST_STREAM_FAILURE_KIND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = kind;
+}
+
+/// The stream-failure record as published, for tests that drive a real relay.
+#[cfg(test)]
+pub(crate) fn stream_failure_snapshot() -> (u64, Option<u64>, &'static str) {
+    let at = LAST_STREAM_FAILURE.load(Ordering::Relaxed);
+    (
+        STREAMS_FAILED.load(Ordering::Relaxed),
+        (at > 0).then_some(at),
+        *LAST_STREAM_FAILURE_KIND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    )
+}
+
 fn counters_body(started: u64) -> serde_json::Value {
+    let failed_at = LAST_STREAM_FAILURE.load(Ordering::Relaxed);
+    let failed_kind = *LAST_STREAM_FAILURE_KIND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     serde_json::json!({
         "counters_version": 1,
         "pid": std::process::id(),
@@ -228,6 +262,11 @@ fn counters_body(started: u64) -> serde_json::Value {
         "bytes_to_peer": BYTES_TO_PEER.load(Ordering::Relaxed),
         "streams_total": STREAMS_TOTAL.load(Ordering::Relaxed),
         "sessions_total": SESSIONS_TOTAL.load(Ordering::Relaxed),
+        // A stream that did not complete: how many, when the newest one failed, and in which way.
+        // Null until the first failure, so a reader never mistakes "none recorded yet" for zero.
+        "streams_failed": STREAMS_FAILED.load(Ordering::Relaxed),
+        "last_stream_failure_unix": (failed_at > 0).then_some(failed_at),
+        "last_stream_failure_kind": (!failed_kind.is_empty()).then_some(failed_kind),
     })
 }
 
@@ -650,6 +689,27 @@ mod tests {
             body["rtt_ms"].is_null() && body["jitter_ms"].is_null(),
             "an hour-old sample must not be reported as current: {body}"
         );
+    }
+
+    /// A stream that dies is not a stream that completed: the unit publishes the count, the time
+    /// and the kind, so the agent can stop calling the data path healthy when the newest transfer
+    /// failed. `counters_version` stays 1: the file only gains keys, which older readers ignore.
+    #[test]
+    fn a_failed_stream_is_counted_with_its_kind_and_time() {
+        let (before, _, _) = stream_failure_snapshot();
+        stream_failed("idle_timeout");
+        let (after, at, kind) = stream_failure_snapshot();
+        assert!(after > before, "the failure counter moves");
+        assert!(
+            at.is_some_and(|t| t <= now()),
+            "stamped, never in the future"
+        );
+        assert_eq!(kind, "idle_timeout");
+        let c = counters_body(1);
+        assert_eq!(c["counters_version"], 1);
+        assert!(c["streams_failed"].as_u64().unwrap() >= 1);
+        assert_eq!(c["last_stream_failure_kind"], "idle_timeout");
+        assert!(c["last_stream_failure_unix"].is_u64());
     }
 
     #[cfg(target_os = "linux")]
