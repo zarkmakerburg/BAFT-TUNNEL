@@ -118,7 +118,12 @@ cmp -s "$KEY1" "$CRED_DIR/node-key"
 
 write_fake 0.3.0
 # One step: binary plus agent service and control helper for an instance (--register).
-"$INSTALL" --binary "$FAKE" --register iran --agent-listen 127.0.0.1:18085 --destdir "$STAGE" >/dev/null
+REG_OUT="$TMP/register.out"
+"$INSTALL" --binary "$FAKE" --register iran --agent-listen 127.0.0.1:18085 --destdir "$STAGE" >"$REG_OUT"
+# Staging starts no service and creates no token: the report must not name the live ones as present.
+grep -Fq 'not started; --destdir does no systemd work' "$REG_OUT"
+grep -Fq 'not created in --destdir staging' "$REG_OUT"
+! grep -Fq 'running now and at boot' "$REG_OUT"
 for v in start stop enable disable setup pki pair fleet; do
   [[ -f "$STAGE/etc/systemd/system/baft-tunnel-control-$v@.path" && -f "$STAGE/etc/systemd/system/baft-tunnel-control-$v@.service" ]]
 done

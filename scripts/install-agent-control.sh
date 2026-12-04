@@ -355,9 +355,17 @@ else
   install -d -m 0700 "$STATE"
 fi
 echo "Registered instance $INSTANCE with the local agent."
+if [[ "$STAGING" == "1" ]]; then
+  # Staging installs files under --destdir only: no user, ownership, systemd or token, so the
+  # live paths below would name things that do not exist on this host yet.
+  echo "  agent:  baft-tunnel-agent@$INSTANCE staged under $ROOT_PREFIX (not started; --destdir does no systemd work)"
+  echo "  panel:  http://${LISTEN:-127.0.0.1:18080}/ after a real install (staging creates no service)"
+  echo "  token:  not created in --destdir staging; a real install writes /var/lib/baft-tunnel-agent/token"
+else
 echo "  agent:  baft-tunnel-agent@$INSTANCE (user $AGENT_USER), running now and at boot (setup mode until /etc/baft-tunnel/$INSTANCE.json exists)"
 echo "  panel:  http://${LISTEN:-127.0.0.1:18080}/ (loopback; from another machine: ssh -L 18080:127.0.0.1:18080 HOST)"
 echo "  token:  /var/lib/baft-tunnel-agent/token (read it as root: sudo cat ...; never share it)"
+fi
 echo "  helper: lifecycle/setup/PKI requests use the existing fixed path units; remove/edit use a root-owned Unix socket"
 echo "          and verify the connecting PID belongs to baft-tunnel-agent@$INSTANCE.service before changing files."
 echo "The tunnel itself was not started."
