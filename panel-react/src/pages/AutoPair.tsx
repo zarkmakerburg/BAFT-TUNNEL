@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app';
 import { newKey } from '../api';
+import { lifecycleSucceeded } from '../lifecycle-view.mjs';
+import { approveOutcome } from '../pair-approve.mjs';
 import { Banner, Card, CopyButton, Field } from '../components/ui';
 
 type Phase = 'form' | 'running' | 'starting' | 'started' | 'startfail';
 type Loc = 'iran' | 'abroad';
+
+/** The Agent's own handler budget is 80 s; an answer after that is Unknown, not success. */
+const DECISION_TIMEOUT_MS = 90_000;
 
 /** Automatic pairing (ADR-0050): Iran/abroad first, then one one-time code. No file is moved by hand. */
 export function AutoPair() {
@@ -18,9 +23,27 @@ export function AutoPair() {
   const [ps, setPs] = useState<any>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [deciding, setDeciding] = useState(false);
+  const decidingRef = useRef(false);
+  const decideSeq = useRef(0);
   const t0 = useRef(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; hold(false); }, [hold]);
+  useEffect(() => {
+    // A different pending join owns a different decision: drop the old guard and feedback so a
+    // new prompt is not blocked by, or receive the result of, the previous prompt's request.
+    decideSeq.current++;
+    decidingRef.current = false;
+    setDeciding(false);
+    // A terminal status has no nonce; keep the failure reason that poll() just recorded.
+    if (ps?.nonce) setErr('');
+  }, [ps?.nonce]);
+
+  const invalidateDecision = () => {
+    decideSeq.current++;
+    decidingRef.current = false;
+    setDeciding(false);
+  };
 
   const plainFail = (r: string): string => {
     if (/cannot reach the other server/.test(r)) return t('auto.fail.reach');
@@ -35,7 +58,7 @@ export function AutoPair() {
     hold(false); setPhase('starting');
     try {
       const r = await call('POST', '/v1/tunnel/lifecycle', { action: 'start', confirm: true, idempotency_key: newKey('ui-auto-') });
-      if (alive.current) setPhase(r.status === 200 ? 'started' : 'startfail');
+      if (alive.current) setPhase(lifecycleSucceeded(r) ? 'started' : 'startfail');
     } catch { if (alive.current) setPhase('startfail'); }
   }
 
@@ -48,8 +71,8 @@ export function AutoPair() {
           setPs(r.body);
           const st = r.body.state;
           if (st === 'idle' && Date.now() - t0.current > 20000) { hold(false); setPhase('form'); setErr(t('auto.fail.nohelper')); return; }
-          if (st === 'failed') { hold(false); setPhase('form'); setErr(plainFail(String(r.body.reason ?? ''))); return; }
-          if (st === 'done') { await afterDone(); return; }
+          if (st === 'failed') { invalidateDecision(); hold(false); setPhase('form'); setErr(plainFail(String(r.body.reason ?? ''))); return; }
+          if (st === 'done') { invalidateDecision(); await afterDone(); return; }
         } else {
           // The agent restarts with the new configuration once pairing has written it.
           const q = await call('GET', '/v1/status');
@@ -61,6 +84,7 @@ export function AutoPair() {
   }
 
   async function submit(path: string, body: unknown) {
+    invalidateDecision();
     setBusy(true); setErr(''); t0.current = Date.now();
     try {
       const r = await call('POST', path, body);
@@ -78,7 +102,36 @@ export function AutoPair() {
     if (!c.startsWith('BAFT1-')) { setErr(t('auto.err.code')); return; }
     void submit('/v1/pair/accept', { code: c, confirm: true });
   };
-  const decide = (approve: boolean) => { void call('POST', '/v1/pair/approve', { approve, nonce: ps?.nonce }).then((r) => { if (r.status >= 300) setErr(t('fail')); }, () => setErr(t('fail'))); };
+  const decide = async (approve: boolean) => {
+    if (decidingRef.current) return;
+    decidingRef.current = true;
+    const seq = ++decideSeq.current;
+    setDeciding(true); setErr('');
+    const timer = window.setTimeout(() => {
+      if (!alive.current || seq !== decideSeq.current) return;
+      // No answer is Unknown, not an approval. Invalidate this request so a late answer cannot
+      // overwrite the recovery message, and let the operator reconcile and retry.
+      decideSeq.current++;
+      decidingRef.current = false;
+      setDeciding(false);
+      setErr(t('auto.appr.timeout'));
+    }, DECISION_TIMEOUT_MS);
+    try {
+      const r = await call('POST', '/v1/pair/approve', { approve, nonce: ps?.nonce });
+      if (seq !== decideSeq.current) return;
+      const out = approveOutcome(r);
+      if (!out.ok) setErr(out.reason || t('fail'));
+    } catch (e) {
+      if (seq !== decideSeq.current) return;
+      setErr(e instanceof Error ? e.message : t('fail'));
+    } finally {
+      window.clearTimeout(timer);
+      if (seq === decideSeq.current) {
+        decidingRef.current = false;
+        setDeciding(false);
+      }
+    }
+  };
   const cmd = (c: string) => `sudo baft-tunnel pair accept ${c}`;
 
   return (
@@ -132,7 +185,8 @@ export function AutoPair() {
           <div className="stack">
             <Banner kind="warn" title={t('auto.appr.t')}><p>{t('auto.appr.b', { node: p.peer.node_id, addr: p.peer.address })}</p>
               <p>{t('auto.verify')} <strong dir="ltr">{p.verify ?? ''}</strong></p><p className="sub">{t('auto.verify.hint')}</p></Banner>
-            <div className="row"><button type="button" className="primary" onClick={() => decide(true)}>{t('auto.appr.yes')}</button><button type="button" onClick={() => decide(false)}>{t('auto.appr.no')}</button></div>
+            <div className="row"><button type="button" className="primary" disabled={deciding} onClick={() => void decide(true)}>{t('auto.appr.yes')}</button><button type="button" disabled={deciding} onClick={() => void decide(false)}>{t('auto.appr.no')}</button></div>
+            {err && <p className="fielderr" role="alert">{err}</p>}
           </div>
         );
         return (

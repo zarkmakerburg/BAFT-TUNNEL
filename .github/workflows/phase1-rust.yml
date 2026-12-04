@@ -85,6 +85,21 @@ jobs:
       - name: Run the two-process loopback test (real handshake and datagram round-trip)
         run: |
           cargo +1.88.0 test --locked --features udp-carrier udp_carrier::tests:: -- --nocapture
+      - name: Run the datagram relay tests (real flow expiry and end-to-end relay)
+        run: |
+          set -o pipefail
+          cargo +1.88.0 test --locked --features udp-carrier udp_relay::tests:: -- --nocapture | tee udp-relay-tests.log
+          # A filter that matches nothing still prints "test result: ok. 0 passed", so prove the
+          # real-socket tests actually ran before trusting the result.
+          grep -q 'udp_relay::tests::a_flow_still_receiving_replies_survives_idle_expiry ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::a_streaming_flow_keeps_its_forward_mapping_while_the_client_is_quiet ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::an_oversized_reply_is_counted_where_it_is_discarded ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::the_published_status_names_the_counters_its_mode_cannot_produce ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::the_session_line_names_exactly_the_drops_a_serving_session_can_produce ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::the_operator_guide_example_names_the_fields_the_line_prints_in_order ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::ending_a_session_stops_its_reply_workers ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::datagrams_forge_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
+          grep -q 'test result: ok' udp-relay-tests.log
       - name: Prove the default test list has no carrier test
         run: |
           if cargo +1.88.0 test --locked -- --list | grep -q 'udp_carrier'; then

@@ -10,8 +10,8 @@
 //!
 //!   1. **running facts** — the freshest `policy.json` written by the live unit. Only this source
 //!      can produce `active` or `fallback`, `profile.running` or an effective adaptive value. A
-//!      pid that does not match the unit's `MainPID`, a stale sample or an unreadable file is not
-//!      evidence, and the object says `unknown` rather than guessing;
+//!      pid that does not match the unit's `MainPID`, a stale or future-dated sample or an
+//!      unreadable file is not evidence, and the object says `unknown` rather than guessing;
 //!   2. **configured intent** — the tunnel config the agent already loaded (`policy.profile`,
 //!      `policy.adaptive`) and the same read-only `Environment=` scan of the instance unit, the
 //!      template unit and their drop-in directories that the root helper uses before writing;
@@ -123,10 +123,14 @@ pub fn start_publisher(engine: &'static str, configured: Option<PolicyProfile>, 
             started,
         });
     }
-    session_status::publish_json(
+    // A snapshot that could not be written leaves the previous one in place; say so instead of
+    // letting `policy.json` freeze with no explanation in the journal.
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(engine, configured, adaptive, started, now(), None),
+        &mut streak,
     );
 }
 
@@ -149,7 +153,8 @@ pub fn note_row(row: PolicyProfile) {
     let Some(dir) = session_status::runtime_dir() else {
         return;
     };
-    session_status::publish_json(
+    let mut streak = 0;
+    session_status::publish_or_report(
         &dir,
         FILE,
         &snapshot(
@@ -160,6 +165,7 @@ pub fn note_row(row: PolicyProfile) {
             now(),
             Some(row),
         ),
+        &mut streak,
     );
 }
 
@@ -387,6 +393,7 @@ fn state_of(
             match running {
                 Running::Fresh(value) if value["resolved_profile"].is_string() => ("active", None),
                 Running::Fresh(_) | Running::Unreadable => ("unknown", Some("no_running_evidence")),
+                Running::Future => ("unknown", Some("no_running_evidence")),
                 Running::Stale => ("unknown", Some("stale_running_evidence")),
                 Running::Missing => {
                     if inputs.unit_result == Some("inactive") {
@@ -440,6 +447,7 @@ fn tuples(engine: &str, configured: Option<PolicyProfile>) -> Value {
 
 enum Running {
     Missing,
+    Future,
     Stale,
     Unreadable,
     Fresh(Value),
@@ -478,6 +486,12 @@ fn read_running(runtime_dir: Option<&Path>, main_pid: Option<u32>, at: u64) -> R
         .as_u64()
         .unwrap_or(INTERVAL_SECONDS)
         .max(1);
+    // A sample ahead of the reader's clock is not evidence of current state. This covers a clock
+    // step back after the publisher wrote the snapshot, where the saturating age would otherwise
+    // be zero and the snapshot would look maximally fresh.
+    if sampled > at {
+        return Running::Future;
+    }
     if at.saturating_sub(sampled) > interval.saturating_mul(FRESH_INTERVALS) {
         return Running::Stale;
     }
@@ -812,6 +826,27 @@ mod tests {
         assert_eq!(stale["state"], "unknown");
         assert_eq!(stale["reason"], "stale_running_evidence");
         assert_eq!(stale["profile"]["running"], Value::Null);
+    }
+
+    #[cfg(feature = "policy-pack")]
+    #[test]
+    fn a_snapshot_from_the_future_is_not_fresh_evidence() {
+        let units = dir("future-u");
+        let runtime = dir("future-r");
+        write_switch(
+            &units,
+            "baft-tunnel@edge.service.d/50-policy-pack.conf",
+            "sched",
+        );
+        let cfg = config(r#"{"profile":"gaming/1"}"#);
+        let at = 1_700_000_000;
+        write_snapshot(&runtime, 4242, at + 3_600, Some("gaming/1"));
+
+        let value = compose_with(&units, &runtime, &cfg, Some(4242), at);
+        assert_eq!(value["state"], "unknown", "{value}");
+        assert_eq!(value["reason"], "no_running_evidence", "{value}");
+        assert_eq!(value["profile"]["running"], Value::Null, "{value}");
+        assert_eq!(value["evidence"]["running"], Value::Null, "{value}");
     }
 
     #[cfg(feature = "policy-pack")]
