@@ -31,6 +31,11 @@ static BYTES_FROM_PEER: AtomicU64 = AtomicU64::new(0);
 static BYTES_TO_PEER: AtomicU64 = AtomicU64::new(0);
 static STREAMS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static SESSIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
+/// Relayed streams that ended in error, with the newest one's time and a coarse kind. A stream
+/// total alone cannot tell a completed transfer from a cut one (P1).
+static STREAMS_FAILED: AtomicU64 = AtomicU64::new(0);
+static LAST_STREAM_FAILURE: AtomicU64 = AtomicU64::new(0);
+static LAST_STREAM_FAILURE_KIND: Mutex<&'static str> = Mutex::new("");
 struct HealthState {
     tracker: crate::transport_health::HealthTracker,
     feed: crate::transport_health::LinkFeed,
@@ -87,6 +92,22 @@ impl std::fmt::Display for Stage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} stage failed", self.as_str())
     }
+}
+
+/// This process's start time as the kernel reports it, in clock ticks since boot (field 22 of
+/// `/proc/self/stat`), or `None` when that field cannot be read. A PID can be reused, this value
+/// cannot repeat while the machine is up, so every evidence file carries it and the agent accepts a
+/// file only while the process holding its `pid` reports the same start.
+///
+/// `None` is published as `null` and readers refuse that file (`observe::owned`), which is the
+/// conservative direction. A start time of `0` is *not* unknown: a process started within the first
+/// clock tick after boot reports it, as PID 1 does on a fast-booting container host, and it is
+/// published and read as the real value it is.
+pub fn process_start() -> Option<u64> {
+    // The writer and the reader must read field 22 the same way — one parse, in `observe`.
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| crate::observe::start_from_stat(&stat))
 }
 
 fn now() -> u64 {
@@ -176,6 +197,7 @@ fn write(dir: &Path, tunnel: &str, peer: &str, direction: &str, count: u32) {
         "peer_id": peer,
         "direction": direction,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "since_unix": now(),
     });
     let mut streak = 0;
@@ -197,10 +219,40 @@ pub fn stream_opened() {
     STREAMS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Count one relayed stream that ended in error instead of reaching end of stream on both sides:
+/// an idle timeout, a reset or a broken pipe. The bytes such a stream moved before it died stay
+/// counted, so the byte counters alone cannot tell a cut transfer from a completed one; this record
+/// is how the agent learns that the newest growth may belong to a transfer that then failed.
+pub fn stream_failed(kind: &'static str) {
+    STREAMS_FAILED.fetch_add(1, Ordering::Relaxed);
+    LAST_STREAM_FAILURE.store(now(), Ordering::Relaxed);
+    *LAST_STREAM_FAILURE_KIND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = kind;
+}
+
+/// The stream-failure record as published, for tests that drive a real relay.
+#[cfg(test)]
+pub(crate) fn stream_failure_snapshot() -> (u64, Option<u64>, &'static str) {
+    let at = LAST_STREAM_FAILURE.load(Ordering::Relaxed);
+    (
+        STREAMS_FAILED.load(Ordering::Relaxed),
+        (at > 0).then_some(at),
+        *LAST_STREAM_FAILURE_KIND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    )
+}
+
 fn counters_body(started: u64) -> serde_json::Value {
+    let failed_at = LAST_STREAM_FAILURE.load(Ordering::Relaxed);
+    let failed_kind = *LAST_STREAM_FAILURE_KIND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     serde_json::json!({
         "counters_version": 1,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "started_unix": started,
         "sampled_unix": now(),
         "interval_s": COUNTER_SECONDS,
@@ -209,6 +261,11 @@ fn counters_body(started: u64) -> serde_json::Value {
         "bytes_to_peer": BYTES_TO_PEER.load(Ordering::Relaxed),
         "streams_total": STREAMS_TOTAL.load(Ordering::Relaxed),
         "sessions_total": SESSIONS_TOTAL.load(Ordering::Relaxed),
+        // A stream that did not complete: how many, when the newest one failed, and in which way.
+        // Null until the first failure, so a reader never mistakes "none recorded yet" for zero.
+        "streams_failed": STREAMS_FAILED.load(Ordering::Relaxed),
+        "last_stream_failure_unix": (failed_at > 0).then_some(failed_at),
+        "last_stream_failure_kind": (!failed_kind.is_empty()).then_some(failed_kind),
     })
 }
 
@@ -379,6 +436,7 @@ fn health_body(at_unix: u64) -> serde_json::Value {
     serde_json::json!({
         "health_version": 1,
         "pid": std::process::id(),
+        "proc_start": process_start(),
         "sampled_unix": at_unix,
         "state": state,
         "reasons": r.reasons,
@@ -448,7 +506,12 @@ pub fn record_failure(error: &anyhow::Error) {
         publish_or_report(
             &d,
             FAILURE_FILE,
-            &serde_json::json!({"stage": stage.as_str(), "at_unix": now(), "pid": std::process::id()}),
+            &serde_json::json!({
+                "stage": stage.as_str(),
+                "at_unix": now(),
+                "pid": std::process::id(),
+                "proc_start": process_start(),
+            }),
             &mut streak,
         );
     }

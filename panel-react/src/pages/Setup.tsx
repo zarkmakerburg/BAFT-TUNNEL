@@ -5,10 +5,11 @@ import { conf, directionsOffered, roleLabel, type Kind } from '../derive';
 import { Banner, Card, Field, KV, Ltr, Pill } from '../components/ui';
 import { newKey } from '../api';
 import { AutoPair } from './AutoPair';
+import { PkiEnroll } from './PkiEnroll';
 
 type Dir = 'direct' | 'reverse';
-interface Form { loc: 'iran' | 'abroad' | null; peerManual: boolean; direction: Dir | null; role: 'forward' | 'serve'; engine: string; node: string; peerId: string; peerHost: string; serverName: string; tunnel: string; port: string; tport: string; dir: string; inst: string }
-const BLANK: Form = { loc: null, peerManual: false, direction: null, role: 'forward', engine: '', node: '', peerId: '', peerHost: '', serverName: '', tunnel: '', port: '', tport: '8443', dir: '/etc/baft-tunnel', inst: '' };
+interface Form { loc: 'iran' | 'abroad' | null; peerManual: boolean; direction: Dir | null; role: 'forward' | 'serve'; engine: string; node: string; peerId: string; peerHost: string; serverName: string; localServerName: string; tunnel: string; port: string; tport: string; dir: string; inst: string }
+const BLANK: Form = { loc: null, peerManual: false, direction: null, role: 'forward', engine: '', node: '', peerId: '', peerHost: '', serverName: '', localServerName: '', tunnel: '', port: '', tport: '8443', dir: '/etc/baft-tunnel', inst: '' };
 
 const x509 = (engine: string) => engine === 'tcp-tls' || engine === 'baft';
 const portOk = (v: string) => /^\d+$/.test(v.trim()) && Number(v) >= 1 && Number(v) <= 65535;
@@ -75,6 +76,7 @@ function Manual() {
     if (n === 2) {
       req('tunnel'); req('dir');
       if (!f.engine) e.engine = t('rx.wiz.err.required');
+      if (x509(f.engine) && !f.localServerName.trim()) e.localServerName = t('rx.wiz.err.required');
       if (!portOk(f.port)) e.port = t('rx.wiz.err.port');
       if (!portOk(f.tport)) e.tport = t('rx.wiz.err.port');
     }
@@ -220,6 +222,12 @@ function Manual() {
               ))}
               {errors.engine && <p className="fielderr" role="alert">{errors.engine}</p>}
             </fieldset>
+            {f.engine && x509(f.engine) && (
+              <>
+                {txt('localServerName', t('f.localserver'), { hint: t('f.localserver.help') })}
+                <PkiEnroll node={f.node.trim()} certName={f.localServerName.trim()} engine={f.engine} />
+              </>
+            )}
             <div className="form-grid">
               {txt('tunnel', t('f.tunnel'))}
               {txt('port', t(f.direction === 'reverse' && f.role === 'serve' ? 'f.port.ingress' : 'f.port'), { type: 'number' })}

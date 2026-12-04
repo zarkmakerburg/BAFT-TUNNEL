@@ -10,7 +10,7 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 **Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
-<img alt="release" src="https://img.shields.io/badge/release-v0.4.0-blue">
+<img alt="release" src="https://img.shields.io/badge/release-v0.5.0-blue">
 <img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
 <img alt="UDP datagram plane" src="https://img.shields.io/badge/UDP%20datagram%20plane-preview%20%C2%B7%20opt--in%20%C2%B7%20Direct%20only-yellow">
 
