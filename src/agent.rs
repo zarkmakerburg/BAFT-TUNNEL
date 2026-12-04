@@ -5493,9 +5493,20 @@ mod tests {
             excess.read_to_end(&mut excess_response),
         )
         .await;
+        // The server drops the socket while unread request bytes are still queued, so the
+        // kernel may answer with RST and the client sees ECONNRESET instead of a clean EOF.
+        // Both mean "refused"; neither may carry a response.
+        let excess_refused = matches!(&excess_result, Ok(Ok(0)))
+            || matches!(&excess_result,
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset);
         assert!(
-            matches!(excess_result, Ok(Ok(0))),
+            excess_refused,
             "the 17th connection must be closed immediately, not admitted or queued: {excess_result:?}"
+        );
+        assert!(
+            excess_response.is_empty(),
+            "the 17th connection must not be served: {:?}",
+            String::from_utf8_lossy(&excess_response)
         );
 
         // Releasing one request must return exactly one permit to the accept loop.
@@ -5525,10 +5536,17 @@ mod tests {
                 .await
                 .unwrap();
             let mut response = Vec::new();
-            timeout(Duration::from_secs(1), replacement.read_to_end(&mut response))
-                .await
-                .expect("replacement probe did not close")
-                .unwrap();
+            match timeout(
+                Duration::from_secs(1),
+                replacement.read_to_end(&mut response),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                // A probe refused before a permit was released sees the same RST.
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("replacement probe did not close: {other:?}"),
+            }
             if response.starts_with(b"HTTP/1.1 200 ") {
                 replacement_response = response;
                 replacement_admitted = true;
