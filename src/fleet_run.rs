@@ -47,6 +47,9 @@ pub struct HubSection {
 pub struct JoinOfferContext {
     pub host: String,
     pub port: u16,
+    /// The bound Report listener, which is a different socket from the Join listener.
+    pub report_host: String,
+    pub report_port: u16,
     pub hub_id: String,
     pub hub_name: String,
     pub hub_pin: String,
@@ -351,8 +354,10 @@ pub async fn start(ctx: Arc<Ctx>, cfg: FleetConfig, instance: Option<&str>) -> R
                 .first()
                 .context("Hub certificate chain is empty")?;
             let offer_context = JoinOfferContext {
-                host: join.advertise_host,
+                host: join.advertise_host.clone(),
                 port: join.advertise_port,
+                report_host: join.advertise_host,
+                report_port: hub_bound.port(),
                 hub_id: join.hub_id,
                 hub_name: join.hub_name,
                 hub_pin: hex::encode(Sha256::digest(hub_leaf.as_ref())),

@@ -254,6 +254,8 @@ fn build_pending(paths: &MemberPaths, offer: &JoinOffer) -> Result<PendingJoin> 
             v: offer.v,
             host: offer.host.clone(),
             port: offer.port,
+            report_host: offer.report_host.clone(),
+            report_port: offer.report_port,
             hub_name: offer.hub_name.clone(),
             hub_id: offer.hub_id.clone(),
             hub_pin: offer.hub_pin.clone(),
@@ -898,7 +900,9 @@ pub(crate) struct MemberConfig {
 
 pub(crate) fn member_config_for(offer: &JoinOffer, bundle: &InstalledBundle) -> MemberConfig {
     MemberConfig {
-        hub_addr: format!("{}:{}", offer.host, offer.port),
+        // The persistent connection is the mandatory-mTLS Report listener; the one-time Join
+        // socket cannot carry `POST /v1/fleet/report` and is not a valid report address.
+        hub_addr: format!("{}:{}", offer.report_host, offer.report_port),
         hub_name: offer.hub_name.clone(),
         hub_id: offer.hub_id.clone(),
         ca: bundle.ca.clone(),
@@ -965,9 +969,11 @@ mod tests {
 
     fn offer(nonce: &str) -> JoinOffer {
         JoinOffer {
-            v: 1,
+            v: 2,
             host: "hub.fleet.baft.invalid".to_owned(),
             port: 4443,
+            report_host: "hub.fleet.baft.invalid".to_owned(),
+            report_port: 18443,
             hub_name: "hub-1.fleet.baft.invalid".to_owned(),
             hub_id: "hub-1".to_owned(),
             hub_pin: hex(32, 0x10),
@@ -1107,9 +1113,11 @@ mod tests {
 
     fn live_offer(address: std::net::SocketAddr, pin: String, expires: u64) -> JoinOffer {
         JoinOffer {
-            v: 1,
+            v: 2,
             host: address.ip().to_string(),
             port: address.port(),
+            report_host: address.ip().to_string(),
+            report_port: address.port().wrapping_add(1).max(1),
             hub_name: fleet_ca::dns_name("hub-1"),
             hub_id: "hub-1".to_owned(),
             hub_pin: pin,
@@ -1722,7 +1730,15 @@ mod tests {
         assert_eq!(value["member"]["hub_id"], pending.offer.hub_id);
         assert_eq!(
             value["member"]["hub_addr"],
-            format!("{}:{}", pending.offer.host, pending.offer.port)
+            format!(
+                "{}:{}",
+                pending.offer.report_host, pending.offer.report_port
+            )
+        );
+        assert_ne!(
+            value["member"]["hub_addr"],
+            format!("{}:{}", pending.offer.host, pending.offer.port),
+            "the Member must report to the Report listener, not the one-time Join socket"
         );
         assert_eq!(mode(&paths.config), CONFIG_MODE);
 

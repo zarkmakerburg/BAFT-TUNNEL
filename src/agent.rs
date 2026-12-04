@@ -5244,6 +5244,8 @@ mod tests {
         *ctx.fleet_join_offer.lock().unwrap() = Some(crate::fleet_run::JoinOfferContext {
             host: "join.example.test".into(),
             port: 18444,
+            report_host: "join.example.test".into(),
+            report_port: 18443,
             hub_id: "hub-1".into(),
             hub_name: "hub-1.fleet.baft.invalid".into(),
             hub_pin: "ab".repeat(32),
@@ -5254,6 +5256,8 @@ mod tests {
         let decoded = crate::fleet_join::JoinOffer::decode(code, unix_now()).unwrap();
         assert_eq!(decoded.host, "join.example.test");
         assert_eq!(decoded.port, 18444);
+        assert_eq!(decoded.report_host, "join.example.test");
+        assert_eq!(decoded.report_port, 18443);
         assert_eq!(decoded.hub_id, "hub-1");
         assert_eq!(decoded.hub_name, "hub-1.fleet.baft.invalid");
         assert_eq!(decoded.hub_pin, "ab".repeat(32));

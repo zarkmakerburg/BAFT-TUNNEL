@@ -85,9 +85,11 @@ pub fn offer(
     match e.offer(&req.node_id, now) {
         Ok(i) => {
             let offer = crate::fleet_join::JoinOffer {
-                v: 1,
+                v: 2,
                 host: join.host.clone(),
                 port: join.port,
+                report_host: join.report_host.clone(),
+                report_port: join.report_port,
                 hub_name: join.hub_name.clone(),
                 hub_id: join.hub_id.clone(),
                 hub_pin: join.hub_pin.clone(),
@@ -192,6 +194,8 @@ mod tests {
         crate::fleet_run::JoinOfferContext {
             host: "hub.example.test".into(),
             port: 18444,
+            report_host: "hub.example.test".into(),
+            report_port: 18443,
             hub_id: "hub-1".into(),
             hub_name: "hub-1.fleet.baft.invalid".into(),
             hub_pin: "a".repeat(64),

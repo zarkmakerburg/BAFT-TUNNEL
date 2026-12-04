@@ -50,8 +50,13 @@ const MAX_JOIN_FAILURES_TOTAL: usize = 32;
 #[serde(deny_unknown_fields)]
 pub(crate) struct JoinOffer {
     pub v: u8,
+    /// Dial endpoint of the one-time Join listener.
     pub host: String,
     pub port: u16,
+    /// Dial endpoint of the persistent mTLS Report listener the Member reports to after Join.
+    /// It is a separate socket from `host`/`port`; the delivered Member config uses it.
+    pub report_host: String,
+    pub report_port: u16,
     pub hub_name: String,
     pub hub_id: String,
     pub hub_pin: String,
@@ -64,13 +69,24 @@ pub(crate) struct JoinOffer {
 
 impl JoinOffer {
     fn validate_fields(&self) -> Result<()> {
-        ensure!(self.v == 1, "unsupported Fleet Join offer version");
+        ensure!(self.v == 2, "unsupported Fleet Join offer version");
         ensure!(self.port != 0, "Fleet Join offer port must be nonzero");
+        ensure!(
+            self.report_port != 0,
+            "Fleet Join report port must be nonzero"
+        );
         ensure!(
             !self.host.is_empty() && self.host.len() <= 253 && self.host.trim() == self.host,
             "invalid Fleet Join dial host"
         );
         crate::tls::server_name(&self.host).context("invalid Fleet Join dial host")?;
+        ensure!(
+            !self.report_host.is_empty()
+                && self.report_host.len() <= 253
+                && self.report_host.trim() == self.report_host,
+            "invalid Fleet Report dial host"
+        );
+        crate::tls::server_name(&self.report_host).context("invalid Fleet Report dial host")?;
         ensure!(
             !self.hub_name.is_empty()
                 && self.hub_name.len() <= 253
@@ -1319,9 +1335,11 @@ mod tests {
 
     fn join_offer(material: &Material, address: std::net::SocketAddr, expires: u64) -> JoinOffer {
         JoinOffer {
-            v: 1,
+            v: 2,
             host: address.ip().to_string(),
             port: address.port(),
+            report_host: address.ip().to_string(),
+            report_port: address.port().wrapping_add(1).max(1),
             hub_name: "hub-1.fleet.baft.invalid".into(),
             hub_id: "hub-1".into(),
             hub_pin: material.pin.clone(),
@@ -2130,9 +2148,11 @@ mod framing_tests {
 
     fn offer() -> JoinOffer {
         JoinOffer {
-            v: 1,
+            v: 2,
             host: "198.51.100.10".into(),
             port: 7443,
+            report_host: "198.51.100.10".into(),
+            report_port: 18443,
             hub_name: "hub-1.fleet.baft.invalid".into(),
             hub_id: "hub-1".into(),
             hub_pin: "a".repeat(64),
@@ -2194,6 +2214,41 @@ mod framing_tests {
         let mut bad = offer();
         bad.expires = now + 901;
         assert!(bad.validate(now).is_err());
+        let mut bad = offer();
+        bad.report_host = "not a host".into();
+        assert!(bad.validate(now).is_err());
+        let mut bad = offer();
+        bad.report_port = 0;
+        assert!(bad.validate(now).is_err());
+    }
+
+    #[test]
+    fn offer_carries_the_report_endpoint_separately_from_the_join_endpoint() {
+        let mut offer = offer();
+        offer.port = 18444;
+        offer.report_port = 18443;
+        let decoded = JoinOffer::decode(&offer.encode().unwrap(), 1_700_000_000).unwrap();
+        assert_eq!(decoded.port, 18444, "the Join dial endpoint");
+        assert_eq!(decoded.report_port, 18443, "the Report dial endpoint");
+    }
+
+    #[test]
+    fn a_version_1_offer_is_refused_rather_than_read_without_a_report_endpoint() {
+        let mut offer = offer();
+        let encoded = {
+            let mut legacy = offer.clone();
+            legacy.v = 1;
+            // A v1 offer had no report endpoint; simulate one that reaches validate anyway.
+            serde_json::to_vec(&legacy).unwrap()
+        };
+        let code = format!("{FLEET_JOIN_PREFIX}{}", URL_SAFE_NO_PAD.encode(&encoded));
+        let error = match JoinOffer::decode(&code, 1_700_000_000) {
+            Ok(_) => panic!("a v1 offer must not decode"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("offer version"), "{error}");
+        offer.v = 2;
+        assert!(offer.validate(1_700_000_000).is_ok());
     }
 
     #[test]
