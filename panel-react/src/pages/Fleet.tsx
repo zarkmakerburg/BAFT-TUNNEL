@@ -83,6 +83,7 @@ function HubSetup({ hub, refresh }: { hub: any; refresh(): void }) {
   const [hubName, setHubName] = useState('');
   const [dialSan, setDialSan] = useState('');
   const [listen, setListen] = useState('');
+  const [joinListen, setJoinListen] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -91,12 +92,17 @@ function HubSetup({ hub, refresh }: { hub: any; refresh(): void }) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(hubName)) { setError(t('fleet.hub.badname')); return; }
     if (!/^(DNS:[A-Za-z0-9.-]+|IP:[0-9a-fA-F:.]+)$/.test(dialSan)) { setError(t('fleet.hub.badsan')); return; }
     if (!/^(\[[0-9a-fA-F:]+\]|[0-9.]+):[1-9][0-9]{0,4}$/.test(listen)) { setError(t('fleet.hub.badlisten')); return; }
+    // The Join listener is optional. A filled one is validated like the Report listener; a blank one
+    // is left out of the request, because the helper refuses an empty socket address and a Hub
+    // provisioned without a Join socket can never create an offer for a new server.
+    const join = joinListen.trim();
+    if (join && !/^(\[[0-9a-fA-F:]+\]|[0-9.]+):[1-9][0-9]{0,4}$/.test(join)) { setError(t('fleet.hub.badjoinlisten')); return; }
     setBusy(true); hold(true);
     try {
-      const r = await call('POST', '/v1/fleet/hub/provision', { hub_name: hubName, dial_san: dialSan, listen });
+      const r = await call('POST', '/v1/fleet/hub/provision', { hub_name: hubName, dial_san: dialSan, listen, ...(join ? { join_listen: join } : {}) });
       if (r.status === 202) {
         toast(t('fleet.hub.provisioned'), 'ok');
-        setHubName(''); setDialSan(''); setListen('');
+        setHubName(''); setDialSan(''); setListen(''); setJoinListen('');
         window.setTimeout(refresh, 300);
       } else setError(r.body?.error ? String(r.body.error) : t('fail'));
     } catch { setError(t('fail')); }
@@ -131,6 +137,9 @@ function HubSetup({ hub, refresh }: { hub: any; refresh(): void }) {
           </Field>
           <Field label={t('fleet.hub.listen')} hint={t('fleet.hub.listenhint')}>
             {(p) => <input {...p} dir="ltr" autoComplete="off" spellCheck={false} placeholder="0.0.0.0:18443" value={listen} onChange={(e) => setListen(e.target.value)} />}
+          </Field>
+          <Field label={t('fleet.hub.joinlisten')} hint={t('fleet.hub.joinlisten.hint')}>
+            {(p) => <input {...p} dir="ltr" autoComplete="off" spellCheck={false} placeholder="0.0.0.0:18444" value={joinListen} onChange={(e) => setJoinListen(e.target.value)} />}
           </Field>
           <button type="button" className="primary" disabled={busy || !hubName || !dialSan || !listen} onClick={() => void provision()}>{busy ? t('fleet.hub.busy') : t('fleet.hub.provision')}</button>
         </>

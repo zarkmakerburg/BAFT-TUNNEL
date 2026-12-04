@@ -6,10 +6,20 @@ import { offersWithHistory, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
 import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
 
-interface Secrets { node_id: string; token: string; nonce: string; expires?: number }
-const KIND: Record<string, Kind> = { 'waiting-for-node': 'info', 'needs-confirmation': 'warn', enrolled: 'ok', closed: 'unknown', expired: 'warn', unlisted: 'unknown' };
+interface Secrets { node_id: string; join_offer: string; expires?: number }
+const KIND: Record<string, Kind> = {
+  'waiting-for-node': 'info',
+  'needs-confirmation': 'warn',
+  signing: 'info',
+  'issued-unconfirmed': 'info',
+  'awaiting-first-report': 'warn',
+  enrolled: 'ok',
+  closed: 'unknown',
+  expired: 'warn',
+  unlisted: 'unknown',
+};
 
-/** Add server, Path A (ADR-0051): one-time offer, the operator types the fingerprint the new node prints. Secrets are shown once. */
+/** Add server, Path A (ADR-0051): one-time offer, the operator compares the fingerprint the new node prints with the one the Agent derived and types it to sign. The Join code is shown once. */
 export function AddServer() {
   const { t, call, toast } = useApp();
   const [nodeId, setNodeId] = useState('');
@@ -92,8 +102,7 @@ export function AddServer() {
         <Banner kind="info" title={t('fleet.add.secrets', { id: secrets.node_id })}
           action={<button type="button" className="ghost" onClick={() => setSecrets(null)}>{t('fleet.add.hide')}</button>}>
           <p>{t('fleet.add.once')}</p>
-          <div className="row"><Ltr><code>{secrets.token}</code></Ltr><CopyButton text={secrets.token} label={t('fleet.add.copy.token')} /></div>
-          <div className="row"><Ltr><code>{secrets.nonce}</code></Ltr><CopyButton text={secrets.nonce} label={t('fleet.add.copy.nonce')} /></div>
+          <div className="row"><Ltr><code>{secrets.join_offer}</code></Ltr><CopyButton text={secrets.join_offer} label={t('fleet.add.copy.offer')} /></div>
         </Banner>
       )}
       {offers.length > 0 && (
@@ -107,6 +116,12 @@ export function AddServer() {
               {o.state === 'needs-confirmation' && (
                 <>
                   <p className="muted">{t('fleet.enr.type')}</p>
+                  {o.fingerprint && (
+                    <>
+                      <p className="muted">{t('fleet.enr.fp.hub')}</p>
+                      <div className="row"><Ltr><code>{o.fingerprint}</code></Ltr><CopyButton text={o.fingerprint} label={t('fleet.add.copy.fp')} /></div>
+                    </>
+                  )}
                   <Pill kind="info">{t('fleet.enr.preview')}</Pill>
                   <Field label={t('fleet.enr.fp')}>
                     {(p) => <input {...p} dir="ltr" value={typed[o.id] ?? ''} autoComplete="off" onChange={(e) => setTyped({ ...typed, [o.id]: e.target.value })} />}

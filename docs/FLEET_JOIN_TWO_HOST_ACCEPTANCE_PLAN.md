@@ -65,24 +65,25 @@ A closed port is recorded as `BLOCKED_PORT`; it is not worked around on the host
    `ca.key` (`0600`, root), `ca.crt` and `ca.crl` (`0644`), the CA certificate SHA-256 and
    `notAfter`, and the CRL `number` / `nextUpdate`.
 
-2. Provision the Hub identity **with the Join listener**. The panel's Hub form has no Join field
-   (see *Known limitations*), so use the loopback API with the instance Agent token:
+2. Provision the Hub identity **with the Join listener** from the panel: *Fleet* → *Fleet hub* →
+   the provisioning form. Fill *Hub identifier* (`labhub`), *Certificate DNS name or IP*, *Listen
+   address* (`0.0.0.0:18443`, the Report socket) and the optional *Join listen address*
+   (`0.0.0.0:18444`), then submit.
 
-   ```
-   TOKEN=$(sudo cat /var/lib/baft-tunnel-agent/token)
-   sudo curl -sS -X POST http://127.0.0.1:18080/v1/fleet/hub/provision \
-     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     --data '{"hub_name":"labhub","dial_san":"IP:<HUB_PUBLIC_ADDRESS>",
-              "listen":"0.0.0.0:18443","join_listen":"0.0.0.0:18444"}'
-   ```
+   The certificate name must be the address the **Member actually dials** (`IP:…` or `DNS:…`): it
+   becomes the offer's Join host *and* the Member's Report host. The form sends `join_listen` only
+   when that field is filled; a blank field provisions a Hub with no Join socket, and every offer is
+   then refused with `503 Fleet Join listener is not configured`. In this run a blank Join field is
+   a **stop**, not a shortcut.
 
-   `dial_san` must be the address the **Member actually dials** (`IP:…` or `DNS:…`): it becomes the
-   offer's Join host *and* the Member's Report host. Expect `202`, `restart_required: true`, a
+   Expect the card to report that the identity was created and that an Agent restart is required, a
    Fleet config at `/etc/baft-tunnel/fleet/<instance>.json` and a drop-in at
    `/etc/systemd/system/baft-tunnel-agent@<instance>.service.d/fleet-hub.conf`. The Hub private key
-   is created inside the helper and never appears in the response.
+   is created inside the helper and never appears in the response; a refusal names the helper's
+   reason and is recorded as-is.
 
-3. Activate: `POST /v1/fleet/hub/restart` (or the panel's *activate* button) → `202`. Then:
+3. Activate: `POST /v1/fleet/hub/restart`, or the card's *Activate by restarting Agent* button →
+   `202`. Then:
 
    ```
    ss -lntp | grep -E ':18443|:18444'
@@ -96,16 +97,11 @@ Gate 1 passes only if both listeners are up and the Hub certificate is the one j
 
 ## 2. Offer, Join and confirmation (gate 2)
 
-1. Create the one-time offer on the Hub (15-minute TTL):
-
-   ```
-   curl -sS -X POST http://127.0.0.1:18080/v1/fleet/enroll/offer \
-     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     --data '{"node_id":"labmember"}'
-   ```
-
-   The response shows `join_offer` **once** — a single line starting `BAFTFLEETJOIN1:`. Also record
-   `id`, `node_id` and `expires`. Never record the code, its token or its nonce in the run note.
+1. Create the one-time offer on the Hub from the *Add server* card on the Fleet page (15-minute
+   TTL): enter the node id (`labmember`) and press *Create one-time offer*. The card shows the
+   `join_offer` **once** — a single line starting `BAFTFLEETJOIN1:` with a copy button — and the
+   offer appears in the list below with its node id and state. Never record the code, its token or
+   its nonce in the run note.
 
 2. On the Member, run Join as root, feeding the offer on stdin (no argv, no file):
 
@@ -128,19 +124,16 @@ Gate 1 passes only if both listeners are up and the Hub certificate is the one j
      -pubkey -noout | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1
    ```
 
-   On the Hub, `GET /v1/fleet/enroll` lists the offer as `submitted` with its `fingerprint`. The two
-   strings must be identical; a mismatch is a **stop**, not something to retry around.
+   On the Hub, the *Add server* list shows the offer as *Needs your confirmation* together with the
+   fingerprint the Agent derived from the validated CSR. The two strings must be identical; a
+   mismatch is a **stop**, not something to retry around.
 
-4. Confirm on the Hub, typing that fingerprint:
+4. Confirm on the Hub in the same card: type that fingerprint into *Fingerprint* and press
+   *Confirm and sign*. The row moves to *Certificate issued* and, once the Member resumes, to
+   *Awaiting first report*.
 
-   ```
-   curl -sS -X POST http://127.0.0.1:18080/v1/fleet/enroll/confirm \
-     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     --data '{"id":"<offer-id>","fingerprint":"<fingerprint>"}'
-   ```
-
-   Expect `202 {"state":"issued-unconfirmed"}`; the offer becomes `issued`. A wrong fingerprint is
-   `422` and leaves the offer untouched; a blank one is refused without consuming the offer.
+   A wrong fingerprint is refused (`422`, "fingerprint does not match the one the node reported")
+   and leaves the offer untouched; a blank one is not accepted and does not consume the offer.
 
 5. On the Member, resume the same transaction and receive the bundle:
 
@@ -160,7 +153,8 @@ Gate 1 passes only if both listeners are up and the Hub certificate is the one j
    **Report** address (`<hub>:18443`) — not the Join socket (`18444`). Record the Member
    certificate SHA-256 and the generation name.
 
-Gate 2 passes only when the Hub shows `awaiting_report` and the Member holds a published
+Gate 2 passes only when the offer reaches `awaiting-first-report` on the Hub and the Member holds a
+published
 generation plus a Member config with the Report address.
 
 ## 3. Report, enrollment and freshness (gate 3)
@@ -212,7 +206,8 @@ read.
 
 - pinned SHA, CI conclusion on that SHA, binary `sha256` verified on both hosts;
 - CA certificate SHA-256 / `notAfter`, CRL `number` / `nextUpdate`;
-- Hub certificate SHA-256, offer `id` / `node_id` / `expires`, the public-key fingerprint;
+- Hub certificate SHA-256, the offer's node id and the states it passed through with times, the
+  public-key fingerprint (the card does not show the offer id or expiry, so they are not recorded);
 - Member certificate SHA-256, generation name, `hub_addr`, file modes;
 - state transitions with timestamps: `offered → submitted → issued → awaiting_report → enrolled`;
 - first accepted report time, `nodes` JSON, panel state, stale/restore observation;
@@ -235,19 +230,20 @@ running Member beyond the single check above; SSH enrollment (Path B, still disa
 configuration or update; installer/upgrade paths; independent security review. Fleet stays
 **Preview** and `ready` stays `Unknown` after a green run.
 
-## 9. Known limitations found while preparing this plan
+## 9. Panel coverage used by this plan
 
-1. **Panel Hub form has no Join-listener field.** `POST /v1/fleet/hub/provision` accepts
-   `join_listen`, but the Fleet page never sends it, so a Hub provisioned from the UI has no Join
-   listener and `POST /v1/fleet/enroll/offer` answers `503 Fleet Join listener is not configured`.
-   The run therefore provisions the Hub through the loopback API (step 1.2). Must fix before
-   release.
-2. **The Add-server card does not show the one-time code.** It renders `token`/`nonce` fields that
-   the offer response no longer returns (`fleet_api::offer` returns `join_offer`), so the code the
-   Member needs is never displayed, and it does not display the CSR-derived `fingerprint` the
-   operator must type. The run uses the API for the offer, the list and the confirmation. Must fix
-   before release.
-3. **The offer now carries the Report endpoint separately from the Join endpoint.** The Member
+1. **The Hub form sends the optional Join listener.** It sends `join_listen` when the field is
+   filled and omits it when blank; a blank field provisions a Hub with no Join socket, so offers are
+   refused. Step 1.2 therefore treats a blank Join field as a stop.
+2. **The Add-server card shows the one-time code and the derived fingerprint.** It renders
+   `join_offer` once (instead of the `token`/`nonce` fields the offer response no longer returns),
+   shows the CSR-derived `fingerprint` on an offer awaiting confirmation, and labels the states the
+   confirm flow passes through (`signing`, `issued-unconfirmed`, `awaiting-first-report`). The panel
+   tests and `check:dist` pin this, and gate 0.3 requires the exact-SHA panel job green.
+3. **The card does not show the offer id or its expiry.** Both are known to the Hub but not
+   rendered; the run note records the node id, the fingerprint and the state transitions with times
+   instead. Post-release improvement, not a blocker for transport acceptance.
+4. **The offer now carries the Report endpoint separately from the Join endpoint.** The Member
    config previously used the one-time Join socket as its report address, which cannot serve
    `POST /v1/fleet/report`; the offer is version 2 and a version 1 code is refused. Covered by
    tests in this change.
