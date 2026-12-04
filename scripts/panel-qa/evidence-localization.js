@@ -21,9 +21,9 @@ const codes = [
   'diag.identity.pass','diag.identity.fail','diag.identity.unknown',
   'diag.authorization.pass','diag.authorization.fail','diag.authorization.unknown',
   'diag.session.pass','diag.session.fail','diag.session.unknown',
-  'diag.data_path.pass','diag.data_path.unknown','diag.integrity.unknown',
+  'diag.data_path.pass','diag.data_path.unknown','diag.data_path.unattributed','diag.integrity.unknown',
   'diag.next.tcp_reachability.fail','diag.next.tcp_reachability.unknown','diag.next.secure_channel.fail',
-  'diag.next.identity.fail','diag.next.authorization.fail','diag.next.session.fail','diag.next.data_path.unknown',
+  'diag.next.identity.fail','diag.next.authorization.fail','diag.next.session.fail','diag.next.data_path.unknown','diag.next.data_path.attribution',
   'diag.next.start','diag.next.check','diag.next.none','diag.next.rerun_tier','diag.next.rerun'
 ];
 let failed = 0;

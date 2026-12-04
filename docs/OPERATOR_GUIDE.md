@@ -246,11 +246,38 @@ curl -s -H "Authorization: Bearer $(cat /var/lib/baft-tunnel/agent/token)" \
 `state` is `listening` (bound, no authorized session yet), `serving` (at least one session), `starting`
 or `stopped`. `received`, `forwarded` and `replied` are datagrams, not bytes, and `dropped_*` keeps each
 reason separate (`dropped_oversize` means a datagram above this build's 1181-byte payload ceiling,
-`dropped_no_session` means it arrived before a session was up). `age_s` is how old the published sample is.
+`dropped_no_session` means it arrived before a session was up). `age_s` is how old the published sample is;
+a sample older than three publish intervals is not treated as current — the object reads `state: unknown`
+with a `reason` and its counters are withheld, so a frozen file cannot pass for a plane that is running.
+`not_applicable` names the counters this node's `mode` cannot move at all — `dropped_no_session` on a
+`serve` node, `dropped_rate` on a `forward` node — so a `0` there means "not possible here", not "did not
+happen"; a mode this build does not recognise lists nothing rather than guessing.
+
+`publisher` describes the writer, not the plane: `running` while the task rewrites the file, `stopped`
+after a clean shutdown, and `dead` if it ended unexpectedly. `failed_writes_total` counts writes that did
+not happen — the journal names the first failure and reminds about once a minute — and the next sample
+that does get written reports the gap. A `dead` publisher is reported as `state: unknown` at once, and a
+sample whose `age_s` keeps growing is equally stale whatever it last said: neither is evidence of what
+the plane is doing now.
+
+Every **serve** session also prints one line to the unit's stderr when it ends
+(`journalctl -u baft-tunnel@NAME`; the numbers below are an example, not a measurement):
+
+```
+UDP_CARRIER_SESSION session=3 received=212 forwarded=205 replied=198 dropped_rate=0 dropped_malformed=0 dropped_oversize=2 refused_flows=1
+```
+
+The numbers are that session's own deltas, not the plane's totals, so the file and the line answer
+different questions. The line carries `dropped_oversize` because an oversized reply is discarded inside
+that session's own reply loop; it deliberately does **not** carry `dropped_no_session`, because a serving
+plane cannot move that counter (`not_applicable`) and a zero there would say nothing. A **forward** node
+prints no per-session line at all — it has no session log loop — so on a forwarding node every counter is
+read from `udp.json` only.
 
 Three honest readings, and no fourth: `state: not-configured` means this node's config has no `udp` block
 (a file left by an earlier config is ignored); `state: unknown` means the plane is configured but published
-nothing — the unit is stopped, older, or built without the plane; and the published state itself. The file
+nothing — the unit is stopped, older, or built without the plane — or its last sample is older than three
+publish intervals because the publisher stopped; and the published state itself. The file
 holds no addresses, payload, identities or error text, and the counters say nothing about throughput or
 loss on the internet path.
 

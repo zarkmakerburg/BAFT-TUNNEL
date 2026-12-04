@@ -1,5 +1,23 @@
 # برد پروژه BAFT-TUNNEL — نمای کوتاه فارسی
 
+## وضعیت زنده 2026-12-02 — main پس از ادغام heavy-loss harness
+
+- **main:** `6fac91639df35cd1fc3a4b86de16f2dfc0840d26` (PR #626). شاخه محافظت‌شده است؛ چهار Workflow روی همین SHA موفق‌اند: phase0 [46936082698](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46936082698)، Same-SHA package/signature [46936082862](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46936082862)، phase1-rust [46936082571](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46936082571)، CodSpeed [46936082449](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46936082449).
+- **Heavy-loss harness:** PR #625 arm تزریق heavy-loss را به `lab/trusted/phase1-transport-health.sh` افزود و PR #626 quoting خواندن SSH را اصلاح کرد؛ هر دو merged هستند. وجود harness و CI سبز، اجرای واقعی arm روی دو میزبان نیست؛ نتیجه این سناریوی LAB **UNKNOWN / NOT VERIFIED** است.
+- **UDP:** #620، #621، #622 و #623 merged هستند؛ عمر flow، `not_applicable`، فیلدهای خط نشست، مستندات و رد نمونهٔ منجمدشده در main قرار دارند. UDP همچنان Preview، Direct-only و opt-in است؛ هیچ ادعای path performance از این mergeها نتیجه نمی‌شود.
+- **امنیت و صحت شواهد:** #614 و #613 و #610 merged هستند. #611، #612، #606، #607، #608 و #609 هنوز open هستند؛ برای هرکدام CI و mergeability فقط روی head زنده ملاک است.
+- **موانع:** وضعیت CRL دو میزبان پس از هشدار انقضای حوالی 2026-12-01 همچنان **UNKNOWN / NOT VERIFIED** است. هرگونه SSH، renewal/push، dispatch یا تغییر میزبان به مجوز task-specific نیاز دارد. #445 Fleet همچنان open و نیازمند reconciliation و پذیرش اختصاصی است.
+- **حدود:** آخرین release همچنان `v0.5.0`؛ S5 و بازبینی مستقل، Production readiness، Reverse UDP، NAT rebinding، PMTU، per-tuple و اندازه‌گیری واقعی loss/jitter همچنان باز/تأییدنشده‌اند. هیچ عملیات میزبان، release یا deploy در این checkpoint انجام نشده است.
+
+## سابقهٔ 2026-12-02 — وضعیت شمارنده‌های datagram پیش از ادغام‌های #621/#622
+
+## به‌روزرسانی 2026-12-02 — دو سطح شمارندهٔ صفحهٔ داده‌نگار صادق شدند (PR، هنوز ادغام‌نشده)
+
+- **تصمیم (افزایشی، بدون شکستن contract):** `udp.json` کلید `not_applicable` گرفت — فهرست شمارنده‌هایی که `mode` این گره اصلاً نمی‌تواند حرکت دهد: `["dropped_no_session"]` برای `serve` و `["dropped_rate"]` برای `forward`؛ mode ناشناخته فهرست خالی می‌دهد. `GET /v1/status` همان فهرست را زیر `udp.not_applicable` می‌آورد و اگر سند صفحه پیش از این فیلد باشد `null` می‌دهد («ادعایی نشده»). نام و نوع عددی هیچ شمارنده‌ای عوض نشد، `udp_version` روی ۱ ماند و مصرف‌کننده‌ای که کلید جدید را نبینَد همان سند قبلی را می‌بیند. دلیل: صفرِ `dropped_rate` روی `forward` و صفرِ `dropped_no_session` روی `serve` «رخ نداده» نبود، «امکان رخ‌دادن ندارد» بود.
+- **خط هر نشست:** `UDP_CARRIER_SESSION` (فقط سمت `serve`، یک خط در پایان هر نشست، delta همان نشست) اکنون `dropped_oversize` را هم دارد؛ پیش از این فقط `udp.json` آن را می‌دانست. `dropped_no_session` عمداً روی این خط نیست، چون `serve` آن را نمی‌تواند حرکت دهد — همان صفر گمراه‌کننده. جزئیات: [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) و بخش «Datagram plane status» در [OPERATOR_GUIDE](OPERATOR_GUIDE.md).
+- **منبع رفتار:** [PR #621](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/621) (کد + تست‌های پین‌کننده + گارد CI). **این تغییر در زمان نوشتن این مدخل روی `main` نیست و در `v0.5.0` منتشر نشده است**؛ توضیح فیلدهای ۲۰۲۶-۱۱-۲۹ در بالا همان وضعیت آن تاریخ است.
+- **ادعای تغییر نکرده:** `transport.udp` همان `Unknown`، هیچ tuple `measured` نمی‌شود، صفحه همان Preview/Direct-only/opt-in است و فهرست باز همان (datagram جهت reverse #244، loss/jitter مسیر واقعی، benchmark per-tuple، NAT rebinding/PMTU، بازبینی مستقل).
+
 > این فایل فقط نقطه ورود و خلاصه مدیریتی است. مرجع واحد فازها، اولویت‌ها و گام بعدی: [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md). ارزیابی فنی تطبیق BAFT / Hashem / BCC با کد فعلی و دستورکار اجرایی Agent: [CROSS_PROJECT_CAPABILITY_ALIGNMENT.md](CROSS_PROJECT_CAPABILITY_ALIGNMENT.md). شواهد تاریخی دقیق و شناسه اجراها: [PHASE1_IMPLEMENTATION_STATUS.md](PHASE1_IMPLEMENTATION_STATUS.md). برد تصمیمات و گزارش عملیات: [HQ Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 
 ## به‌روزرسانی 2026-11-29 — صفحهٔ داده‌نگار اکنون از خود محصول قابل مشاهده است (PR/CI/LAB)

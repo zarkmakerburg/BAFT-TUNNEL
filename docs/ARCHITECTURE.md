@@ -1,6 +1,6 @@
 # BAFT-TUNNEL Architecture
 
-**Verified implementation snapshot:** 11 November 2026, `main` `1219f547`. This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work.
+**Verified implementation snapshot:** 4 December 2026, `main` `0913c1ff8d7a44fef41314e62889932e2d1b89f1` (see [M06_AUDIT_2026-12-03.md](M06_AUDIT_2026-12-03.md) for the per-area audit behind this text). This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work. Latest release is `v0.5.0`; the last release that claims Stable maturity is `v0.3.1`.
 
 ## Product boundary
 
@@ -13,7 +13,7 @@ The BAFT main engine is an optional, separately pinned Go process under ADR-0019
 - **Tunnel runtime:** Rust CLI and runtime; Tokio async execution; rustls TLS 1.3 mutual authentication for `tcp-tls`; Yamux multiplexing; bounded framing, sessions, streams, queues and deadlines.
 - **Engines:** `tcp-tls` is the supported pre-release engine. Direct has two-host evidence; Reverse is a real outbound-only path but remains Preview. `noise-tcp` is Experimental Direct only. The BAFT engine is a separate pinned process and Preview Direct only; guided setup cannot yet configure it.
 - **Local Agent:** a per-host loopback HTTP API, installed as a dedicated systemd service. It exposes local status, diagnostics, desired-state validation, lifecycle operations, audit, traffic and PKI pairing operations. It is not a central controller and does not manage a remote fleet.
-- **Panel:** dependency-free static HTML/CSS/JavaScript served by the local Agent; Persian RTL and English LTR. There is no React/Vite build chain.
+- **Panel:** served by the local Agent in two forms from the same binary and API. A dependency-free static HTML/CSS/JavaScript panel (Persian RTL and English LTR) stays reachable at `/classic`; a React panel built with Vite, whose build output is committed under `panel-react/dist/`, is the default at `/` and also at `/next/`. The Rust job embeds both and CI checks that the committed bundle matches its sources (`panel-react` job plus the panel's own `check:dist`).
 - **CLI and setup:** install, setup plan/init/join, config validation, Apply lifecycle, backup/restore, update/rollback, support bundle and PKI helpers.
 - **Persistence:** local files and JSON state; no central database or shared cloud state.
 
@@ -40,16 +40,21 @@ The Agent binds to loopback and authenticates local API requests with a token. P
 
 The supported baseline is Ubuntu 22.04 LTS with systemd 249. Node private keys are provisioned with root-only source permissions and delivered to the tunnel service using `LoadCredential=`. This protects access through service-scoped delivery but is not encryption at rest. `LoadCredentialEncrypted=` is optional on systemd 250+ and is not required or available on the baseline LAB hosts. No TPM-backed signing claim is made.
 
-The installed Agent and tunnel runtime run as separate unprivileged service identities. The panel/API is local to each host. The current product does not expose an online CA signer, online enrollment endpoint, central inventory, remote Jobs, Fleet or multi-tenant control plane.
+The installed Agent and tunnel runtime run as separate unprivileged service identities. The panel/API is local to each host. There is no multi-tenant control plane, no remote Jobs and no signed remote desired state. A **Fleet** path exists as Preview code and is not a released capability: `src/fleet*.rs`, the Agent's `/v1/fleet/nodes` and `/v1/fleet/enroll*` routes, the `baft-tunnel-fleet` run mode for a hub, and the root `baft-tunnel-control-fleet@NAME` helper that signs node certificates. Its stack is still under review in PR #445, so no Fleet behaviour is claimed as accepted.
 
 ## Operations and evidence
 
-The installer, service lifecycle, PKI helpers, CRL update/rollback, backup/restore and guarded update paths have unit, CI and selected two-host LAB evidence. Evidence is always tied to its exact SHA and run. A hosted CI test, local test, simulation and real two-host LAB are different evidence classes. The current signed RC.7 U7 integrated acceptance is tracked separately; its outcome must not be assumed before the run completes.
+The installer, service lifecycle, PKI helpers, CRL update/rollback, backup/restore and guarded update paths have unit, CI and selected two-host LAB evidence. Evidence is always tied to its exact SHA and run. A hosted CI test, local test, simulation and real two-host LAB are different evidence classes. Current release state is `v0.5.0` (Preview datagram plane, opt-in) against `v0.3.1` as the last Stable-maturity release; the transport-health gate was last proven end to end on the two LAB hosts by run [47068530739](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47068530739) on `main` `27aa66e`.
 
 No firewall mutation is performed by the product. Unknown firewall state remains Unknown. Active forwarded TCP streams are closed on carrier loss or service shutdown; they are not transparently migrated or resumed.
 
 ## Deferred work and phase boundary
 
-Central enrollment/Fleet, signed remote desired state, remote Jobs, multiple tunnels per host, additional transports (QUIC/UDP, WebSocket, Relay) and automatic failover are deferred. Do not describe these planned capabilities as implemented.
+Deferred: Relay, automatic path selection and failover, additional transports (WebSocket), signed remote desired state, remote Jobs and a multi-tenant control plane. Do not describe these planned capabilities as implemented.
+
+Two capabilities that older revisions of this page listed as deferred are now partly implemented and must be described with their real limits:
+
+- **Multiple tunnels per host** is supported: systemd instances `baft-tunnel@NAME` with per-instance config and control sockets (ADR-0036).
+- **The UDP datagram carrier** is implemented behind the non-default `udp-carrier` cargo feature and an opt-in `udp` config block, so released default builds still carry no datagram plane. It is Preview, Direct only, and `transport.udp` stays `Unknown`; reverse-direction datagrams, real-path loss/jitter, NAT rebinding and PMTU, a per-tuple benchmark of the wired plane and an independent review remain open (ADR-0046 decisions 14-17, #244).
 
 The full pre-stable independent security review (S5) is a separate and **active** gate, not a deferred capability. The owner paused it on 2026-11-11 and re-authorized it on 2026-11-24, with scope the whole of current `main`. It stays open until an independent reviewer outside the authors and implementers of the reviewed changes signs off. No stable release or production deployment is authorized by this architecture document, and this document does not close S5.
