@@ -60,6 +60,7 @@ pub(crate) fn live_start(pid: u64) -> Option<u64> {
         return None;
     }
     start_from_stat(&stat)
+}
 
 /// Whether an evidence timestamp can support a claim about *now*. It must not be in the future —
 /// `now.saturating_sub(t)` is zero for a future stamp, so a backward clock step (or a corrupt
@@ -68,7 +69,6 @@ pub(crate) fn live_start(pid: u64) -> Option<u64> {
 /// a counter sample that fails it cannot prove a data path either.
 pub fn recent(at: u64, now: u64, window: u64) -> bool {
     at <= now && now - at <= window
-}
 }
 
 fn read_json(dir: &Path, name: &str) -> Option<Value> {

@@ -8166,13 +8166,13 @@ mod tests {
         std::fs::write(
             run.join("session.json"),
             json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 5})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me), "since_unix": now - 5})
             .to_string(),
         )
         .unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me), "started_unix": now - 600,
                    "sampled_unix": now, "bytes_from_peer": 4_000_000, "bytes_to_peer": 2_000,
                    "streams_total": 6, "sessions_total": 2})
             .to_string(),
@@ -8203,6 +8203,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
@@ -8259,6 +8260,7 @@ mod tests {
         ctx.record_traffic(TrafficSample {
             t: now - 1,
             pid: u64::from(me),
+            proc_start: proc_start(me),
             from_peer: 4_000_000,
             to_peer: 2_000,
         });
@@ -8277,6 +8279,7 @@ mod tests {
         ctx.record_traffic(TrafficSample {
             t: now + 30,
             pid: u64::from(me),
+            proc_start: proc_start(me),
             from_peer: 4_100_000,
             to_peer: 2_100,
         });
@@ -8324,13 +8327,13 @@ mod tests {
         std::fs::write(
             run.join("session.json"),
             json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                   "direction": "direct", "pid": me, "since_unix": now - 300})
+                   "direction": "direct", "pid": me, "proc_start": proc_start(me), "since_unix": now - 300})
             .to_string(),
         )
         .unwrap();
         std::fs::write(
             run.join("counters.json"),
-            json!({"counters_version": 1, "pid": me, "started_unix": now - 600,
+            json!({"counters_version": 1, "pid": me, "proc_start": proc_start(me), "started_unix": now - 600,
                    "sampled_unix": at(offset),
                    "bytes_from_peer": 100, "bytes_to_peer": 50, "streams_total": 1, "sessions_total": 1})
             .to_string(),
@@ -8354,6 +8357,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(me),
+                proc_start: proc_start(me),
                 from_peer: a,
                 to_peer: b,
             });
@@ -8871,13 +8875,15 @@ mod tests {
             .spawn()
             .expect("a live process to own the new unit's records");
         let new = child.id();
+        let new_start = crate::observe::started_ticks(u64::from(new))
+            .expect("the spawned child has a start time");
         let now = unix_now();
         // A restart republishes the session before the new process has written valid counters.
         let session = || {
             std::fs::write(
                 run.join("session.json"),
                 json!({"state": "authorized", "authorized_sessions": 1, "peer_id": "iran",
-                       "direction": "direct", "pid": new, "since_unix": now - 5})
+                       "direction": "direct", "pid": new, "proc_start": new_start, "since_unix": now - 5})
                 .to_string(),
             )
             .unwrap();
@@ -8885,7 +8891,7 @@ mod tests {
         let counters = |from_peer: u64, to_peer: u64| {
             std::fs::write(
                 run.join("counters.json"),
-                json!({"counters_version": 1, "pid": new, "started_unix": now - 4,
+                json!({"counters_version": 1, "pid": new, "proc_start": new_start, "started_unix": now - 4,
                        "sampled_unix": now, "bytes_from_peer": from_peer, "bytes_to_peer": to_peer,
                        "streams_total": 1, "sessions_total": 1})
                 .to_string(),
@@ -8913,6 +8919,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(old),
+                proc_start: proc_start(old),
                 from_peer: a,
                 to_peer: b,
             });
@@ -8946,6 +8953,7 @@ mod tests {
             ctx.record_traffic(TrafficSample {
                 t,
                 pid: u64::from(new),
+                proc_start: proc_start(new),
                 from_peer: 100,
                 to_peer: 50,
             });
@@ -8957,6 +8965,7 @@ mod tests {
         ctx.record_traffic(TrafficSample {
             t: now - 1,
             pid: u64::from(new),
+            proc_start: proc_start(new),
             from_peer: 900,
             to_peer: 400,
         });

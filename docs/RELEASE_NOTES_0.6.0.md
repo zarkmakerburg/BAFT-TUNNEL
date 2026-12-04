@@ -71,6 +71,20 @@ systemd resolver): Rust runs **692 passed / 0 failed / 8 ignored** (+14 resolver
 same seven harnesses pass; #602's own `scripts/pki/test-systemd-dropin-precedence.sh` needs systemd 249, so it
 is CI-only evidence here — this host has no `systemd` binary, and the script exits 127 rather than hanging.
 
+`verify/rc-plus-638-643-641-639` closes the rest of the open M06 evidence-identity queue: #639
+(future/expired counters cannot prove a data path), #641 (a session's own start bounds its growth), #643
+(a restarted unit does not inherit the previous process's exchange) and #638 (the dated M06 P0 audit,
+plus `docs/ARCHITECTURE.md` reconciled with the shipped tree). Two conflicts were resolved by keeping both
+sides' rules: #639's `recent()` now sits beside #647's `live_start()` in `src/observe.rs` (its older
+`alive(pid)` helper is not carried, because the kernel start-time identity supersedes it), and
+`src/session_status.rs` writes both #647's `proc_start` and #641's `since_unix: since`. #641's and #643's
+tests were written against a tree without #647/#648, so their `TrafficSample`, `session.json` and
+`counters.json` fixtures now carry the `proc_start` generation the composed tree verifies; no assertion was
+changed. On that branch Rust runs **697 passed / 0 failed / 8 ignored** (+5: one #639 unit test, one #639
+agent test, two #641 tests and one #643 test), `cargo fmt --check`, clippy and `cargo build --release` are
+clean, and the non-docs diff against `34966a3` is exactly `src/agent.rs`, `src/observe.rs` and
+`src/session_status.rs` — no other code path changed.
+
 CI and local results are not LAB evidence. No host was contacted for this record.
 
 ## Known limitations (unchanged claims)
