@@ -328,9 +328,12 @@ fn load(path: &Path, now: u64) -> Result<Vec<Bucket>, String> {
     let mut last = 0u64;
     let mut out = Vec::new();
     for b in stored.buckets {
+        // A bucket stamped ahead of `now` is retained (so it can count once `now` reaches it)
+        // but it is never current evidence in the meantime: `counts_as_current` is the single
+        // predicate that decides currency in `view` and `alerts`. Rejecting the whole file here
+        // would discard valid history just because one bucket is future-dated (see #607).
         let ok = b.t % BUCKET_SECONDS == 0
             && b.t > last
-            && b.t <= now
             && b.up <= b.probes
             && b.rtt_sum_ms.is_finite()
             && b.rtt_sum_ms >= 0.0;
@@ -586,6 +589,33 @@ mod tests {
                 .diagnostics_runs(T0 + 3600 + RETENTION_SECONDS)
                 .is_empty()
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_persisted_future_bucket_is_retained_but_not_current() {
+        let d = dir("persistfuture");
+        // Write a file containing a bucket stamped in the future relative to the reader's now.
+        let future_t = T0 + 3600;
+        std::fs::write(
+            d.join(FILE),
+            format!(
+                r#"{{"v":1,"bucket_s":60,"buckets":[{{"t":{future_t},"probes":2,"up":1,"rtt_sum_ms":4.0,"from_peer_bytes":120,"to_peer_bytes":30}}]}}"#
+            ),
+        )
+        .unwrap();
+        // At now = T0 the bucket is future: retained but not counted/exposed.
+        let h = LongHistory::open(Some(&d), T0);
+        assert!(h.load_error.is_none(), "{:?}", h.load_error);
+        assert_eq!(h.buckets().len(), 1);
+        let v = h.view(T0);
+        assert_eq!(v["totals"]["probes"], 0, "{v}");
+        assert!(v["samples"].as_array().unwrap().is_empty(), "{v}");
+        assert!(h.alerts(T0).is_empty());
+        // Once now reaches the bucket it counts.
+        let v2 = h.view(future_t);
+        assert_eq!(v2["totals"]["probes"], 2, "{v2}");
+        assert_eq!(v2["totals"]["from_peer_bytes"], 120, "{v2}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

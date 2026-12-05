@@ -538,7 +538,7 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **Limits:** dependency-level fix verified by the advisory database plus the existing handshake suite; no new behavioural test reproduces the upstream rollback inside `snow`. CI is hosted-runner evidence only — no LAB, no rebuilt/re-signed artifact, no host action. `#613` stays red until this advisory fix is merged and its checks rerun.
 
-**Next READY:** `docs/DEVELOPMENT_PRIORITY_PLAN.md` baseline reconciliation with `v0.5.0`/current main (P3, unblocked). No merge, release, deploy, force-push or host action.
+**Next READY:** none in the autonomous (non-owner-gated) lane after this reconciliation. Remaining items are owner-gated (merge of PRs #652/#651, UDP-reverse two-host LAB gate g, S5 independent review, cargo-deny advisory DB on toolchain ≥1.95) or blocked on open PRs (#607 for `LongHistory::load`). Future-dated evidence audit completed on `fix/future-evidence-agent-surfaces` @ `25fec24`. No merge, release, deploy, force-push or host action.
 
 ## 9.15 Future-dated transport health is not current evidence (2026-12-01)
 

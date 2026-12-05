@@ -23,7 +23,13 @@ id baft-tunnel >/dev/null 2>&1 || CREATED_USER=1
 id baft-tunnel-agent >/dev/null 2>&1 || CREATED_AGENT=1
 getent group baft-tunnel-agent >/dev/null 2>&1 || CREATED_AGENT_GROUP=1
 DROPIN="/etc/systemd/system/baft-tunnel-agent@$NAME.service.d/fleet-hub.conf"
-fail() { echo "fleet Hub systemd test: $*" >&2; exit 1; }
+fail() {
+  # Also surface as a GitHub annotation: a failed step in CI otherwise shows only "exit code 1",
+  # and the job log is not always reachable. Harmless outside CI.
+  echo "::error title=Fleet Hub systemd test::fleet Hub systemd test: $*" >&2
+  echo "fleet Hub systemd test: $*" >&2
+  exit 1
+}
 step() { echo "[step] $*"; }
 [[ "$(id -u)" == 0 ]] || fail "must run as root"
 [[ -x "$BIN" ]] || fail "missing executable: $BIN"
@@ -85,6 +91,15 @@ INSTALLED=1
 for unit in "baft-tunnel-agent@$NAME.service" "baft-tunnel-control-fleet@$NAME.path"; do
   systemctl is-active --quiet "$unit" || fail "$unit is not active after install"
 done
+# The helper unlinks exactly the request it read, at read time (src/fleet_helper.rs: read_bounded
+# then remove_file). A stop-post must not delete /run/baft-tunnel/control/%i.fleet: provision, Hub
+# restart and node signing share that name, and the Agent can publish the next request while a run
+# is still finishing - provisioning followed straight away by Hub activation is that exact
+# sequence. A stop-post deletion there silently dropped the activation (202 "restart_queued",
+# Agent MainPID unchanged, helper never ran again).
+if grep -q '^ExecStopPost=.*/control/%i\.fleet' "/etc/systemd/system/baft-tunnel-control-fleet@.service"; then
+  fail "the installed Fleet helper deletes the shared request path on stop"
+fi
 for n in $(seq 1 40); do curl -fs "http://$API/v1/health" >/dev/null 2>&1 && break; sleep 0.25; done
 curl -fs "http://$API/v1/health" >/dev/null || fail "setup-mode Agent API did not start"
 
@@ -168,14 +183,21 @@ for n in $(seq 1 120); do
 done
 if [[ -z "$PID" ]]; then
   # Report what the request and systemd actually did before failing: a silent failure here used to
-  # cost a full CI round trip to diagnose.
+  # cost a full CI round trip to diagnose. The one-line summary is repeated as an annotation so the
+  # failure mode is readable without the job log.
+  PID_NOW="$(systemctl show -p MainPID --value "baft-tunnel-agent@$NAME.service")"
+  STATE_NOW="$(systemctl show -p ActiveState -p SubState -p Result -p NRestarts -p ExecMainStatus --value "baft-tunnel-agent@$NAME.service" | tr '\n' '/')"
+  HELPER_NOW="$(systemctl show -p ActiveState -p SubState -p Result -p ExecMainStatus --value "baft-tunnel-control-fleet@$NAME.service" | tr '\n' '/')"
+  PENDING="$(ls -A /run/baft-tunnel/control 2>/dev/null | tr '\n' ',' || true)"
+  SUMMARY="agent before=${PID_BEFORE} now=${PID_NOW:-0} state=${STATE_NOW} helper=${HELPER_NOW} control=[${PENDING}] restart_http=${HTTP:-none} body=${RESTART_BODY:-none}"
   echo "restart request: HTTP=${HTTP:-none} body=${RESTART_BODY:-none}" >&2
-  echo "MainPID before=${PID_BEFORE} now=$(systemctl show -p MainPID --value "baft-tunnel-agent@$NAME.service") state=$(systemctl show -p ActiveState -p SubState --value "baft-tunnel-agent@$NAME.service" | tr '\n' '/')" >&2
+  echo "MainPID before=${PID_BEFORE} now=${PID_NOW:-0} state=${STATE_NOW}" >&2
+  echo "fleet helper state=${HELPER_NOW} control dir=[${PENDING}]" >&2
   ls -la /run/baft-tunnel/control >&2 || true
   systemctl cat "baft-tunnel-agent@$NAME.service" >&2 || true
   journalctl -u "baft-tunnel-agent@$NAME.service" -n 80 --no-pager >&2 || true
   journalctl -u "baft-tunnel-control-fleet@$NAME.service" -n 40 --no-pager >&2 || true
-  fail "systemd did not deliver fleet-hub-key"
+  fail "systemd did not deliver fleet-hub-key ($SUMMARY)"
 fi
 journalctl -u "baft-tunnel-agent@$NAME.service" --no-pager -n 200 | grep -Fq "Fleet hub listening on $LISTEN" ||
   fail "restarted Agent did not report the Fleet Hub listener on $LISTEN"
@@ -184,10 +206,53 @@ curl -fs "http://$API/v1/health" >/dev/null || fail "Agent API did not recover a
 ss -ltnH | awk '{print $4}' | grep -qx "$LISTEN" || fail "Fleet Hub listener is not bound to the configured address"
 
 step "5 verify the Hub report listener rejects a client without a certificate"
-if timeout 5 openssl s_client -connect "$LISTEN" -servername localhost -CAfile /etc/baft-tunnel/fleet-ca/ca.crt -verify_return_error </dev/null >"$TMP/no-client-cert.log" 2>&1; then
-  grep -Eqi 'certificate required|peer did not return a certificate' "$TMP/no-client-cert.log" || fail "Hub accepted a client without a certificate"
-else
-  grep -Eqi 'certificate required|peer did not return a certificate' "$TMP/no-client-cert.log" || fail "Hub TLS failed for an unexpected reason: $(tail -n 8 "$TMP/no-client-cert.log" | tr '\n' ' ')"
+# The client's view of the handshake is not the server's verdict: under TLS 1.3 the server sends
+# CertificateRequest, the client answers with an empty certificate, and the server's fatal alert
+# can arrive after the client already considers the handshake finished. `openssl s_client` with
+# stdin closed exits at that point, so whether it exits non-zero (or even prints the alert) is a
+# scheduling race, not the Hub's behaviour. Prove the property instead: verify the server chain,
+# complete the handshake, then require that the connection carries no application data - the
+# handshake must fail, the first write or read must fail, or the read must end without bytes.
+if ! python3 - "$LISTEN" /etc/baft-tunnel/fleet-ca/ca.crt >"$TMP/no-client-cert.log" 2>&1 <<'PY'
+import socket, ssl, sys
+listen, cafile = sys.argv[1], sys.argv[2]
+host, port = listen.rsplit(":", 1)
+# The Hub certificate names the Hub, not this test's dial address: verify the Fleet CA chain,
+# which is what this step is about, and not the hostname (openssl s_client did not either).
+ctx = ssl.create_default_context(cafile=cafile)
+ctx.check_hostname = False
+try:
+    raw = socket.create_connection((host, int(port)), timeout=5)
+except OSError as error:
+    print(f"connect failed: {error}")
+    sys.exit(1)
+try:
+    tls = ctx.wrap_socket(raw, server_hostname="localhost")
+except ssl.SSLCertVerificationError as error:
+    print(f"Hub server certificate did not verify against the Fleet CA: {error}")
+    sys.exit(1)
+except ssl.SSLError as error:
+    # The server refused the connection because the client presented no certificate.
+    print(f"handshake refused without a client certificate: {error}")
+    sys.exit(0)
+except OSError as error:
+    print(f"handshake aborted without a client certificate: {error}")
+    sys.exit(0)
+try:
+    tls.sendall(b"GET /v1/report HTTP/1.0\r\n\r\n")
+    data = tls.recv(64)
+except (ssl.SSLError, OSError) as error:
+    print(f"connection aborted after the handshake: {error}")
+    sys.exit(0)
+if not data:
+    print("server closed the connection without serving a response")
+    sys.exit(0)
+print(f"Hub served {len(data)} bytes to a client without a certificate: {data!r}")
+sys.exit(1)
+PY
+then
+  fail "Hub report listener answered a client without a certificate: $(tr '\n' ' ' <"$TMP/no-client-cert.log")"
 fi
+cat "$TMP/no-client-cert.log"
 
 echo "FLEET_HUB_CREDENTIAL_SYSTEMD=PASS (root-generated Hub key, server-only certificate, no key in agent-readable files/results, per-instance LoadCredential, real systemd daemon-reload and restart, Fleet listener active, mandatory client certificate)"

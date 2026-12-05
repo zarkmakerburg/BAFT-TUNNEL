@@ -35,6 +35,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::systemd_units::{drop_in_files, effective_unit};
+
 pub const SOCKET_DIR: &str = "/run/baft-tunnel/manage";
 pub const SOCKET_SUFFIX: &str = "manage.sock";
 #[cfg(test)]
@@ -43,18 +45,25 @@ pub const BACKUP_ROOT: &str = "/var/lib/baft-tunnel-control/tunnel-backups";
 pub const RUN_ROOT: &str = "/run/baft-tunnel";
 pub const UNIT_ROOT: &str = "/etc/systemd/system";
 /// systemd's system unit search path, highest precedence first (systemd.unit(5)). The helper
-/// writes only below [`UNIT_ROOT`], but it must read every root to find a switch systemd would
-/// actually load. Generator, control and transient directories are deliberately absent: they hold
-/// generated or ephemeral state, and generated units are commonly symlinks this surface refuses
-/// to follow rather than operator or vendor configuration.
+/// writes only below [`UNIT_ROOT`], but it must read every root to find a switch the manager
+/// would actually load, including system.control, transient and generator roots. An unreadable or
+/// non-regular effective source is a refusal/unknown, never evidence that the switch is absent.
 pub const SYSTEMD_UNIT_ROOTS: &[&str] = &[
+    // systemd v249 system-unit search order (systemd.unit(5)); control/transient/generator
+    // roots are included because their effective drop-ins can override persistent unit files.
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
     "/etc/systemd/system",
     "/etc/systemd/system.attached",
     "/run/systemd/system",
     "/run/systemd/system.attached",
+    "/run/systemd/generator",
     "/usr/local/lib/systemd/system",
     "/usr/lib/systemd/system",
     "/lib/systemd/system",
+    "/run/systemd/generator.late",
 ];
 /// The runtime switch the data path reads (ADR-0031). `sched` selects the configured profile's
 /// scheduler pair; the operator surface never writes `window-cap` (ADR-0057 decision 2).
@@ -629,26 +638,9 @@ fn mentions_switch(bytes: &[u8]) -> bool {
         .any(|line| !line.starts_with('#') && line.contains(&prefix))
 }
 
-/// The first regular unit file named `file` in systemd's search path: the one systemd loads.
-fn first_unit(d: &Dirs<'_>, file: &str) -> Result<Option<PathBuf>> {
-    for root in d.unit_roots {
-        let path = root.join(file);
-        if regular(&path)?.is_some() {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
-
 /// A unit file or another drop-in that already sets the switch: this surface leaves it alone.
 fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
-    // An instance unit, wherever it lives, is the effective unit file; the template is consulted
-    // only when no instance unit exists in any root. The first root with the file wins.
-    if let Some(unit) = first_unit(d, &format!("baft-tunnel@{name}.service"))? {
-        if mentions_switch(&read_bounded(&unit)?) {
-            return Ok(Some(unit.to_string_lossy().into_owned()));
-        }
-    } else if let Some(unit) = first_unit(d, "baft-tunnel@.service")? {
+    if let Some(unit) = effective_unit(d.unit_roots, name)? {
         if mentions_switch(&read_bounded(&unit)?) {
             return Ok(Some(unit.to_string_lossy().into_owned()));
         }
@@ -656,39 +648,12 @@ fn switch_elsewhere(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     switch_in_drop_ins(d, name)
 }
 
-/// A drop-in that sets the switch, other than this surface's own file. Drop-ins for the instance
-/// and the template are merged from every search root. A file name found in a higher-priority root
-/// replaces the same name lower down; different names all apply (systemd.unit(5)).
+/// Search the same effective drop-in set that the read-only policy status surface reports.
 fn switch_in_drop_ins(d: &Dirs<'_>, name: &str) -> Result<Option<String>> {
     let managed = drop_in_dir(d, name).join(DROP_IN);
-    let mut seen = std::collections::BTreeSet::new();
-    for unit in [
-        format!("baft-tunnel@{name}.service"),
-        "baft-tunnel@.service".to_string(),
-    ] {
-        for root in d.unit_roots {
-            let dir = root.join(format!("{unit}.d"));
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            paths.sort();
-            for path in paths {
-                if path.extension().and_then(|e| e.to_str()) != Some("conf") || path == managed {
-                    continue;
-                }
-                let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
-                    continue;
-                };
-                // Only the highest-priority copy of a given drop-in name is loaded.
-                if !seen.insert(file) {
-                    continue;
-                }
-                if regular(&path)?.is_some() && mentions_switch(&read_bounded(&path)?) {
-                    return Ok(Some(path.to_string_lossy().into_owned()));
-                }
-            }
+    for path in drop_in_files(d.unit_roots, name, &managed)? {
+        if mentions_switch(&read_bounded(&path)?) {
+            return Ok(Some(path.to_string_lossy().into_owned()));
         }
     }
     Ok(None)
@@ -812,7 +777,13 @@ fn apply_policy(name: &str, req: &Request, d: &Dirs<'_>) -> Result<PolicyOutcome
         None => None,
     };
     let managed = drop_old.as_deref() == Some(MANAGED_DROP_IN);
-    let elsewhere = switch_elsewhere(d, name)?;
+    // Only enable/disable change the systemd switch. Profile-only actions must not be
+    // coupled to unrelated systemd drop-in discovery or fail because that scan is unavailable.
+    let elsewhere = if matches!(action, PolicyAction::Enable | PolicyAction::Disable) {
+        switch_elsewhere(d, name)?
+    } else {
+        None
+    };
     let mut previous = json!({
         "switch": if managed { json!(PACK_MODE) } else { Value::Null },
         "profile": profile_before, "adaptive": adaptive_before,
@@ -3077,6 +3048,110 @@ pub(crate) mod tests {
         assert!(
             e.service.restarts.lock().unwrap().is_empty(),
             "a conflicted restore does not restart the unit"
+        );
+    }
+
+    #[test]
+    fn policy_select_and_reset_do_not_depend_on_external_drop_in_scan() {
+        let e = Env::new("pol-profile-no-external-scan");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // Profile-only actions do not inspect this unrelated switch source.
+        std::fs::write(&dir, b"not a directory").unwrap();
+
+        let selected = policy(&e, "edge", "select", Some("gaming/1"), "po-key-0100");
+        assert_eq!(selected["result"], "configured", "{selected}");
+        let reset = policy(&e, "edge", "reset", None, "po-key-0101");
+        assert_eq!(reset["result"], "configured", "{reset}");
+    }
+
+    #[test]
+    fn policy_enable_refuses_when_system_control_drop_in_sets_switch() {
+        let e = Env::new("pol-system-control-dropin");
+        e.forward("edge");
+        let control = e
+            .unit_root("/etc/systemd/system.control")
+            .join("baft-tunnel@edge.service.d/20-control.conf");
+        put_unit(&control, true);
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0102");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "a higher-priority system.control switch must not be shadowed"
+        );
+    }
+
+    #[test]
+    fn policy_enable_refuses_when_external_drop_in_directory_cannot_be_enumerated() {
+        let e = Env::new("pol-unreadable-dropin-dir");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/run/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // A regular file at the directory path makes read_dir fail with ENOTDIR.
+        std::fs::write(&dir, b"not a directory").unwrap();
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0099");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "an incomplete external scan must not authorize a managed switch write"
+        );
+    }
+
+    #[test]
+    fn policy_enable_refuses_when_higher_priority_template_drop_in_sets_switch() {
+        let e = Env::new("pol-cross-root-hidden-switch");
+        e.forward("edge");
+        let etc_template = e
+            .unit_root("/etc/systemd/system")
+            .join("baft-tunnel@.service.d/20-shared.conf");
+        let vendor_instance = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d/20-shared.conf");
+        // systemd 249 resolves the higher-priority /etc copy first for a shared filename.
+        put_unit(&etc_template, true);
+        put_unit(&vendor_instance, false);
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0098");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "the helper must not shadow the effective /etc template switch"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_enable_refuses_non_utf8_drop_in_filename_that_sets_switch() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let e = Env::new("pol-non-utf8-dropin-name");
+        e.forward("edge");
+        let dir = e
+            .unit_root("/usr/lib/systemd/system")
+            .join("baft-tunnel@edge.service.d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = std::ffi::OsString::from_vec(vec![0xff, b'.', b'c', b'o', b'n', b'f']);
+        std::fs::write(
+            dir.join(name),
+            b"[Service]\nEnvironment=BAFT_TUNNEL_POLICY_PACK=sched\n",
+        )
+        .unwrap();
+
+        let out = policy(&e, "edge", "enable", None, "po-key-0097");
+        assert_eq!(out["result"], "refused", "{out}");
+        assert_eq!(out["cause"], "switch_managed_elsewhere", "{out}");
+        assert!(
+            !e.drop_in("edge").exists(),
+            "a valid systemd drop-in must not be skipped because its filename is not UTF-8"
         );
     }
 }

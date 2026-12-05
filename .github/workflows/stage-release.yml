@@ -1,0 +1,76 @@
+name: stage-release
+# Reproducible release-artifact staging gate: builds the package with scripts/stage-release.sh,
+# verifies the glibc floor, smoke-installs, checks SHA256SUMS, and proves two consecutive
+# runs produce byte-identical tarballs.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'scripts/stage-release.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'docs/RELEASE.md'
+      - '.github/workflows/stage-release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.88.0 --profile minimal
+      - name: Stage release (run 1)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/stage-release.sh /tmp/stage-run1 > /tmp/stage-run1.log 2>&1
+          cat /tmp/stage-run1.log
+      - name: Stage release (run 2, reproducibility)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/stage-release.sh /tmp/stage-run2 > /tmp/stage-run2.log 2>&1
+          cat /tmp/stage-run2.log
+      - name: Assert glibc floor policy
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.os }}" == "ubuntu-22.04" ]]; then
+            if grep -q 'GLIBC_FLOOR=HOST_LIMIT' /tmp/stage-run1.log; then
+              echo "::error::glibc floor reported HOST_LIMIT on ubuntu-22.04; expected GLIBC_2.35" >&2
+              exit 1
+            fi
+            grep -E 'glibc floor GLIBC_[0-9.]+' /tmp/stage-run1.log
+          else
+            grep -q 'GLIBC_FLOOR=HOST_LIMIT' /tmp/stage-run1.log \
+              || { echo "::error::expected GLIBC_FLOOR=HOST_LIMIT on ubuntu-24.04" >&2; exit 1; }
+          fi
+      - name: Assert reproducible tarball
+        run: |
+          set -euo pipefail
+          cmp /tmp/stage-run1/baft-tunnel-*-linux-x86_64.tar.gz \
+              /tmp/stage-run2/baft-tunnel-*-linux-x86_64.tar.gz
+          echo "REPRODUCIBLE: byte-identical tarballs"
+          sha256sum /tmp/stage-run1/baft-tunnel-*-linux-x86_64.tar.gz
+      - name: Assert checksums verified
+        run: |
+          set -euo pipefail
+          ( cd /tmp/stage-run1 && sha256sum -c SHA256SUMS )
+          ( cd /tmp/stage-run2 && sha256sum -c SHA256SUMS )
+          echo "CHECKSUMS: all OK"
+      - name: Upload staged artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        with:
+          name: stage-release-${{ matrix.os }}
+          path: /tmp/stage-run1/
+          if-no-files-found: error
+          retention-days: 1

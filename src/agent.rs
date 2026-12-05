@@ -4056,7 +4056,20 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         });
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
-    let age = unix_now().saturating_sub(sampled);
+    let now = unix_now();
+    // A sample stamped ahead of the reader's clock is not current evidence: a backward clock step
+    // would otherwise make the saturating age zero and present a stale/future document as live.
+    if sampled > now {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane sample is from the future; it is not current evidence",
+            "sampled_unix": sampled,
+            "age_s": 0,
+        });
+    }
+    let age = now - sampled;
     // A publisher that died cannot refresh its own file. The supervisor leaves the plane's last
     // known state with `publisher.state: dead` and a fresh timestamp, so waiting for the sample to
     // age out would present a plane nobody is observing as current for three intervals. The death
@@ -4356,13 +4369,14 @@ async fn tunnel_status(
             .as_ref()
             .and_then(crate::observe::published_generation),
     );
-    let last_bidi = crate::observe::last_bidirectional(&samples);
-    let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
+    let last_bidi = crate::observe::last_bidirectional(&samples).filter(|&t| t <= now);
+    let traffic_recent = last_bidi.is_some_and(|t| now - t <= DATA_WINDOW_S);
     let counters_age = ev
         .counters
         .as_ref()
         .and_then(|c| c["sampled_unix"].as_u64())
-        .map(|t| now.saturating_sub(t));
+        .filter(|&t| t <= now)
+        .map(|t| now - t);
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
     let running = unit_is_running(
@@ -4468,6 +4482,9 @@ fn traffic(ctx: &Ctx) -> Value {
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
     let age = now.saturating_sub(sampled);
+    // A sample stamped ahead of the reader's clock is not current evidence; the saturating age
+    // would otherwise be zero and make a future-dated document look maximally fresh.
+    let fresh = sampled <= now && age <= 3 * crate::session_status::COUNTER_SECONDS;
     json!({
         "available": true,
         "source": "unit counters: relayed payload bytes; excludes TLS/Noise and multiplexing overhead",
@@ -4479,7 +4496,7 @@ fn traffic(ctx: &Ctx) -> Value {
         "started_unix": c["started_unix"],
         "sampled_unix": sampled,
         "age_s": age,
-        "fresh": age <= 3 * crate::session_status::COUNTER_SECONDS,
+        "fresh": fresh,
         "bytes_from_peer": c["bytes_from_peer"],
         "bytes_to_peer": c["bytes_to_peer"],
         "streams_total": c["streams_total"],
@@ -4699,6 +4716,7 @@ fn fleet_nodes(ctx: &Ctx) -> Value {
             let (fresh, age) = match hub.freshness(&n.node_id, now) {
                 Freshness::Live => ("live", Some(now.saturating_sub(n.last_report_unix))),
                 Freshness::Stale { age_s } => ("stale", Some(age_s)),
+                Freshness::Future => ("future", None),
                 Freshness::Never => ("never", None),
             };
             let live = fresh == "live";
@@ -5110,7 +5128,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let last_bidi = crate::observe::last_bidirectional(&samples);
     tiers.push(match (session, last_bidi) {
         (None, _) => tier("data_path", "unknown", "none", "not reached: no authorized session".into()),
-        (Some(_), Some(t)) if now.saturating_sub(t) <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
+        (Some(_), Some(t)) if t <= now && now - t <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
         (Some(_), _) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
     });
     let integrity = integrity_tier(last_integrity_probe(ctx), now);
@@ -5643,6 +5661,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A datagram sample stamped ahead of the reader's clock is not current evidence: a backward
+    /// clock step would otherwise make the saturating age zero and present a stale document as live.
+    #[tokio::test]
+    async fn a_future_datagram_sample_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-future");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-future".into()), Some(dir.clone()))
+            .with_units(units_with(1, "active"), dir.clone());
+        let config = ctx.config.as_ref().expect("loaded configuration");
+
+        let future = unix_now() + 3600;
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": 1, "proc_start": proc_start(1), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": future,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": future
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["state"], "unknown", "{payload}");
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(
+            payload["udp"]["reason"],
+            "the unit's datagram-plane sample is from the future; it is not current evidence"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A dead publisher must be visible without waiting for its sample to age: the supervisor
     /// republishes the last plane state with `publisher.state: dead` and a fresh timestamp, which
     /// is not evidence that anything is still watching the plane.
@@ -5792,6 +5853,129 @@ mod tests {
         let out =
             raw("POST /v1/health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").await;
         assert!(out.starts_with("HTTP/1.1 405 "), "{out}");
+    }
+
+    /// S5 resource-bound check: once all 16 Agent connection slots are occupied by
+    /// incomplete requests, the next accepted socket is dropped instead of being queued.
+    #[tokio::test]
+    async fn excess_agent_connections_are_dropped_at_the_semaphore_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(serve(
+            listener,
+            Arc::new(Ctx::new(sample(), TOKEN.into(), None)),
+        ));
+
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            // An incomplete header holds the real handler inside read_request until IO_TIMEOUT.
+            stream
+                .write_all(b"GET /v1/health HTTP/1.1\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            held.push(stream);
+        }
+
+        let mut excess = TcpStream::connect(addr).await.unwrap();
+        excess
+            .write_all(b"GET /v1/health HTTP/1.1\r\n")
+            .await
+            .unwrap();
+        let mut excess_response = Vec::new();
+        let excess_result = timeout(
+            Duration::from_secs(1),
+            excess.read_to_end(&mut excess_response),
+        )
+        .await;
+        // The server drops the socket while unread request bytes are still queued, so the
+        // kernel may answer with RST and the client sees ECONNRESET instead of a clean EOF.
+        // Both mean "refused"; neither may carry a response.
+        let excess_refused = matches!(&excess_result, Ok(Ok(0)))
+            || matches!(&excess_result,
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        assert!(
+            excess_refused,
+            "the 17th connection must be closed immediately, not admitted or queued: {excess_result:?}"
+        );
+        assert!(
+            excess_response.is_empty(),
+            "the 17th connection must not be served: {:?}",
+            String::from_utf8_lossy(&excess_response)
+        );
+
+        // Releasing one request must return exactly one permit to the accept loop.
+        let mut released = held.remove(0);
+        released
+            .write_all(b"Host: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut released_response = Vec::new();
+        timeout(
+            Duration::from_secs(1),
+            released.read_to_end(&mut released_response),
+        )
+        .await
+        .expect("the released request did not finish")
+        .unwrap();
+        assert!(released_response.starts_with(b"HTTP/1.1 200 "));
+
+        let mut replacement_response = Vec::new();
+        let mut replacement_admitted = false;
+        // The client can observe EOF just before the handler task drops its semaphore permit.
+        // Retry only the replacement probe, with a strict bound, to avoid a scheduling race.
+        for _ in 0..20 {
+            let mut replacement = TcpStream::connect(addr).await.unwrap();
+            replacement
+                .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            match timeout(
+                Duration::from_secs(1),
+                replacement.read_to_end(&mut response),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                // A probe refused before a permit was released sees the same RST.
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("replacement probe did not close: {other:?}"),
+            }
+            if response.starts_with(b"HTTP/1.1 200 ") {
+                replacement_response = response;
+                replacement_admitted = true;
+                break;
+            }
+            assert!(
+                response.is_empty(),
+                "replacement probe returned an unexpected response: {}",
+                String::from_utf8_lossy(&response)
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            replacement_admitted,
+            "a replacement connection was not admitted after a permit was released: {}",
+            String::from_utf8_lossy(&replacement_response)
+        );
+
+        // The remaining 15 requests were still occupying their permits while the replacement ran.
+        for stream in &mut held {
+            stream.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(1), stream.read_to_end(&mut response))
+                .await
+                .expect("an admitted request did not finish")
+                .unwrap();
+            assert!(
+                response.starts_with(b"HTTP/1.1 200 "),
+                "an admitted request should still be served: {}",
+                String::from_utf8_lossy(&response)
+            );
+        }
+        task.abort();
     }
 
     /// S5-AUD-01: whitespace before the colon and a line without a colon are refused rather than

@@ -134,6 +134,14 @@ grep -qx 'ExecStart=/usr/local/bin/baft-tunnel setup pki-helper --instance %i' "
 grep -qx 'PathExists=/run/baft-tunnel/control/%i.pki' "$STAGE/etc/systemd/system/baft-tunnel-control-pki@.path"
 grep -qx 'TimeoutStartSec=60s' "$STAGE/etc/systemd/system/baft-tunnel-control-pki@.service"
 grep -qx 'ExecStart=/usr/local/bin/baft-tunnel fleet helper --instance %i' "$STAGE/etc/systemd/system/baft-tunnel-control-fleet@.service"
+# The Fleet helper consumes (unlinks) exactly the request it read, at read time. A stop-post must
+# never delete %i.fleet: provision, Hub restart and node signing share that one request name, and a
+# newer request can be published while a run is finishing (the Hub activation that follows
+# provisioning does exactly that). Deleting it silently dropped the operator action.
+if grep -q '^ExecStopPost=.*/control/%i\.fleet' "$STAGE/etc/systemd/system/baft-tunnel-control-fleet@.service"; then
+  echo 'the Fleet helper must not delete the shared request path on stop' >&2
+  exit 1
+fi
 grep -qx 'PathExists=/run/baft-tunnel/control/%i.fleet' "$STAGE/etc/systemd/system/baft-tunnel-control-fleet@.path"
 grep -qx 'ExecStart=/usr/local/bin/baft-tunnel setup manage-helper --instance %i' "$STAGE/etc/systemd/system/baft-tunnel-control-manage@.service"
 grep -qx 'ListenStream=/run/baft-tunnel/manage/%i.manage.sock' "$STAGE/etc/systemd/system/baft-tunnel-control-manage@.socket"

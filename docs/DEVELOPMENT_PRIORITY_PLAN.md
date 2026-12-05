@@ -3,7 +3,7 @@
 تاریخ بازبینی: 2026-12-02 (نسخه اول: 2026-11-30)
 مبنای محصول: نسخه منتشرشده v0.5.0 (`Cargo.toml` = `0.5.0`؛ تگ annotated `v0.5.0` روی `aa6cb43`)؛ `v0.6.0` فقط هدف برنامه‌ریزی است و منتشر نشده.
 مأموریت اجرایی: [Issue #543 — M06 Operational Readiness & Trustworthy Dataplane](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543)
-مبنای وضعیت این برنامه: `main` در بازبینی 2026-12-02 با SHA `6fac91639df35cd1fc3a4b86de16f2dfc0840d26` (ادغام PR #626). baselineهای `e3083b6` و `dbdd453` تاریخی‌اند و دیگر مبنای وضعیت زنده نیستند. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
+مبنای وضعیت این برنامه: `main` در بازبینی 2026-12-05 با SHA `64f519d378509c52d3f47ae6db16ff0aa50f5c9c` (ادغام PRهای امنیتی #614 و #613). baselineهای `6fac916`، `e3083b6` و `dbdd453` تاریخی‌اند و دیگر مبنای وضعیت زنده نیستند. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند. baselineهای `e3083b6` و `dbdd453` تاریخی‌اند و دیگر مبنای وضعیت زنده نیستند. عامل موظف است پیش از هر اقدام SHA زنده را دوباره بررسی کند.
 
 ## تصمیم راهبردی
 
@@ -15,7 +15,7 @@
 
 | مورد | وضعیت واقعی در 2026-12-02 | معنا برای این برنامه |
 |---|---|---|
-| main | `6fac91639df35cd1fc3a4b86de16f2dfc0840d26`؛ شاخه protected | چهار اجرای push روی همین SHA: phase0، phase1-rust، Same-SHA package/signature و CodSpeed همگی SUCCESS؛ runها در §9.16 Roadmap ثبت شده‌اند |
+| main | `64f519d378509c52d3f47ae6db16ff0aa50f5c9c`؛ شاخه protected | چهار اجرای push روی همین SHA: phase0، phase1-rust، Same-SHA package/signature و CodSpeed همگی SUCCESS؛ runها در §9.16 Roadmap ثبت شده‌اند |
 | نسخه | `v0.5.0` آخرین release (تگ روی `aa6cb43`) و `Cargo.toml` = `0.5.0` | `v0.6.0` فقط هدف برنامه‌ریزی است؛ هیچ release جدیدی از این checkpoint نتیجه نمی‌شود |
 | امنیت وابستگی | #614 (`snow 0.9.7` برای رفع `RUSTSEC-2026-0626`) merged؛ #613 (`observe::last_bidirectional`) نیز merged | مانع قبلی audit از main رفع شده؛ وضعیت هر PR باز باید با CI همان head سنجیده شود |
 | صحت زمان/شواهد | #610 (future-dated health → unknown) merged؛ #611/#607/#609/#612 هنوز open | موارد باز مستقل‌اند و تا merge/CI دقیقاً همان وضعیت باز را دارند |

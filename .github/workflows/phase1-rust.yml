@@ -33,6 +33,14 @@ jobs:
         run: cargo +1.88.0 deny check licenses sources
       - name: Check formatting
         run: cargo +1.88.0 fmt --all -- --check
+      - name: Install nginx for Agent framing differential
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends nginx-core
+      - name: Run the Agent HTTP framing differential against nginx
+        env:
+          BAFT_NGINX_BIN: /usr/sbin/nginx
+        run: cargo +1.88.0 test --locked --bin baft-tunnel nginx_differential -- --ignored --nocapture
       - name: Run focused Rust tests
         run: cargo +1.88.0 test --locked --all-targets
       - name: Run Clippy
@@ -99,6 +107,7 @@ jobs:
           grep -q 'udp_relay::tests::the_operator_guide_example_names_the_fields_the_line_prints_in_order ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::ending_a_session_stops_its_reply_workers ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::datagrams_forge_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::udp_reverse_topology_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       - name: Prove the default test list has no carrier test
         run: |
@@ -167,6 +176,10 @@ jobs:
         run: cargo +1.88.0 build --locked --release
       - name: Record host systemd version
         run: systemctl --version | head -n 1
+      - name: Verify cross-root systemd drop-in precedence on disposable systemd 249
+        run: |
+          bash -n scripts/pki/test-systemd-dropin-precedence.sh
+          sudo bash scripts/pki/test-systemd-dropin-precedence.sh
       - name: Validate control-directory migration on real systemd (two active, one inactive)
         run: |
           bash -n scripts/pki/test-agent-control-migration-systemd.sh
@@ -182,6 +195,16 @@ jobs:
           "$RUNNER_TEMP/old-release/target/release/baft-tunnel" --version
           "$RUNNER_TEMP/old-release/target/release/baft-tunnel" --version | grep -q '0\.3\.0' ||
             { echo 'the N-1 artifact does not report v0.3.0' >&2; exit 1; }
+      - name: Validate the N-1 -> current upgrade/rollback identity and interruption drill
+        run: |
+          # Staged (--destdir), unprivileged drill: the N-1 node layout is written by the v0.3.0
+          # installer, then upgraded, rolled back and interrupted while both nodes carry a real
+          # byte-exact round trip on loopback. No systemd and no privileged network change.
+          bash -n scripts/test-upgrade-identity-cycle.sh
+          timeout 300 bash scripts/test-upgrade-identity-cycle.sh \
+            "$GITHUB_WORKSPACE/target/release/baft-tunnel" \
+            "$RUNNER_TEMP/old-release/target/release/baft-tunnel" \
+            "$RUNNER_TEMP/old-release/scripts"
       - name: Validate baseline LoadCredential= service lifecycle, upgrade and rollback
         run: |
           bash -n scripts/pki/test-systemd-baseline-lifecycle.sh
@@ -209,6 +232,10 @@ jobs:
           sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx
           sudo systemctl stop nginx 2>/dev/null || true
           sudo timeout 300 bash scripts/test-panel-https.sh
+      - name: Run the Agent HTTP framing differential against Ubuntu 22.04 nginx
+        env:
+          BAFT_NGINX_BIN: /usr/sbin/nginx
+        run: cargo +1.88.0 test --locked --bin baft-tunnel nginx_differential -- --ignored --nocapture
       - name: Test panel HTTPS with real certbot against local Pebble ACME test CAs (webroot challenge, issuance, install, re-run, validation-failure rollback)
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot
@@ -250,6 +277,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Validate CRL activation and stale-number replay on systemd 255
+        run: |
+          bash -n scripts/pki/test-crl-activation-systemd.sh
+          bash scripts/pki/test-crl-activation-systemd.sh
       - name: curl-pipe-bash survives apt and needrestart on Ubuntu 24.04, and panel HTTPS front end works on 24.04 nginx
         run: |
           bash -n scripts/test-pipe-install-2404.sh

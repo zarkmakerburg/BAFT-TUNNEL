@@ -82,13 +82,16 @@ assumptions:
      feature is not compiled" is an observed fact rather than an inference.
    - **Configured intent — the operator's files, read-only.** `profile.configured` and
      `adaptive.configured` come from the tunnel config the agent already loads. The switch comes
-     from the same read-only filesystem scan the helper performs (the instance unit, the template
-     unit, `/etc/systemd/system/{NAME.service.d,baft-tunnel@NAME.service.d}`), reported per source.
-     A source that cannot be read makes the configured switch `unknown`; two sources that both set
-     it make it `unknown` too, with `reason:"switch_set_in_multiple_sources"`, because which
-     assignment systemd applied is not the agent's to guess. No helper op and no new privilege is
-     added for this: the drop-ins are world-readable and the scan is the pure filesystem part of the
-     helper's existing check.
+     from the same read-only filesystem scan the helper performs across the complete systemd
+     system-unit search path in precedence order (including `system.control`, transient and
+     generator roots, persistent `/etc`/`/run` roots, and vendor roots), reported per source.
+     Drop-in resolution walks roots before instance/template directories within each root, so a
+     higher-priority root shadows a same-named lower-priority file. A directory-open or iterator
+     error, or any unreadable/non-regular effective source, makes the configured switch `unknown`;
+     two sources that both set it make it `unknown` too, with
+     `reason:"switch_set_in_multiple_sources"`, because which assignment systemd applied is not
+     the agent's to guess. No helper op and no new privilege is added for this: the scan is the pure
+     filesystem part of the helper's existing check.
    - **Build fact — `feature_compiled` from the agent's own compile-time constant.** This is the same
      constant ADR-0057 decision 3 already gates `enable`/`select` on, not a second capability check.
 
