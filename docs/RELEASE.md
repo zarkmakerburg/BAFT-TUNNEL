@@ -1,5 +1,26 @@
 # Release and signing
 
+## Local staging (reproducible)
+
+Before tagging, stage and verify the artifact package locally with `scripts/stage-release.sh`:
+
+```
+scripts/stage-release.sh [OUT_DIR] [TAG]
+```
+
+Environment variables:
+
+- `SKIP_BUILD=1` — reuse `target/release/baft-tunnel` instead of rebuilding.
+- `WITH_ENGINE=1` — also build and stage the pinned BAFT engine (requires Go).
+- `WITH_SBOM=1` — also generate a CycloneDX SBOM (requires `cargo-cyclonedx`).
+- `TAG` — release tag (default: `v<Cargo.toml version>`).
+
+The script verifies the glibc floor (host-aware: `GLIBC_FLOOR=HOST_LIMIT` is reported on hosts
+newer than Ubuntu 22.04; the 2.35 floor is enforced only when the host could have produced it),
+the datagram-plane ALPN `baft-udp-datagram/1`, smoke-installs the package into a staging root,
+generates `SHA256SUMS` and verifies every checksum. Two consecutive runs produce byte-identical
+tarballs. CI runs this as `.github/workflows/stage-release.yml` on Ubuntu 22.04 and 24.04.
+
 ## Trigger (one line)
 
 Create and push a version tag on a reviewed commit already contained in `main`:
