@@ -2743,10 +2743,16 @@ mod tests {
         // A deliberately invalid OpenSSL invocation must fail closed with a generic
         // status-only message: no command output (which may contain paths or key
         // material) may reach callers of the PKI helper.
-        let err = run_openssl(&[std::ffi::OsStr::new("version"), std::ffi::OsStr::new("-definitely-invalid-flag")])
-            .unwrap_err()
-            .to_string();
-        assert!(err.starts_with("OpenSSL operation failed with status"), "{err}");
+        let err = run_openssl(&[
+            std::ffi::OsStr::new("version"),
+            std::ffi::OsStr::new("-definitely-invalid-flag"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.starts_with("OpenSSL operation failed with status"),
+            "{err}"
+        );
         assert!(!err.contains("definitely-invalid"), "stderr leaked: {err}");
     }
 }
