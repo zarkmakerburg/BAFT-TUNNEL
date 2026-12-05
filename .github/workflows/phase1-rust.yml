@@ -109,6 +109,16 @@ jobs:
           grep -q 'udp_relay::tests::datagrams_forge_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::udp_reverse_topology_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
+      # The step above tees its output here. Without uploading it on failure, a red job reports only
+      # "exit code 101" and the failing test has to be found by re-running the suite blind.
+      - name: Upload the datagram relay test log when it fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        with:
+          name: udp-relay-tests-failed
+          path: udp-relay-tests.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Prove the default test list has no carrier test
         run: |
           if cargo +1.88.0 test --locked -- --list | grep -q 'udp_carrier'; then

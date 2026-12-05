@@ -3175,16 +3175,49 @@ mod tests {
         None
     }
 
+    /// The forward plane establishes its session on demand: the datagram that triggers it is
+    /// dropped and the receive loop is parked inside `connect_session` until the QUIC handshake
+    /// finishes (`src/udp_relay.rs:1383-1395`). Measuring before that point sees nothing at all,
+    /// and on a loaded runner or a lossy path the handshake outlives any fixed sleep — which is how
+    /// this suite failed once on `f2131ad`. Wait for a datagram to come back instead: the caller may
+    /// retry (the carrier itself never retransmits), and one echo proves a session and a flow exist.
+    async fn wait_until_the_plane_is_carrying(
+        pair: &SimulatedPair,
+        sentinel: u32,
+        size: usize,
+        budget: Duration,
+    ) {
+        let payload = loss_payload(sentinel, size);
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            if echo_once(pair, &payload, 1, Duration::from_millis(250))
+                .await
+                .is_some()
+            {
+                return;
+            }
+        }
+        panic!(
+            "the carrier never carried a datagram within {budget:?}: no session was established, so nothing could be measured"
+        );
+    }
+
     /// **SIMULATED.** Loss and jitter on the carrier path: a userspace relay on loopback drops one
     /// packet in three and delays one in four by 8 ms in each direction. What is asserted is what
     /// the plane promises for an unreliable, unordered plane: every datagram that survives arrives
     /// with its boundary and bytes intact, nothing is duplicated or retransmitted, and loss shows up
     /// as missing datagrams rather than a corrupted one. This is not a measurement of any real
     /// path and not LAB acceptance (ADR-0046 decision 16; P2).
+    ///
+    /// The burst is only sent once the plane is observably carrying (see the helper above) and the
+    /// collection ends when the path goes quiet rather than at a fixed instant, so the result does
+    /// not depend on how fast the machine establishes the session.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn simulated_loss_and_jitter_preserve_surviving_datagrams_exactly() {
         const SENT: u32 = 120;
         const SIZE: usize = 96;
+        /// Outside the measured range, so a duplicate of the readiness probe can be recognised.
+        const SENTINEL: u32 = u32::MAX;
         let pair = simulated_pair(
             "loss",
             Impairment {
@@ -3196,6 +3229,8 @@ mod tests {
         )
         .await;
 
+        wait_until_the_plane_is_carrying(&pair, SENTINEL, SIZE, Duration::from_secs(20)).await;
+
         for sequence in 0..SENT {
             pair.client
                 .send(&loss_payload(sequence, SIZE))
@@ -3206,8 +3241,19 @@ mod tests {
 
         let mut seen: HashMap<u32, Vec<u8>> = HashMap::new();
         let mut buffer = vec![0_u8; 4096];
-        let deadline = Instant::now() + Duration::from_millis(2_500);
-        while Instant::now() < deadline {
+        // Collect until the path has gone quiet after delivering something, so a slow machine is not
+        // punished for being slow. A plane that carries nothing never reaches that state and is
+        // failed after the hard cap instead of hanging.
+        let started = Instant::now();
+        let hard_deadline = started + Duration::from_secs(10);
+        let mut quiet_since = Instant::now();
+        while Instant::now() < hard_deadline {
+            if seen.is_empty() && started.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+            if !seen.is_empty() && quiet_since.elapsed() > Duration::from_millis(400) {
+                break;
+            }
             match tokio::time::timeout(Duration::from_millis(100), pair.client.recv(&mut buffer))
                 .await
             {
@@ -3215,6 +3261,11 @@ mod tests {
                     let payload = buffer[..read].to_vec();
                     let sequence =
                         u32::from_be_bytes(payload[..4].try_into().expect("4-byte prefix"));
+                    if sequence == SENTINEL {
+                        // The readiness probe, re-sent until it was echoed. Not part of the burst.
+                        continue;
+                    }
+                    quiet_since = Instant::now();
                     assert_eq!(
                         payload,
                         loss_payload(sequence, payload.len()),
@@ -3240,7 +3291,7 @@ mod tests {
         );
         assert!(
             !seen.is_empty(),
-            "no datagram survived a 33% simulated drop; the carrier is not moving application data"
+            "no datagram survived the simulated drop even though the plane had already carried one; the carrier is not moving application data"
         );
         assert!(
             seen.len() < SENT as usize,
