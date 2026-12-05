@@ -123,7 +123,9 @@ fn millis(v: &Value, key: &str) -> Option<f64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     Live,
-    Stale { age_s: u64 },
+    Stale {
+        age_s: u64,
+    },
     /// The recorded report is stamped ahead of the reader's clock: a backward clock step would
     /// otherwise make the saturating age zero and present a stale node as live.
     Future,
