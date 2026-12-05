@@ -5389,6 +5389,102 @@ mod tests {
         );
     }
 
+    /// S5 control-plane proof at the HTTP boundary: a request without a valid bearer token is
+    /// refused before any route runs, so nothing is queued for the root helper and no desired state
+    /// is written. The positive control at the end sends the same requests with the token and shows
+    /// they do reach their routes, so an empty control directory means "refused", not "this route
+    /// never writes anything".
+    #[tokio::test]
+    async fn unauthorized_requests_never_reach_a_mutating_route() {
+        async fn call_ctx(
+            ctx: Arc<Ctx>,
+            method: &str,
+            path: &str,
+            auth: Option<&str>,
+            body: &str,
+        ) -> u16 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(serve(listener, ctx));
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let mut req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nContent-Length: {}\r\n",
+                body.len()
+            );
+            if let Some(a) = auth {
+                req += &format!("Authorization: Bearer {a}\r\n");
+            }
+            s.write_all(format!("{req}\r\n{body}").as_bytes())
+                .await
+                .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            task.abort();
+            out[9..12].parse().unwrap()
+        }
+
+        let ctl = std::env::temp_dir().join(format!("baft-agent-authz-ctl-{}", std::process::id()));
+        let state =
+            std::env::temp_dir().join(format!("baft-agent-authz-state-{}", std::process::id()));
+        for dir in [&ctl, &state] {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let ctx = || {
+            Arc::new(
+                Ctx::new(sample(), TOKEN.into(), Some(state.clone()))
+                    .with_unit(Some("edge".into()), None)
+                    .with_pair_dir(ctl.clone()),
+            )
+        };
+
+        let requests: [(&str, &str, &str); 4] = [
+            (
+                "POST",
+                "/v1/fleet/hub/provision",
+                r#"{"hub_name":"hub-1","dial_san":"DNS:hub.example.test","listen":"127.0.0.1:18443"}"#,
+            ),
+            ("POST", "/v1/fleet/hub/restart", "{}"),
+            ("POST", "/v1/tunnel/remove", "{}"),
+            ("PUT", "/v1/desired", "{}"),
+        ];
+        for (method, path, body) in requests {
+            assert_eq!(
+                call_ctx(ctx(), method, path, None, body).await,
+                401,
+                "{method} {path} without a token"
+            );
+            assert_eq!(
+                call_ctx(ctx(), method, path, Some("wrong-token"), body).await,
+                401,
+                "{method} {path} with a wrong token"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&ctl).unwrap().count(),
+            0,
+            "an unauthorized request queued a root-helper request"
+        );
+        assert!(
+            !state.join("desired.json").exists(),
+            "an unauthorized request wrote desired state"
+        );
+
+        // Positive control: the same requests with the token reach their routes.
+        assert_eq!(
+            call_ctx(ctx(), "POST", "/v1/fleet/hub/restart", Some(TOKEN), "{}").await,
+            409,
+            "the restart route must be reachable, and refuse only because no Hub config is installed"
+        );
+        assert_ne!(
+            call_ctx(ctx(), "PUT", "/v1/desired", Some(TOKEN), "{}").await,
+            401,
+            "the desired-state route must be reachable with the token"
+        );
+        let _ = std::fs::remove_dir_all(&ctl);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
     #[test]
     fn hub_store_enrolls_only_the_exact_delivered_node_certificate() {
         let ctx = Ctx::with_config(None, TOKEN.to_owned(), None);
