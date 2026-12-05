@@ -206,10 +206,51 @@ curl -fs "http://$API/v1/health" >/dev/null || fail "Agent API did not recover a
 ss -ltnH | awk '{print $4}' | grep -qx "$LISTEN" || fail "Fleet Hub listener is not bound to the configured address"
 
 step "5 verify the Hub report listener rejects a client without a certificate"
-if timeout 5 openssl s_client -connect "$LISTEN" -servername localhost -CAfile /etc/baft-tunnel/fleet-ca/ca.crt -verify_return_error </dev/null >"$TMP/no-client-cert.log" 2>&1; then
-  grep -Eqi 'certificate required|peer did not return a certificate' "$TMP/no-client-cert.log" || fail "Hub accepted a client without a certificate"
-else
-  grep -Eqi 'certificate required|peer did not return a certificate' "$TMP/no-client-cert.log" || fail "Hub TLS failed for an unexpected reason: $(tail -n 8 "$TMP/no-client-cert.log" | tr '\n' ' ')"
+# The client's view of the handshake is not the server's verdict: under TLS 1.3 the server sends
+# CertificateRequest, the client answers with an empty certificate, and the server's fatal alert
+# can arrive after the client already considers the handshake finished. `openssl s_client` with
+# stdin closed exits at that point, so whether it exits non-zero (or even prints the alert) is a
+# scheduling race, not the Hub's behaviour. Prove the property instead: verify the server chain,
+# complete the handshake, then require that the connection carries no application data - the
+# handshake must fail, the first write or read must fail, or the read must end without bytes.
+if ! python3 - "$LISTEN" /etc/baft-tunnel/fleet-ca/ca.crt >"$TMP/no-client-cert.log" 2>&1 <<'PY'
+import socket, ssl, sys
+listen, cafile = sys.argv[1], sys.argv[2]
+host, port = listen.rsplit(":", 1)
+ctx = ssl.create_default_context(cafile=cafile)
+ctx.check_hostname = True
+try:
+    raw = socket.create_connection((host, int(port)), timeout=5)
+except OSError as error:
+    print(f"connect failed: {error}")
+    sys.exit(1)
+try:
+    tls = ctx.wrap_socket(raw, server_hostname="localhost")
+except ssl.SSLCertVerificationError as error:
+    print(f"Hub server certificate did not verify against the Fleet CA: {error}")
+    sys.exit(1)
+except ssl.SSLError as error:
+    # The server refused the connection because the client presented no certificate.
+    print(f"handshake refused without a client certificate: {error}")
+    sys.exit(0)
+except OSError as error:
+    print(f"handshake aborted without a client certificate: {error}")
+    sys.exit(0)
+try:
+    tls.sendall(b"GET /v1/report HTTP/1.0\r\n\r\n")
+    data = tls.recv(64)
+except (ssl.SSLError, OSError) as error:
+    print(f"connection aborted after the handshake: {error}")
+    sys.exit(0)
+if not data:
+    print("server closed the connection without serving a response")
+    sys.exit(0)
+print(f"Hub served {len(data)} bytes to a client without a certificate: {data!r}")
+sys.exit(1)
+PY
+then
+  fail "Hub report listener answered a client without a certificate: $(tr '\n' ' ' <"$TMP/no-client-cert.log")"
 fi
+cat "$TMP/no-client-cert.log"
 
 echo "FLEET_HUB_CREDENTIAL_SYSTEMD=PASS (root-generated Hub key, server-only certificate, no key in agent-readable files/results, per-instance LoadCredential, real systemd daemon-reload and restart, Fleet listener active, mandatory client certificate)"
