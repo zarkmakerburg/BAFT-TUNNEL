@@ -1,10 +1,11 @@
 # P2: Direct stall detection, rotation and soak (simulated path)
 
 **Status:** implemented 2026-12-05 as **simulated** tests against `main`
-`b5b8b50bb444df59eba02557c7b2c22ce5ef4075` (before this change). Every result here is labelled
-**SIMULATED** or **UNKNOWN**; none of it is LAB acceptance, path measurement or a Preview
-promotion. Reverse, UDP Reverse and Stream Resume stay **Preview**, and no Stable or
-Production-ready claim is made.
+`b5b8b50bb444df59eba02557c7b2c22ce5ef4075`, then **extended** on `main`
+`9eca58727a43c496293b0fcd3e93c445f742a197` with a latency/jitter/reset impairment mode and two more
+tests (§7). Every result here is labelled **SIMULATED** or **UNKNOWN**; none of it is LAB
+acceptance, path measurement or a Preview promotion. Reverse, UDP Reverse and Stream Resume stay
+**Preview**, and no Stable or Production-ready claim is made.
 
 **Related:** [ADR-0049](ADR-0049-direct-session-rotation.md) (make-before-break rotation),
 [ADR-0041](ADR-0041-transport-health-model.md) (health is not integrity),
@@ -21,6 +22,7 @@ The Direct transport's stall detection and session rotation are exercised end to
 | forward | carry bytes immediately (the control mode) |
 | stall | stop carrying bytes in both directions, with a small receive buffer so the sender's bytes stay unacknowledged |
 | trickle | carry every byte, about 100 KiB/s per direction — slow, always progressing |
+| impair | carry every byte with a fixed latency (3 ms) **plus a fresh 0-12 ms jitter draw per segment**, writing in 8 KiB pieces; `force_reset()` additionally tears down every carrier of the current generation at once, the observable effect of a path change (NAT rebinding, middlebox reset) |
 
 Ordinary TCP sockets only: no `CAP_NET_ADMIN`, no `CAP_NET_RAW`, no `tc`/`netem`/`iptables`/`sysctl`,
 no firewall, route or root helper change; the only socket option used is an unprivileged `SO_RCVBUF`
@@ -30,6 +32,8 @@ on the relay's own sockets.
 |---|---|---|---|
 | 1 | `direct_stall_is_detected_within_the_documented_bound_and_a_slow_path_survives` | a black-holed Direct path is declared dead and redialed inside the documented end-to-end window, while a 100 KiB/s trickling path on the same server completes round trips for the same period and is never redialed | **SIMULATED** |
 | 2 | `direct_rotation_and_stall_soak_is_bounded_and_payload_exact` | one stream open across several rotations loses, duplicates and reorders nothing; retired carrier connections are torn down; eight rotation cycles and two stall/recovery cycles complete with bounded descriptor, thread and memory growth | **SIMULATED** |
+| 3 | `direct_adverse_path_soak_recovers_and_stays_bounded` (§7) | latency + jitter + six forced carrier resets: a 2 MiB single write returns byte-exact (SHA-256), every completed record is exact, 20 further records are served after the resets stop, one carrier remains and descriptors/tasks stay bounded | **SIMULATED** |
+| 4 | `connections_queued_while_a_rotation_dials_are_served_and_the_drain_closes` (§7) | five connections opened while a rotation's replacement is dialing a frozen path are all served byte-exactly, and the retired carrier closes once their streams end instead of holding its whole drain budget | **SIMULATED** |
 
 Test 2 runs in a **separate process** (the test re-executes itself with `BAFT_DIRECT_SOAK_CHILD=1`),
 so `/proc/self/fd`, `/proc/self/task` and `/proc/self/statm` describe this work alone instead of a
@@ -106,6 +110,8 @@ paths or long-running (hour-scale) sessions.
 ```console
 cargo test --locked -- --exact tunnel::tests::direct_stall_is_detected_within_the_documented_bound_and_a_slow_path_survives --nocapture
 cargo test --locked -- --exact tunnel::tests::direct_rotation_and_stall_soak_is_bounded_and_payload_exact --nocapture
+cargo test --locked -- --exact tunnel::tests::direct_adverse_path_soak_recovers_and_stays_bounded --nocapture
+cargo test --locked -- --exact tunnel::tests::connections_queued_while_a_rotation_dials_are_served_and_the_drain_closes --nocapture
 ```
 
 The first takes about 42 s and the second about 96 s, both because they wait through the documented
@@ -117,4 +123,62 @@ The soak's isolated child can be inspected directly:
 
 ```console
 BAFT_DIRECT_SOAK_CHILD=1 target/debug/deps/baft_tunnel-* --exact tunnel::tests::direct_rotation_and_stall_soak_is_bounded_and_payload_exact --nocapture
+BAFT_DIRECT_ADVERSE_CHILD=1 target/debug/deps/baft_tunnel-* --exact tunnel::tests::direct_adverse_path_soak_recovers_and_stays_bounded --nocapture
 ```
+
+## 7. Extension on `9eca587`: latency, jitter, resets and the rotation handover
+
+The simulator gained a fourth mode (`impair`: constant 3 ms latency, a fresh 0-12 ms jitter draw per
+8 KiB segment, writes split into small pieces) and a generation counter that `force_reset()` bumps to
+close every carrier of the current generation at once. Two tests were added; both are **SIMULATED**.
+
+**`direct_adverse_path_soak_recovers_and_stays_bounded`** (isolated child, ~13 s locally):
+
+- one 2 MiB single write through the impaired path is compared by SHA-256 and must be byte-exact;
+- six forced carrier resets: a stream on the old carrier may end, but must end cleanly — a completed
+  record that came back altered fails the test;
+- after the resets stop, at least 20 further 4 KiB records must be served exactly;
+- one carrier must remain and descriptor/task/RSS growth must stay inside the same bounds as test 2.
+
+Observed locally (debug build, loopback):
+
+```
+DIRECT_ADVERSE_RESULT resets=6 records_after_resets=20 fd_baseline=21 fd_final=27 fd_growth=6
+task_baseline=6 task_final=6 task_growth=0 rss_baseline_kib=46724 rss_final_kib=52976 rss_growth_kib=6252
+```
+
+Sensitivity of the payload guard: a scaffold run that compared against a copy of the payload with one
+flipped byte failed with `a 2 MiB write came back truncated or altered`, so the digest assertion is
+live over the whole 2 MiB rather than vacuous. (Scaffolding is not part of the change.)
+
+**`connections_queued_while_a_rotation_dials_are_served_and_the_drain_closes`** (~4 s locally): the
+path is frozen so the next rotation's replacement dial cannot finish its handshake; five connections
+opened in that window must each complete a byte-exact echo, and once they end exactly one carrier must
+remain. It also measured the drain ceiling: with those streams still open the retired carrier stayed
+connected (`live == 2`) for over 12 s, and returned to one as soon as they were closed.
+
+### Findings
+
+| id | severity | finding | file:line | reproduced | disposition |
+|---|---|---|---|---|---|
+| P2-D1 | Low | `close_unserved_local` runs after **every** session turn, including a clean rotation that already has an authenticated replacement. A local connection queued in the instant between the rotate signal and that call is reset instead of being served by the replacement — the make-before-break window is not fully closed. | `src/tunnel.rs:1785` (`supervise_forward`) | **no** — the draining session keeps receiving from the queue while the replacement dials, so the window is sub-millisecond and did not open under the harness (five queued clients are all served). Reproducing it deterministically needs an injected scheduler. | recorded, **not fixed**: the 3-line candidate (skip the close when `outcome.is_ok() && replacement.is_some()`) is written down but unproven, and an unproven behaviour change does not belong in this pass. |
+| P2-D2 | Low (design) | A rotated-out session keeps its carrier open while a stream it accepted *before* handover is still alive; the budget is `ROTATE_DRAIN_TIMEOUT` (120 s) against `STREAM_DRAIN_TIMEOUT` (10 s). | `src/tunnel.rs:50`, `1298-1319` (`drain_rotated_session`) | observed (`live == 2` for >12 s with an open stream, back to 1 once it closed) | recorded, unchanged: this is make-before-break working as designed; the long budget only delays carrier release for a stream whose client has gone quiet. |
+
+No defect was found in stall detection, in rotation payload integrity or in the reset/recovery path:
+those paths behave as documented and the new tests pin them.
+
+### What the impairment mode still cannot establish (UNKNOWN)
+
+- **Real packet loss.** A userspace TCP relay cannot drop an in-flight segment; it can only stop
+  carrying (which the earlier stall mode covers) or reset the carrier (which `force_reset` covers).
+  Loss that leads to retransmission and a 20 s `TCP_USER_TIMEOUT` event needs a packet-level shaper —
+  the two-host LAB, or privileged netem, which the mission forbids.
+- **Reordering.** A byte stream cannot be reordered without corrupting it; reordering is a
+  packet-level property and is **UNKNOWN** here.
+- **PMTU / oversized datagram behaviour.** The 2 MiB write proves framing and reassembly integrity,
+  not path MTU discovery. A real black hole (ICMP "fragmentation needed" suppressed) is **UNKNOWN**.
+- **Real NAT rebinding.** `force_reset` emulates an abrupt path change, not a 5-tuple change on a live
+  session; the real behaviour is **UNKNOWN** until the LAB records it.
+- **Hour-scale soak, production RSS, the `baft` engine, multi-link failover interleaved with rotation,
+  Reverse, UDP Reverse and Stream Resume.** Not exercised. Nothing in this document is LAB
+  acceptance, and no transport tuple becomes `measured` because of it.
