@@ -224,20 +224,7 @@ jobs:
       - name: Validate Fleet Hub provisioning and per-instance LoadCredential on real systemd
         run: |
           bash -n scripts/pki/test-fleet-hub-provision-systemd.sh
-          # TEMPORARY REPRODUCTION ONLY - not for merge.
-          for i in $(seq 1 100); do
-            echo "=== fleet-hub sample $i/100 start $(date -u +%H:%M:%S)"
-            start=$(date +%s)
-            if sudo timeout 300 bash scripts/pki/test-fleet-hub-provision-systemd.sh "$GITHUB_WORKSPACE/target/release/baft-tunnel"; then
-              echo "=== fleet-hub sample $i/100 PASS $(( $(date +%s) - start ))s"
-            else
-              echo "=== fleet-hub sample $i/100 FAIL $(( $(date +%s) - start ))s"
-              systemctl list-units --failed --no-pager || true
-              systemctl list-unit-files 'baft-tunnel*' --no-pager || true
-              echo "::error::fleet-hub repro sample $i failed"
-              exit 1
-            fi
-          done
+          sudo timeout 300 bash scripts/pki/test-fleet-hub-provision-systemd.sh "$GITHUB_WORKSPACE/target/release/baft-tunnel"
       - name: Test panel HTTPS front end on Ubuntu 22.04 nginx (own-CA issuance, auth pass-through, idempotence, rollback; certbot and systemctl shimmed)
         run: |
           bash -n scripts/panel-https.sh scripts/test-panel-https.sh
