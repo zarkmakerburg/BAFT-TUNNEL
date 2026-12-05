@@ -195,6 +195,16 @@ jobs:
           "$RUNNER_TEMP/old-release/target/release/baft-tunnel" --version
           "$RUNNER_TEMP/old-release/target/release/baft-tunnel" --version | grep -q '0\.3\.0' ||
             { echo 'the N-1 artifact does not report v0.3.0' >&2; exit 1; }
+      - name: Validate the N-1 -> current upgrade/rollback identity and interruption drill
+        run: |
+          # Staged (--destdir), unprivileged drill: the N-1 node layout is written by the v0.3.0
+          # installer, then upgraded, rolled back and interrupted while both nodes carry a real
+          # byte-exact round trip on loopback. No systemd and no privileged network change.
+          bash -n scripts/test-upgrade-identity-cycle.sh
+          timeout 300 bash scripts/test-upgrade-identity-cycle.sh \
+            "$GITHUB_WORKSPACE/target/release/baft-tunnel" \
+            "$RUNNER_TEMP/old-release/target/release/baft-tunnel" \
+            "$RUNNER_TEMP/old-release/scripts"
       - name: Validate baseline LoadCredential= service lifecycle, upgrade and rollback
         run: |
           bash -n scripts/pki/test-systemd-baseline-lifecycle.sh
