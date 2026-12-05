@@ -2359,7 +2359,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     /// A flow whose target keeps replying must survive idle expiry: `expire_flows` runs on every
     /// arriving datagram and must count reply traffic as activity. The client stays quiet for
     /// longer than `flow_idle` while the target streams; a second flow's datagram then runs the

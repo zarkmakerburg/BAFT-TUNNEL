@@ -1795,7 +1795,9 @@ mod tests {
             target: String::new(),
             remote: "203.0.113.7:9443".to_string(),
         });
-        assert!(validate_udp_plane(&udp_fwd, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+        assert!(
+            validate_udp_plane(&udp_fwd, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok()
+        );
     }
 
     #[cfg(feature = "udp-carrier")]
@@ -1813,14 +1815,24 @@ mod tests {
             target: String::new(),
             remote: String::new(),
         });
-        assert!(validate_udp_serve(&no_target, ConnectionDirection::Reverse, EngineKind::TcpTls).is_err());
+        assert!(
+            validate_udp_serve(&no_target, ConnectionDirection::Reverse, EngineKind::TcpTls)
+                .is_err()
+        );
         // Remote on serve side rejected (socket split).
         let with_remote = Some(UdpSettings {
             listen: "0.0.0.0:9443".to_string(),
             target: "127.0.0.1:8080".to_string(),
             remote: "203.0.113.7:9443".to_string(),
         });
-        assert!(validate_udp_serve(&with_remote, ConnectionDirection::Reverse, EngineKind::TcpTls).is_err());
+        assert!(
+            validate_udp_serve(
+                &with_remote,
+                ConnectionDirection::Reverse,
+                EngineKind::TcpTls
+            )
+            .is_err()
+        );
     }
 
     #[cfg(feature = "udp-carrier")]
@@ -1831,21 +1843,40 @@ mod tests {
             target: String::new(),
             remote: "203.0.113.7:9443".to_string(),
         });
-        assert!(validate_udp_forward(&udp, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_ok());
+        assert!(
+            validate_udp_forward(&udp, ConnectionDirection::Reverse, EngineKind::TcpTls, true)
+                .is_ok()
+        );
         // Missing remote rejected.
         let no_remote = Some(UdpSettings {
             listen: "127.0.0.1:9443".to_string(),
             target: String::new(),
             remote: String::new(),
         });
-        assert!(validate_udp_forward(&no_remote, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_err());
+        assert!(
+            validate_udp_forward(
+                &no_remote,
+                ConnectionDirection::Reverse,
+                EngineKind::TcpTls,
+                true
+            )
+            .is_err()
+        );
         // Target on forward side rejected (socket split: no target socket on service side).
         let with_target = Some(UdpSettings {
             listen: "127.0.0.1:9443".to_string(),
             target: "127.0.0.1:8080".to_string(),
             remote: "203.0.113.7:9443".to_string(),
         });
-        assert!(validate_udp_forward(&with_target, ConnectionDirection::Reverse, EngineKind::TcpTls, true).is_err());
+        assert!(
+            validate_udp_forward(
+                &with_target,
+                ConnectionDirection::Reverse,
+                EngineKind::TcpTls,
+                true
+            )
+            .is_err()
+        );
     }
 
     #[cfg(feature = "udp-carrier")]
@@ -1856,7 +1887,9 @@ mod tests {
             target: "127.0.0.1:8080".to_string(),
             remote: String::new(),
         });
-        assert!(validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::NoiseTcp).is_err());
+        assert!(
+            validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::NoiseTcp).is_err()
+        );
         assert!(validate_udp_plane(&udp, ConnectionDirection::Reverse, EngineKind::Baft).is_err());
     }
 
@@ -1872,7 +1905,8 @@ mod tests {
         assert!(validate_udp_plane(&udp, ConnectionDirection::Direct, EngineKind::TcpTls).is_ok());
         assert!(validate_udp_serve(&udp, ConnectionDirection::Direct, EngineKind::TcpTls).is_ok());
         // None is always ok.
-        assert!(validate_udp_plane(&None, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok());
+        assert!(
+            validate_udp_plane(&None, ConnectionDirection::Reverse, EngineKind::TcpTls).is_ok()
+        );
     }
-
 }
