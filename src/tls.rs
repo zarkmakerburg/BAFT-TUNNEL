@@ -1561,4 +1561,175 @@ pub(crate) mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// S5 control-plane proof, end to end: a Member certificate the Fleet CA has revoked is refused
+    /// at the running Hub's TLS boundary — before any HTTP request is exchanged, so no acceptance
+    /// rule can run — and the attempt leaves the inventory exactly as it was. The control assertions
+    /// show the refusal is about that certificate and not a broken listener or CRL: the refreshed
+    /// CRL loads and a still-valid Member still completes the handshake against the same listener.
+    #[tokio::test]
+    async fn revoked_member_is_refused_by_the_live_hub_and_the_inventory_is_unchanged() {
+        use crate::fleet::Hub;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        /// One report attempt. `Ok(status)` means the TLS session completed and the Hub answered;
+        /// `Err` means the connection did not reach the Hub's HTTP layer at all.
+        async fn report(
+            address: std::net::SocketAddr,
+            ca: &Path,
+            crl: &Path,
+            cert: &Path,
+            key: &Path,
+            tls_name: &str,
+            seq: u64,
+        ) -> Result<u16> {
+            let config = client_config(ca, crl, cert, key)?;
+            let tcp = tokio::net::TcpStream::connect(address).await?;
+            let mut tls = timeout(
+                StdDuration::from_secs(5),
+                connector(config).connect(server_name(tls_name)?, tcp),
+            )
+            .await
+            .context("Hub handshake timed out")??;
+            let body = format!(r#"{{"schema":"node.status.v1","seq":{seq},"instances":[]}}"#);
+            let head = format!(
+                "POST {} HTTP/1.1\r\nHost: hub\r\nContent-Length: {}\r\n\r\n",
+                crate::fleet_hub::REPORT_PATH,
+                body.len()
+            );
+            tls.write_all(head.as_bytes()).await?;
+            tls.write_all(body.as_bytes()).await?;
+            let mut out = Vec::new();
+            let _ = tls.read_to_end(&mut out).await;
+            String::from_utf8_lossy(&out)
+                .split(' ')
+                .nth(1)
+                .and_then(|code| code.parse::<u16>().ok())
+                .context("no HTTP status from the Hub")
+        }
+
+        async fn handshake_succeeds(
+            address: std::net::SocketAddr,
+            ca: &Path,
+            crl: &Path,
+            cert: &Path,
+            key: &Path,
+            tls_name: &str,
+        ) -> bool {
+            let Ok(config) = client_config(ca, crl, cert, key) else {
+                return false;
+            };
+            let Ok(tcp) = tokio::net::TcpStream::connect(address).await else {
+                return false;
+            };
+            matches!(
+                timeout(
+                    StdDuration::from_secs(5),
+                    connector(config).connect(server_name(tls_name).unwrap(), tcp)
+                )
+                .await,
+                Ok(Ok(_))
+            )
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "baft-hub-revocation-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ca_dir = dir.join("fleet-ca");
+        crate::fleet_ca::create(&ca_dir, "BAFT Fleet CA").unwrap();
+        let ca = ca_dir.join("ca.crt");
+        let crl = ca_dir.join("ca.crl");
+        let tls_name = "hub-1.fleet.baft.invalid";
+
+        let (hub_key, hub_csr) = fleet_key_csr(&dir, "hub-1");
+        let hub_cert = dir.join("hub.crt");
+        fs::write(
+            &hub_cert,
+            crate::fleet_ca::sign_hub(&ca_dir, "hub-1", &hub_csr).unwrap(),
+        )
+        .unwrap();
+
+        let (revoked_key, revoked_csr) = fleet_key_csr(&dir, "node-revoked");
+        let revoked_pem = crate::fleet_ca::sign(&ca_dir, "node-revoked", &revoked_csr).unwrap();
+        let revoked_cert = dir.join("node-revoked.crt");
+        fs::write(&revoked_cert, &revoked_pem).unwrap();
+
+        let (keeper_key, keeper_csr) = fleet_key_csr(&dir, "node-keeper");
+        let keeper_pem = crate::fleet_ca::sign(&ca_dir, "node-keeper", &keeper_csr).unwrap();
+        let keeper_cert = dir.join("node-keeper.crt");
+        fs::write(&keeper_cert, &keeper_pem).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let hub = Arc::new(Mutex::new(Hub::default()));
+        let acceptor = Arc::new(ReloadingAcceptor::new(&ca, &crl, &hub_cert, &hub_key).unwrap());
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(crate::fleet_hub::serve(
+            listener,
+            acceptor,
+            hub.clone(),
+            stop_rx,
+        ));
+
+        // Before revocation the Member is accepted and its first sequence is recorded.
+        assert_eq!(
+            report(address, &ca, &crl, &revoked_cert, &revoked_key, tls_name, 1)
+                .await
+                .unwrap(),
+            204
+        );
+        assert_eq!(
+            hub.lock()
+                .unwrap()
+                .nodes()
+                .find(|node| node.node_id == "node-revoked")
+                .expect("the accepted report must create a row")
+                .last_seq,
+            1
+        );
+
+        // Revoke it and activate the refreshed CRL on disk; the listener reloads it per connection.
+        let refreshed = crate::fleet_ca::revoke(&ca_dir, &revoked_pem).unwrap();
+        fs::write(&crl, refreshed).unwrap();
+
+        let refused = report(address, &ca, &crl, &revoked_cert, &revoked_key, tls_name, 2).await;
+        assert!(
+            refused.is_err(),
+            "a revoked Member must be refused before the Hub's rules run: {refused:?}"
+        );
+
+        // Control: the refreshed CRL loads and a still-valid Member still completes the handshake.
+        assert!(
+            handshake_succeeds(address, &ca, &crl, &keeper_cert, &keeper_key, tls_name).await,
+            "a non-revoked Member must still reach the Hub after the CRL refresh"
+        );
+
+        {
+            let hub = hub.lock().unwrap();
+            assert_eq!(
+                hub.nodes()
+                    .find(|node| node.node_id == "node-revoked")
+                    .expect("the refused attempt must not delete the row either")
+                    .last_seq,
+                1,
+                "a refused report must not advance the inventory"
+            );
+            assert!(
+                hub.nodes().all(|node| node.node_id != "node-keeper"),
+                "a handshake that sent no report must not create a row"
+            );
+        }
+
+        drop(stop);
+        let _ = server.await;
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
