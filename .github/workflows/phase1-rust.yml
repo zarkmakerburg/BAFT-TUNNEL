@@ -108,6 +108,18 @@ jobs:
           grep -q 'udp_relay::tests::ending_a_session_stops_its_reply_workers ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::datagrams_forge_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::udp_reverse_topology_end_to_end_over_real_sockets ... ok' udp-relay-tests.log
+          # The simulated adverse-path cases (loss rates, reordering, duplicates, mid-burst rebind,
+          # outage recovery) are named too: a renamed or filtered-out test must fail this step rather
+          # than leave the P2 conditions unexercised while the suite still prints "ok".
+          grep -q 'udp_relay::tests::simulated_loss_and_jitter_preserve_surviving_datagrams_exactly ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_loss_rates_scale_delivery_and_never_corrupt_a_survivor ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_reordering_delivers_every_datagram_exactly_once ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_duplicate_delivery_never_reaches_the_application_twice ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_nat_rebind_mid_burst_keeps_the_flow_carrying ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_outage_recovery_keeps_the_session_and_resources_bounded ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_nat_rebinding_keeps_the_authenticated_session_and_flow ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_path_mtu_black_hole_never_truncates_and_small_datagrams_survive ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_path_below_the_quic_minimum_fails_closed ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       # The step above tees its output here. Without uploading it on failure, a red job reports only
       # "exit code 101" and the failing test has to be found by re-running the suite blind.
