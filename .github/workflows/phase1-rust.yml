@@ -225,13 +225,13 @@ jobs:
         run: |
           bash -n scripts/pki/test-fleet-hub-provision-systemd.sh
           # TEMPORARY REPRODUCTION ONLY - not for merge.
-          for i in $(seq 1 20); do
-            echo "=== fleet-hub sample $i/20 start $(date -u +%H:%M:%S)"
+          for i in $(seq 1 100); do
+            echo "=== fleet-hub sample $i/100 start $(date -u +%H:%M:%S)"
             start=$(date +%s)
             if sudo timeout 300 bash scripts/pki/test-fleet-hub-provision-systemd.sh "$GITHUB_WORKSPACE/target/release/baft-tunnel"; then
-              echo "=== fleet-hub sample $i/20 PASS $(( $(date +%s) - start ))s"
+              echo "=== fleet-hub sample $i/100 PASS $(( $(date +%s) - start ))s"
             else
-              echo "=== fleet-hub sample $i/20 FAIL $(( $(date +%s) - start ))s"
+              echo "=== fleet-hub sample $i/100 FAIL $(( $(date +%s) - start ))s"
               systemctl list-units --failed --no-pager || true
               systemctl list-unit-files 'baft-tunnel*' --no-pager || true
               echo "::error::fleet-hub repro sample $i failed"
