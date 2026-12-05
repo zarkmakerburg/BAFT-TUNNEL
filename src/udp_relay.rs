@@ -2847,6 +2847,13 @@ mod tests {
         /// Drop any datagram larger than this many bytes (0 applies no limit), which is what a path
         /// whose MTU is below the sender's assumption does silently.
         max_packet: usize,
+        /// Send one packet in every N twice (0 sends nothing twice): a network that re-delivers a
+        /// packet must never make the application see the same datagram twice.
+        duplicate_every: u64,
+        /// Spread delivery over 0..=N ms (0 sends at once), derived from the packet index so a fast
+        /// sender's packets overtake each other — reordering, which a real path produces and which
+        /// the plane must absorb without losing boundaries or bytes.
+        jitter_millis: u64,
     }
 
     /// The simulated path's mutable behaviour and its counters, so a test can change the path
@@ -2857,8 +2864,13 @@ mod tests {
         delay_every: AtomicU64,
         delay_millis: AtomicU64,
         max_packet: AtomicUsize,
+        duplicate_every: AtomicU64,
+        jitter_millis: AtomicU64,
+        /// Set while the path carries nothing at all: a total outage, not a slow one.
+        blackhole: std::sync::atomic::AtomicBool,
         dropped: AtomicU64,
         forwarded: AtomicU64,
+        duplicated: AtomicU64,
         rebinds: AtomicU64,
     }
 
@@ -2883,6 +2895,8 @@ mod tests {
                 delay_every: AtomicU64::new(impairment.delay_every),
                 delay_millis: AtomicU64::new(impairment.delay.as_millis() as u64),
                 max_packet: AtomicUsize::new(impairment.max_packet),
+                duplicate_every: AtomicU64::new(impairment.duplicate_every),
+                jitter_millis: AtomicU64::new(impairment.jitter_millis),
                 ..Default::default()
             });
             let rebind = Arc::new(tokio::sync::Notify::new());
@@ -2901,14 +2915,33 @@ mod tests {
             self.rebind.notify_one();
         }
 
+        /// Start or stop dropping one packet in `every` (0 keeps every packet) while the session is
+        /// already up, so a test measures loss on an established flow instead of losing handshake
+        /// packets and measuring whether a handshake can complete.
+        fn set_drop_every(&self, every: u64) {
+            self.state.drop_every.store(every, Ordering::SeqCst);
+        }
+
         /// Stop carrying datagrams larger than `bytes`, the way a path whose MTU is smaller than the
         /// sender assumes silently drops them.
         fn limit_packets_to(&self, bytes: usize) {
             self.state.max_packet.store(bytes, Ordering::SeqCst);
         }
 
+        /// Carry nothing at all while set, then carry everything again: a path that goes away and
+        /// comes back, which is what a roaming client or a flapping middlebox produces.
+        fn blackhole(&self, on: bool) {
+            self.state
+                .blackhole
+                .store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+
         fn dropped(&self) -> u64 {
             self.state.dropped.load(Ordering::Relaxed)
+        }
+
+        fn duplicated(&self) -> u64 {
+            self.state.duplicated.load(Ordering::Relaxed)
         }
 
         fn forwarded(&self) -> u64 {
@@ -2929,12 +2962,20 @@ mod tests {
         state: Arc<SimulatedPathState>,
         rebind: Arc<tokio::sync::Notify>,
     ) {
-        let first = tokio::net::UdpSocket::bind("127.0.0.1:0")
-            .await
-            .expect("bind the far side of the simulated path");
-        let second = tokio::net::UdpSocket::bind("127.0.0.1:0")
-            .await
-            .expect("bind the alternate far side of the simulated path");
+        // Shared so a delayed packet can be sent from its own task: sleeping inside the receive
+        // loop would hold every packet behind it and a delayed packet could never overtake a later
+        // one, so the paths below would never reorder anything.
+        let near = Arc::new(near);
+        let first = Arc::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("bind the far side of the simulated path"),
+        );
+        let second = Arc::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("bind the alternate far side of the simulated path"),
+        );
         let mut near_buffer = vec![0_u8; 65_536];
         let mut first_buffer = vec![0_u8; 65_536];
         let mut second_buffer = vec![0_u8; 65_536];
@@ -2953,8 +2994,13 @@ mod tests {
                     Ok((read, from)) => {
                         near_peer = Some(from);
                         near_index += 1;
-                        let far = if use_second { &second } else { &first };
-                        carry(far, destination, &near_buffer[..read], &state, near_index).await;
+                        let far = if use_second {
+                            Arc::clone(&second)
+                        } else {
+                            Arc::clone(&first)
+                        };
+                        carry(far, destination, &near_buffer[..read], state.clone(), near_index)
+                            .await;
                     }
                     Err(_) => return,
                 },
@@ -2962,7 +3008,14 @@ mod tests {
                     Ok((read, from)) if from == destination => {
                         far_index += 1;
                         if let Some(peer) = near_peer {
-                            carry(&near, peer, &first_buffer[..read], &state, far_index).await;
+                            carry(
+                                Arc::clone(&near),
+                                peer,
+                                &first_buffer[..read],
+                                state.clone(),
+                                far_index,
+                            )
+                            .await;
                         }
                     }
                     Ok(_) => {}
@@ -2972,7 +3025,14 @@ mod tests {
                     Ok((read, from)) if from == destination => {
                         far_index += 1;
                         if let Some(peer) = near_peer {
-                            carry(&near, peer, &second_buffer[..read], &state, far_index).await;
+                            carry(
+                                Arc::clone(&near),
+                                peer,
+                                &second_buffer[..read],
+                                state.clone(),
+                                far_index,
+                            )
+                            .await;
                         }
                     }
                     Ok(_) => {}
@@ -2983,13 +3043,20 @@ mod tests {
     }
 
     /// Apply the path's current impairment to one packet and pass it on if it survives.
+    ///
+    /// A packet that has to wait is handed to its own task, so a later packet that does not wait
+    /// overtakes it: that is what makes the delayed and jittered paths reorder, as a real one does.
     async fn carry(
-        out: &tokio::net::UdpSocket,
+        out: Arc<tokio::net::UdpSocket>,
         destination: SocketAddr,
         bytes: &[u8],
-        state: &SimulatedPathState,
+        state: Arc<SimulatedPathState>,
         index: u64,
     ) {
+        if state.blackhole.load(Ordering::Relaxed) {
+            state.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let limit = state.max_packet.load(Ordering::Relaxed);
         if limit != 0 && bytes.len() > limit {
             state.dropped.fetch_add(1, Ordering::Relaxed);
@@ -3001,12 +3068,40 @@ mod tests {
             return;
         }
         let delay_every = state.delay_every.load(Ordering::Relaxed);
-        if delay_every != 0 && index % delay_every == 0 {
-            let millis = state.delay_millis.load(Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_millis(millis)).await;
+        let delay = if delay_every != 0 && index % delay_every == 0 {
+            state.delay_millis.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let jitter = state.jitter_millis.load(Ordering::Relaxed);
+        let spread = if jitter == 0 {
+            0
+        } else {
+            (index.wrapping_mul(2_654_435_761) % 97) * jitter / 96
+        };
+        let duplicate_every = state.duplicate_every.load(Ordering::Relaxed);
+        let copies = if duplicate_every != 0 && index % duplicate_every == 0 {
+            state.duplicated.fetch_add(1, Ordering::Relaxed);
+            2
+        } else {
+            1
+        };
+        let wait = delay.max(spread);
+        if wait == 0 {
+            for _ in 0..copies {
+                let _ = out.send_to(bytes, destination).await;
+                state.forwarded.fetch_add(1, Ordering::Relaxed);
+            }
+        } else {
+            let owned = bytes.to_vec();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                for _ in 0..copies {
+                    let _ = out.send_to(&owned, destination).await;
+                    state.forwarded.fetch_add(1, Ordering::Relaxed);
+                }
+            });
         }
-        let _ = out.send_to(bytes, destination).await;
-        state.forwarded.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A serving plane, a forwarding plane whose carrier path is the simulated relay, and an echo
@@ -3224,7 +3319,7 @@ mod tests {
                 drop_every: 3,
                 delay_every: 4,
                 delay: Duration::from_millis(8),
-                max_packet: 0,
+                ..Default::default()
             },
         )
         .await;
@@ -3302,6 +3397,438 @@ mod tests {
         assert!(
             forwarded > 0 && received >= forwarded,
             "the serving plane read {received} datagrams and forwarded {forwarded}: it cannot forward more than it read"
+        );
+        pair.stop().await;
+    }
+
+    /// Send `count` numbered datagrams `size` bytes each, one per millisecond, then collect echoes
+    /// until the path has gone quiet after delivering something. Returns the arrival order and every
+    /// payload by sequence number; the readiness sentinel is filtered out. A duplicate is a failure
+    /// here, and a survivor that is not byte-exact is a failure too.
+    async fn burst_and_collect(
+        pair: &SimulatedPair,
+        count: u32,
+        size: usize,
+        cap: Duration,
+    ) -> (Vec<u32>, HashMap<u32, Vec<u8>>) {
+        for sequence in 0..count {
+            pair.client
+                .send(&loss_payload(sequence, size))
+                .await
+                .expect("send");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        collect_echoes(pair, cap).await
+    }
+
+    /// Collect echoes until the path has gone quiet after delivering something, or `cap` passes.
+    async fn collect_echoes(
+        pair: &SimulatedPair,
+        cap: Duration,
+    ) -> (Vec<u32>, HashMap<u32, Vec<u8>>) {
+        /// Outside the measured range, so a re-echoed readiness probe can be recognised.
+        const SENTINEL: u32 = u32::MAX;
+        let mut order: Vec<u32> = Vec::new();
+        let mut seen: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut buffer = vec![0_u8; 4096];
+        let started = Instant::now();
+        let hard_deadline = started + cap.max(Duration::from_secs(10));
+        let mut quiet_since = Instant::now();
+        while Instant::now() < hard_deadline {
+            if seen.is_empty() && started.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+            if !seen.is_empty() && quiet_since.elapsed() > Duration::from_millis(400) {
+                break;
+            }
+            match tokio::time::timeout(Duration::from_millis(100), pair.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => {
+                    let payload = buffer[..read].to_vec();
+                    assert!(
+                        payload.len() >= 4,
+                        "a {}-byte datagram cannot carry the sequence prefix these tests write",
+                        payload.len()
+                    );
+                    let sequence =
+                        u32::from_be_bytes(payload[..4].try_into().expect("4-byte prefix"));
+                    if sequence == SENTINEL {
+                        continue;
+                    }
+                    quiet_since = Instant::now();
+                    assert_eq!(
+                        payload,
+                        loss_payload(sequence, payload.len()),
+                        "a datagram that survived the simulated path must arrive byte-exact"
+                    );
+                    assert!(
+                        seen.insert(sequence, payload).is_none(),
+                        "sequence {sequence} arrived twice: the plane surfaced a re-delivered packet to the application"
+                    );
+                    order.push(sequence);
+                }
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+        (order, seen)
+    }
+
+    /// Open file descriptors, a leak signal across repeated cycles (Linux only).
+    #[cfg(target_os = "linux")]
+    fn open_fds() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn open_fds() -> usize {
+        0
+    }
+    /// Live threads/tasks in this process, a leak signal for spawned relay and plane tasks.
+    #[cfg(target_os = "linux")]
+    fn live_tasks() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn live_tasks() -> usize {
+        0
+    }
+
+    /// **SIMULATED.** Loss at several rates on the carrier path, with a real multi-packet workload:
+    /// one packet in ten, one in three and one in two, each measured on its own pair. What is
+    /// asserted is the plane's contract for an unreliable path — a survivor is byte-exact and never
+    /// duplicated, loss shows up as missing datagrams — and that a tighter path delivers less, so the
+    /// drop is really reaching the carrier rather than being absorbed somewhere above it. This is
+    /// loopback simulation, not a path measurement and not LAB acceptance (ADR-0046 decision 16).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_loss_rates_scale_delivery_and_never_corrupt_a_survivor() {
+        const SENT: u32 = 160;
+        const SIZE: usize = 96;
+        // The session is established first and the loss applied to it afterwards, which is the
+        // condition a real client meets: loss on an established flow, not a handshake under loss.
+        //
+        // How much of a burst survives is not asserted beyond the mildest rate: a datagram crosses
+        // three dropping legs, and at the harsher rates the connection's congestion window collapses
+        // too, so the surviving fraction measures QUIC's congestion control on this host rather than
+        // the plane's contract. What the contract fixes — and what is asserted at every rate — is
+        // that a survivor is byte-exact and never duplicated, that loss really reaches the carrier,
+        // and that the flow carries again as soon as the path stops dropping.
+        let rates: [(u64, Option<usize>); 3] = [(10, Some(50)), (3, None), (2, None)];
+        for (drop_every, floor) in rates {
+            let pair = simulated_pair(&format!("loss-{drop_every}"), Impairment::default()).await;
+            wait_until_the_plane_is_carrying(&pair, u32::MAX - 1, SIZE, Duration::from_secs(20))
+                .await;
+            pair.path.set_drop_every(drop_every);
+
+            let (_, seen) = burst_and_collect(&pair, SENT, SIZE, Duration::from_secs(10)).await;
+            assert!(
+                pair.path.dropped() > 0,
+                "the path dropped nothing although it was told to drop one packet in {drop_every}"
+            );
+            assert!(
+                seen.len() < SENT as usize,
+                "all {SENT} application datagrams arrived although the path dropped one packet in {drop_every}: the loss is not reaching the carrier"
+            );
+            let percent = seen.len() * 100 / SENT as usize;
+            if let Some(floor) = floor {
+                assert!(
+                    percent >= floor,
+                    "only {percent}% of {SENT} datagrams survived a one-in-{drop_every} drop, below the {floor}% floor: loss is costing far more than the three dropping legs explain"
+                );
+            }
+            let received = pair.serve.received.load(Ordering::Relaxed);
+            let forwarded = pair.serve.forwarded.load(Ordering::Relaxed);
+            assert!(
+                forwarded > 0 && received >= forwarded,
+                "the serving plane read {received} datagrams and forwarded {forwarded}: it cannot forward more than it read"
+            );
+            println!(
+                "UDP_SIM_LOSS drop_every={drop_every} sent={SENT} delivered={} percent={percent} path_dropped={} path_forwarded={}",
+                seen.len(),
+                pair.path.dropped(),
+                pair.path.forwarded()
+            );
+            // The path stops dropping: the same flow must carry again without a new session. A
+            // carrier that gives up on loss would leave this silent.
+            pair.path.set_drop_every(0);
+            let probe = loss_payload(9_000 + drop_every as u32, SIZE);
+            assert!(
+                echo_once(&pair, &probe, 40, Duration::from_millis(250))
+                    .await
+                    .is_some(),
+                "the flow never carried again after a one-in-{drop_every} path stopped dropping: loss leaves the session wedged instead of recovering"
+            );
+            assert_eq!(
+                pair.peers.lock().expect("peers").len(),
+                1,
+                "a second peer appeared after loss cleared: the plane re-established the session instead of recovering it"
+            );
+            pair.stop().await;
+        }
+    }
+
+    /// **SIMULATED.** Reordering: the path spreads each packet's delivery over 0..=25 ms, derived from
+    /// the packet index, so a fast sender's datagrams overtake each other. Every datagram must still
+    /// arrive exactly once with its boundary intact, and the test fails if the path never actually
+    /// reordered anything — otherwise it would prove nothing about unordered delivery. Loopback
+    /// simulation, not path evidence and not LAB acceptance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_reordering_delivers_every_datagram_exactly_once() {
+        const SENT: u32 = 120;
+        const SIZE: usize = 96;
+        let pair = simulated_pair(
+            "reorder",
+            Impairment {
+                jitter_millis: 25,
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 2, SIZE, Duration::from_secs(20)).await;
+
+        let (order, seen) = burst_and_collect(&pair, SENT, SIZE, Duration::from_secs(10)).await;
+        let reordered = order.windows(2).any(|pair| pair[1] < pair[0]);
+        assert!(
+            reordered,
+            "the jittered path delivered {} datagrams in strict order, so reordering was never exercised and this test would prove nothing",
+            order.len()
+        );
+        println!(
+            "UDP_SIM_REORDER sent={SENT} delivered={} reordered={reordered} path_forwarded={}",
+            seen.len(),
+            pair.path.forwarded()
+        );
+        assert_eq!(
+            pair.serve.dropped_malformed.load(Ordering::Relaxed),
+            0,
+            "the serving plane rejected datagrams as malformed after they were only reordered: reordering must not corrupt a frame"
+        );
+        // Reordering costs some delivery, and that is the plane's documented contract rather than a
+        // defect: QUIC discards a packet whose number falls far enough below the largest it has seen,
+        // which a 25 ms spread does to a 1 ms burst, and an unreliable plane never retransmits a
+        // datagram to make up the difference. The floor only fails a collapse.
+        assert!(
+            seen.len() * 2 >= SENT as usize,
+            "only {} of {SENT} datagrams arrived over a path that only reorders (no drops, no duplicates): the flow collapsed instead of absorbing unordered delivery",
+            seen.len()
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** Duplicate delivery: the path sends one packet in three twice, which is what a
+    /// network that re-delivers a packet does. The plane must not surface the second copy to the
+    /// application — `burst_and_collect` fails on any sequence that arrives twice — and the path's own
+    /// counter proves the duplicates were really injected, so a pass cannot come from a path that
+    /// duplicated nothing. Loopback simulation, not path evidence and not LAB acceptance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_duplicate_delivery_never_reaches_the_application_twice() {
+        const SENT: u32 = 120;
+        const SIZE: usize = 96;
+        let pair = simulated_pair(
+            "duplicate",
+            Impairment {
+                duplicate_every: 3,
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 3, SIZE, Duration::from_secs(20)).await;
+
+        let (_, seen) = burst_and_collect(&pair, SENT, SIZE, Duration::from_secs(10)).await;
+        println!(
+            "UDP_SIM_DUP sent={SENT} delivered={} path_duplicated={} path_forwarded={}",
+            seen.len(),
+            pair.path.duplicated(),
+            pair.path.forwarded()
+        );
+        assert!(
+            pair.path.duplicated() > 0,
+            "the path duplicated no packet, so nothing was tested: the plane was never handed the re-delivery this case is about"
+        );
+        assert!(
+            !seen.is_empty(),
+            "no datagram arrived over a path that only duplicates and never drops"
+        );
+        assert!(
+            seen.len() <= SENT as usize,
+            "{} application datagrams arrived although {SENT} were sent, each at most once: the extra datagrams are the path's duplicates reaching the application",
+            seen.len()
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A path that goes away and comes back: six outage cycles, each carrying ten
+    /// datagrams into a black hole and then requiring the same flow to work again. The plane must
+    /// recover the session without opening a second one (the target must still see exactly one peer),
+    /// and repeated cycles must not leak descriptors or tasks. Loopback simulation: a black hole in a
+    /// userspace relay, not a real outage, not path evidence and not LAB acceptance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_outage_recovery_keeps_the_session_and_resources_bounded() {
+        const CYCLES: u32 = 6;
+        const LOST: u32 = 10;
+        const SIZE: usize = 96;
+        let pair = simulated_pair("outage", Impairment::default()).await;
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 4, SIZE, Duration::from_secs(20)).await;
+        let baseline_fds = open_fds();
+        let baseline_tasks = live_tasks();
+
+        for cycle in 0..CYCLES {
+            pair.path.blackhole(true);
+            for sequence in 0..LOST {
+                pair.client
+                    .send(&loss_payload(1_000 + cycle * 100 + sequence, SIZE))
+                    .await
+                    .expect("send into the outage");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            pair.path.blackhole(false);
+
+            let payload = loss_payload(9_000 + cycle, SIZE);
+            assert!(
+                echo_once(&pair, &payload, 40, Duration::from_millis(250))
+                    .await
+                    .is_some(),
+                "the flow never recovered after outage cycle {cycle}: a transient path failure must not end the session or stall it"
+            );
+        }
+
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            1,
+            "the target saw a second peer after the outages: the plane re-established the session instead of recovering it"
+        );
+        let (_, seen) = burst_and_collect(&pair, 20, SIZE, Duration::from_secs(10)).await;
+        assert!(
+            seen.len() * 10 >= 20 * 9,
+            "only {} of 20 datagrams arrived after the outage cycles: the recovered flow is not carrying reliably",
+            seen.len()
+        );
+        let fds = open_fds();
+        let tasks = live_tasks();
+        println!(
+            "UDP_SIM_OUTAGE cycles={CYCLES} lost_per_cycle={LOST} recovered={CYCLES} delivered_after={} fds={baseline_fds}->{fds} tasks={baseline_tasks}->{tasks} peers={}",
+            seen.len(),
+            pair.peers.lock().expect("peers").len()
+        );
+        assert!(
+            fds <= baseline_fds + 8,
+            "file descriptors grew from {baseline_fds} to {fds} across {CYCLES} outage cycles: the recovery path leaks"
+        );
+        assert!(
+            tasks <= baseline_tasks + 8,
+            "tasks grew from {baseline_tasks} to {tasks} across {CYCLES} outage cycles: the recovery path leaks spawned work"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A path that cannot carry QUIC's 1200-byte minimum at all, from the first packet:
+    /// the plane must fail closed. No session may be established (the target must never see a peer),
+    /// no datagram may come back, and the path must show that it discarded the handshake — a plane
+    /// that half-works here would report a flow the path cannot carry. Loopback simulation, not a
+    /// measurement of any real path and not LAB acceptance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_path_below_the_quic_minimum_fails_closed() {
+        const SIZE: usize = 96;
+        let pair = simulated_pair(
+            "pmtu-closed",
+            Impairment {
+                max_packet: 1_000,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let payload = loss_payload(7, SIZE);
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            pair.client.send(&payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(100), pair.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => panic!(
+                    "a {read}-byte datagram came back over a path that cannot carry the 1200-byte QUIC minimum: the plane must fail closed, not carry a flow the path cannot support"
+                ),
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+
+        assert!(
+            pair.path.dropped() > 0,
+            "the path discarded nothing, so the 1000-byte limit never met a packet: this case measured nothing"
+        );
+        assert!(
+            pair.peers.lock().expect("peers").is_empty(),
+            "the target saw a peer on a path that cannot carry the handshake: a flow was exposed that can never work"
+        );
+        assert_eq!(
+            (
+                pair.serve.received.load(Ordering::Relaxed),
+                pair.serve.forwarded.load(Ordering::Relaxed)
+            ),
+            (0, 0),
+            "the serving plane read and forwarded datagrams on a path that cannot carry QUIC's minimum packet: it established a session instead of failing closed"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A NAT rebind in the middle of a burst rather than at rest: the source port the
+    /// serving plane sees changes while datagrams are still in flight. The plane must keep the one
+    /// flow (the target still sees exactly one peer), and datagrams from both sides of the switch must
+    /// arrive — a rebind that silently wedged the flow until something else re-established it would
+    /// leave the second half missing. Loopback simulation, not path evidence and not LAB acceptance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_nat_rebind_mid_burst_keeps_the_flow_carrying() {
+        const SENT: u32 = 60;
+        const SIZE: usize = 96;
+        let pair = simulated_pair("rebind-live", Impairment::default()).await;
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 5, SIZE, Duration::from_secs(20)).await;
+
+        for sequence in 0..SENT {
+            pair.client
+                .send(&loss_payload(sequence, SIZE))
+                .await
+                .expect("send");
+            if sequence == SENT / 2 {
+                pair.path.rebind();
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let (_, seen) = collect_echoes(&pair, Duration::from_secs(10)).await;
+
+        assert_eq!(
+            pair.path.rebinds(),
+            1,
+            "the simulated path must rebind exactly once during the burst"
+        );
+        assert!(
+            seen.keys().any(|&sequence| sequence < SENT / 2),
+            "no datagram sent before the rebind arrived: the burst did not exercise a live switch"
+        );
+        assert!(
+            seen.keys().any(|&sequence| sequence > SENT / 2),
+            "no datagram sent after the rebind arrived: the flow stopped carrying when the source port changed mid-session"
+        );
+        println!(
+            "UDP_SIM_REBIND sent={SENT} delivered={} rebinds={} peers={}",
+            seen.len(),
+            pair.path.rebinds(),
+            pair.peers.lock().expect("peers").len()
+        );
+        assert!(
+            seen.len() * 10 >= SENT as usize * 6,
+            "only {} of {SENT} datagrams survived a rebind during the burst: a mapping refresh must not cost the flow most of its traffic",
+            seen.len()
+        );
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            1,
+            "the target saw a second peer across a mid-burst rebind: the plane re-established the session instead of migrating it"
         );
         pair.stop().await;
     }
