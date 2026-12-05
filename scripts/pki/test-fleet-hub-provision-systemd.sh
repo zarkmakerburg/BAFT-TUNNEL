@@ -217,8 +217,10 @@ if ! python3 - "$LISTEN" /etc/baft-tunnel/fleet-ca/ca.crt >"$TMP/no-client-cert.
 import socket, ssl, sys
 listen, cafile = sys.argv[1], sys.argv[2]
 host, port = listen.rsplit(":", 1)
+# The Hub certificate names the Hub, not this test's dial address: verify the Fleet CA chain,
+# which is what this step is about, and not the hostname (openssl s_client did not either).
 ctx = ssl.create_default_context(cafile=cafile)
-ctx.check_hostname = True
+ctx.check_hostname = False
 try:
     raw = socket.create_connection((host, int(port)), timeout=5)
 except OSError as error:
