@@ -4056,7 +4056,20 @@ fn udp_status(ctx: &Ctx, config: &RuntimeConfig) -> Value {
         });
     };
     let sampled = udp["sampled_unix"].as_u64().unwrap_or(0);
-    let age = unix_now().saturating_sub(sampled);
+    let now = unix_now();
+    // A sample stamped ahead of the reader's clock is not current evidence: a backward clock step
+    // would otherwise make the saturating age zero and present a stale/future document as live.
+    if sampled > now {
+        return json!({
+            "configured": true,
+            "available": false,
+            "state": "unknown",
+            "reason": "the unit's datagram-plane sample is from the future; it is not current evidence",
+            "sampled_unix": sampled,
+            "age_s": 0,
+        });
+    }
+    let age = now - sampled;
     // A publisher that died cannot refresh its own file. The supervisor leaves the plane's last
     // known state with `publisher.state: dead` and a fresh timestamp, so waiting for the sample to
     // age out would present a plane nobody is observing as current for three intervals. The death
@@ -4357,12 +4370,13 @@ async fn tunnel_status(
             .and_then(crate::observe::published_generation),
     );
     let last_bidi = crate::observe::last_bidirectional(&samples);
-    let traffic_recent = last_bidi.is_some_and(|t| now.saturating_sub(t) <= DATA_WINDOW_S);
+    let traffic_recent = last_bidi.is_some_and(|t| t <= now && now - t <= DATA_WINDOW_S);
     let counters_age = ev
         .counters
         .as_ref()
         .and_then(|c| c["sampled_unix"].as_u64())
-        .map(|t| now.saturating_sub(t));
+        .filter(|&t| t <= now)
+        .map(|t| now - t);
     let has_listener = !config.listen_addr().is_empty();
     let session = ev.session.is_some();
     let running = unit_is_running(
@@ -4468,6 +4482,9 @@ fn traffic(ctx: &Ctx) -> Value {
     let rates = crate::observe::rates(&samples);
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
     let age = now.saturating_sub(sampled);
+    // A sample stamped ahead of the reader's clock is not current evidence; the saturating age
+    // would otherwise be zero and make a future-dated document look maximally fresh.
+    let fresh = sampled <= now && age <= 3 * crate::session_status::COUNTER_SECONDS;
     json!({
         "available": true,
         "source": "unit counters: relayed payload bytes; excludes TLS/Noise and multiplexing overhead",
@@ -4479,7 +4496,7 @@ fn traffic(ctx: &Ctx) -> Value {
         "started_unix": c["started_unix"],
         "sampled_unix": sampled,
         "age_s": age,
-        "fresh": age <= 3 * crate::session_status::COUNTER_SECONDS,
+        "fresh": fresh,
         "bytes_from_peer": c["bytes_from_peer"],
         "bytes_to_peer": c["bytes_to_peer"],
         "streams_total": c["streams_total"],
@@ -5110,7 +5127,7 @@ async fn run_diagnostics(ctx: &Ctx, config: &RuntimeConfig) -> Value {
     let last_bidi = crate::observe::last_bidirectional(&samples);
     tiers.push(match (session, last_bidi) {
         (None, _) => tier("data_path", "unknown", "none", "not reached: no authorized session".into()),
-        (Some(_), Some(t)) if now.saturating_sub(t) <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
+        (Some(_), Some(t)) if t <= now && now - t <= DATA_WINDOW_S => tier_with_params("data_path", "pass", "unit_counters", format!("payload bytes were relayed in both directions at {t}"), json!({"at_unix": t})),
         (Some(_), _) => tier_with_params("data_path", "unknown", "unit_counters", format!("no payload in both directions within {DATA_WINDOW_S} s; send traffic through the tunnel and run again"), json!({"window_seconds": DATA_WINDOW_S})),
     });
     let integrity = integrity_tier(last_integrity_probe(ctx), now);
@@ -5639,6 +5656,49 @@ mod tests {
             payload["udp"].get("counters").is_none(),
             "{}",
             payload["udp"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A datagram sample stamped ahead of the reader's clock is not current evidence: a backward
+    /// clock step would otherwise make the saturating age zero and present a stale document as live.
+    #[tokio::test]
+    async fn a_future_datagram_sample_is_unknown_not_a_served_plane() {
+        let dir = state_dir("udp-future");
+        let config: RuntimeConfig = serde_json::from_value(json!({
+            "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+            "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+            "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+            "udp": {"listen": "127.0.0.1:5353", "remote": "192.0.2.1:5353"}
+        }))
+        .unwrap();
+        let ctx = Ctx::new(config, TOKEN.into(), None)
+            .with_unit(Some("udp-future".into()), Some(dir.clone()))
+            .with_units(units_with(1, "active"), dir.clone());
+        let config = ctx.config.as_ref().expect("loaded configuration");
+
+        let future = unix_now() + 3600;
+        std::fs::write(
+            dir.join(crate::session_status::UDP_FILE),
+            json!({
+                "udp_version": 1, "pid": 1, "proc_start": proc_start(1), "mode": "forward",
+                "state": "serving", "sessions_active": 1, "sessions_total": 2,
+                "received": 9, "forwarded": 8, "replied": 7, "dropped_rate": 0,
+                "dropped_malformed": 0, "dropped_oversize": 0, "dropped_no_session": 0,
+                "refused_flows": 0, "not_applicable": ["dropped_rate"],
+                "last_activity_unix": future,
+                "max_datagram_bytes": 1200, "max_payload_bytes": 1181, "sampled_unix": future
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let payload = status(&ctx, config).await;
+        assert_eq!(payload["udp"]["state"], "unknown", "{payload}");
+        assert_eq!(payload["udp"]["available"], false);
+        assert_eq!(
+            payload["udp"]["reason"],
+            "the unit's datagram-plane sample is from the future; it is not current evidence"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
