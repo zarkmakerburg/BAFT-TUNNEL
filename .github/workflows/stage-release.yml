@@ -30,29 +30,27 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.88.0 --profile minimal
       - name: Stage release (run 1)
-        env:
-          PATH: ${{ github.workspace }}/../.cargo/bin:${{ env.PATH }}
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          scripts/stage-release.sh /tmp/stage-run1 | tee /tmp/stage-run1.log
+          scripts/stage-release.sh /tmp/stage-run1 > /tmp/stage-run1.log 2>&1
+          cat /tmp/stage-run1.log
       - name: Stage release (run 2, reproducibility)
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          scripts/stage-release.sh /tmp/stage-run2 | tee /tmp/stage-run2.log
+          scripts/stage-release.sh /tmp/stage-run2 > /tmp/stage-run2.log 2>&1
+          cat /tmp/stage-run2.log
       - name: Assert glibc floor policy
         run: |
           set -euo pipefail
           if [[ "${{ matrix.os }}" == "ubuntu-22.04" ]]; then
-            # On a 22.04 host the binary must not need a glibc newer than 2.35.
             if grep -q 'GLIBC_FLOOR=HOST_LIMIT' /tmp/stage-run1.log; then
               echo "::error::glibc floor reported HOST_LIMIT on ubuntu-22.04; expected GLIBC_2.35" >&2
               exit 1
             fi
             grep -E 'glibc floor GLIBC_[0-9.]+' /tmp/stage-run1.log
           else
-            # On a 24.04 host we cannot produce a 2.35-floor binary; report only.
             grep -q 'GLIBC_FLOOR=HOST_LIMIT' /tmp/stage-run1.log \
               || { echo "::error::expected GLIBC_FLOOR=HOST_LIMIT on ubuntu-24.04" >&2; exit 1; }
           fi
