@@ -94,7 +94,35 @@ address — `openssl s_client` did not check it either.
 | origin of the report (PR #660 head, attempt 1) | job `145711800316` of run 47532241206 | step 14 failed in 38 s; attempt 2 green in 3.3 s |
 | root cause 1 reproduced | [47538848462](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47538848462) | sample 16 failed, annotation above |
 | root cause 2 reproduced | [47540654817](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47540654817) | sample 23 failed on the s_client assertion |
-| post-fix sampling | see Issue #2 checkpoint | 100-sample jobs, see the checkpoint table |
+| post-fix sampling, 100 samples per job | [47542836647](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47542836647) (step 348 s), [47542835640](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47542835640) (step 775 s) | 0 failures in 200 samples, against 2 in ~60 before |
+
+### The delivered step, five runs on one unchanged SHA
+
+The fix merged as `49ffe3c` from head `168ed8266e49c6adb352938e9e4670e39f17e98c` (PR #661).
+The workflow step is a single run again (the 100-sample loop was reproduction
+scaffolding). Five separate workflow runs on that exact head, each with its own runner, all
+reported step 14 green:
+
+| run | event | step 14 | step 14 duration | run conclusion |
+| --- | --- | --- | --- | --- |
+| [47545121816](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47545121816) | pull_request | success | 3 s | success |
+| [47545127038](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47545127038) | workflow_dispatch | success | 7 s | success |
+| [47545134456](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47545134456) | workflow_dispatch | success | 7 s | success |
+| [47545134588](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47545134588) | workflow_dispatch | success | 5 s | success |
+| [47545126903](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47545126903) | workflow_dispatch | success | 6 s | success (attempt 2, see below) |
+
+The merge commit `49ffe3c` itself ran the same gate: phase1-rust
+[47548095163](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47548095163) is `success` with
+step 14 green (all eight jobs green).
+
+**Unrelated flake observed, not fixed and not masked:** attempt 1 of run 47545126903 failed the `rust`
+job in `Run focused Rust tests` on two timing-sensitive tunnel tests from the Direct/Reverse lane
+(`tunnel::tests::direct_stall_is_detected_within_the_documented_bound_and_a_slow_path_survives`,
+"one dial per established tunnel" left 2 right 1, and
+`tunnel::tests::reverse_tunnel_carries_user_traffic_to_the_dialing_service_node_and_recovers`), which
+passed in the other four concurrent runs and in attempt 2. They are outside this change; the failed
+job was rerun and the two tests are recorded here as a pre-existing sensitivity under concurrent load,
+not as part of the Fleet fix.
 
 Only the failures above are attributed to the two causes. The two `ubuntu-2204-baseline` runs of the
 same scratch branch that failed on my own first version of the TLS check
