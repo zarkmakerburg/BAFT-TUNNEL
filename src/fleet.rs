@@ -124,6 +124,9 @@ fn millis(v: &Value, key: &str) -> Option<f64> {
 pub enum Freshness {
     Live,
     Stale { age_s: u64 },
+    /// The recorded report is stamped ahead of the reader's clock: a backward clock step would
+    /// otherwise make the saturating age zero and present a stale node as live.
+    Future,
     Never,
 }
 
@@ -232,7 +235,10 @@ impl Hub {
         match self.nodes.get(node_id) {
             None => Freshness::Never,
             Some(n) => {
-                let age = now.saturating_sub(n.last_report_unix);
+                if n.last_report_unix > now {
+                    return Freshness::Future;
+                }
+                let age = now - n.last_report_unix;
                 if age < 3 * REPORT_INTERVAL_S {
                     Freshness::Live
                 } else {
@@ -445,6 +451,15 @@ mod tests {
             h.freshness("n", 100 + 3 * REPORT_INTERVAL_S),
             Freshness::Stale { age_s: 90 }
         );
+    }
+
+    #[test]
+    fn a_future_report_is_not_live() {
+        let mut h = Hub::default();
+        h.accept(&peer("n", "1", NODE), &body(1), 100).unwrap();
+        // The hub's clock stepped back after accepting the report: the saturating age would
+        // otherwise be zero and present a stale node as live.
+        assert_eq!(h.freshness("n", 50), Freshness::Future);
     }
 
     #[test]

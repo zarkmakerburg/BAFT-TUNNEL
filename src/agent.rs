@@ -4369,8 +4369,8 @@ async fn tunnel_status(
             .as_ref()
             .and_then(crate::observe::published_generation),
     );
-    let last_bidi = crate::observe::last_bidirectional(&samples);
-    let traffic_recent = last_bidi.is_some_and(|t| t <= now && now - t <= DATA_WINDOW_S);
+    let last_bidi = crate::observe::last_bidirectional(&samples).filter(|&t| t <= now);
+    let traffic_recent = last_bidi.is_some_and(|t| now - t <= DATA_WINDOW_S);
     let counters_age = ev
         .counters
         .as_ref()
@@ -4716,6 +4716,7 @@ fn fleet_nodes(ctx: &Ctx) -> Value {
             let (fresh, age) = match hub.freshness(&n.node_id, now) {
                 Freshness::Live => ("live", Some(now.saturating_sub(n.last_report_unix))),
                 Freshness::Stale { age_s } => ("stale", Some(age_s)),
+                Freshness::Future => ("future", None),
                 Freshness::Never => ("never", None),
             };
             let live = fresh == "live";
