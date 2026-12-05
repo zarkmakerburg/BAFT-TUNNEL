@@ -3262,6 +3262,9 @@ mod tests {
         Stall = 1,
         /// Carry every byte, but at about 100 KiB/s, so the link is slow while always progressing.
         Trickle = 2,
+        /// Carry every byte with a fixed latency plus per-chunk jitter, in small segments: a path
+        /// whose delay varies rather than a clean loopback.
+        Impair = 3,
     }
 
     struct LinkState {
@@ -3270,6 +3273,15 @@ mod tests {
         closed: AtomicUsize,
         bytes_up: std::sync::atomic::AtomicU64,
         bytes_down: std::sync::atomic::AtomicU64,
+        /// Constant one-way latency added to every carried segment, in milliseconds.
+        delay_ms: std::sync::atomic::AtomicU64,
+        /// Upper bound of the extra per-segment delay drawn uniformly from 0..=jitter_ms.
+        jitter_ms: std::sync::atomic::AtomicU64,
+        /// How many bytes are written per step in `Impair` mode (a segmentation granularity).
+        segment_bytes: std::sync::atomic::AtomicU64,
+        /// Bumped to tear down every carrier of the previous generation at once: the abrupt path
+        /// change a NAT rebinding or a middlebox reset produces.
+        reset_seq: std::sync::atomic::AtomicU64,
     }
 
     impl LinkState {
@@ -3277,8 +3289,32 @@ mod tests {
             match self.mode.load(AtomicOrdering::SeqCst) {
                 1 => LinkMode::Stall,
                 2 => LinkMode::Trickle,
+                3 => LinkMode::Impair,
                 _ => LinkMode::Forward,
             }
+        }
+
+        fn delay(&self) -> Duration {
+            Duration::from_millis(self.delay_ms.load(AtomicOrdering::SeqCst))
+        }
+
+        /// A fresh draw per carried segment, so successive segments take different times. `OsRng`
+        /// keeps this out of the global thread RNG's state.
+        fn jitter_sample(&self) -> u64 {
+            let bound = self.jitter_ms.load(AtomicOrdering::SeqCst);
+            if bound == 0 {
+                0
+            } else {
+                u64::from(OsRng.next_u32()) % (bound + 1)
+            }
+        }
+
+        fn segment(&self) -> usize {
+            self.segment_bytes.load(AtomicOrdering::SeqCst).max(1) as usize
+        }
+
+        fn reset_seq(&self) -> u64 {
+            self.reset_seq.load(AtomicOrdering::SeqCst)
         }
     }
 
@@ -3302,6 +3338,10 @@ mod tests {
                 closed: AtomicUsize::new(0),
                 bytes_up: std::sync::atomic::AtomicU64::new(0),
                 bytes_down: std::sync::atomic::AtomicU64::new(0),
+                delay_ms: std::sync::atomic::AtomicU64::new(0),
+                jitter_ms: std::sync::atomic::AtomicU64::new(0),
+                segment_bytes: std::sync::atomic::AtomicU64::new(1024),
+                reset_seq: std::sync::atomic::AtomicU64::new(0),
             });
             let for_task = state.clone();
             let task = tokio::spawn(async move {
@@ -3321,8 +3361,9 @@ mod tests {
                         continue;
                     };
                     let state = for_task.clone();
+                    let generation = for_task.reset_seq();
                     tokio::spawn(async move {
-                        relay(down, up, state.clone()).await;
+                        relay(down, up, state.clone(), generation).await;
                         state.closed.fetch_add(1, AtomicOrdering::SeqCst);
                     });
                 }
@@ -3336,6 +3377,25 @@ mod tests {
 
         fn set_mode(&self, mode: LinkMode) {
             self.state.mode.store(mode as u8, AtomicOrdering::SeqCst);
+        }
+
+        /// Latency, jitter and write granularity for `LinkMode::Impair`.
+        fn impair(&self, delay: Duration, jitter_ms: u64, segment_bytes: usize) {
+            self.state
+                .delay_ms
+                .store(delay.as_millis() as u64, AtomicOrdering::SeqCst);
+            self.state
+                .jitter_ms
+                .store(jitter_ms, AtomicOrdering::SeqCst);
+            self.state
+                .segment_bytes
+                .store(segment_bytes.max(1) as u64, AtomicOrdering::SeqCst);
+        }
+
+        /// Tear down every carrier this path is currently carrying. A supervisor that is not
+        /// watching its session has to notice and redial, exactly as after a path reset.
+        fn force_reset(&self) {
+            self.state.reset_seq.fetch_add(1, AtomicOrdering::SeqCst);
         }
 
         fn accepted(&self) -> usize {
@@ -3388,11 +3448,11 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     fn shrink_receive_buffer(_socket: &TcpStream, _bytes: i32) {}
 
-    async fn relay(down: TcpStream, up: TcpStream, state: Arc<LinkState>) {
+    async fn relay(down: TcpStream, up: TcpStream, state: Arc<LinkState>, generation: u64) {
         let (down_read, down_write) = down.into_split();
         let (up_read, up_write) = up.into_split();
-        let upward = pump(down_read, up_write, state.clone(), true);
-        let downward = pump(up_read, down_write, state.clone(), false);
+        let upward = pump(down_read, up_write, state.clone(), true, generation);
+        let downward = pump(up_read, down_write, state.clone(), false, generation);
         let _ = tokio::join!(upward, downward);
     }
 
@@ -3401,30 +3461,61 @@ mod tests {
         mut write: tokio::net::tcp::OwnedWriteHalf,
         state: Arc<LinkState>,
         up: bool,
+        generation: u64,
     ) {
         let mut buffer = vec![0_u8; 16 * 1024];
         loop {
             while state.mode() == LinkMode::Stall {
                 sleep(Duration::from_millis(20)).await;
             }
+            // A forced reset ends every carrier of the previous generation at once, the way a path
+            // change does: the supervisor must notice the dead session and redial.
+            if state.reset_seq() > generation {
+                return;
+            }
             let read = match timeout(Duration::from_millis(50), read.read(&mut buffer)).await {
                 Ok(Ok(0)) | Ok(Err(_)) => return,
                 Ok(Ok(read)) => read,
                 Err(_) => continue,
             };
-            if state.mode() == LinkMode::Trickle {
-                for chunk in buffer[..read].chunks(1024) {
-                    while state.mode() == LinkMode::Stall {
-                        sleep(Duration::from_millis(20)).await;
+            match state.mode() {
+                LinkMode::Stall => continue,
+                LinkMode::Trickle => {
+                    for chunk in buffer[..read].chunks(1024) {
+                        while state.mode() == LinkMode::Stall {
+                            sleep(Duration::from_millis(20)).await;
+                        }
+                        if write.write_all(chunk).await.is_err() {
+                            return;
+                        }
+                        // About 100 KiB/s per direction: slow, but every byte is acknowledged.
+                        sleep(Duration::from_millis(10)).await;
                     }
-                    if write.write_all(chunk).await.is_err() {
+                }
+                LinkMode::Impair => {
+                    // Latency plus a fresh jitter draw per segment, written in small pieces so the
+                    // peer sees payload arrive in many segments instead of MSS-sized runs. A
+                    // userspace relay cannot drop or reorder a byte stream; loss and reordering
+                    // need a packet-level shaper and are recorded as UNKNOWN in the P2 document.
+                    let segment = state.segment();
+                    for chunk in buffer[..read].chunks(segment) {
+                        if state.reset_seq() > generation {
+                            return;
+                        }
+                        let delay = state.delay() + Duration::from_millis(state.jitter_sample());
+                        if !delay.is_zero() {
+                            sleep(delay).await;
+                        }
+                        if write.write_all(chunk).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                LinkMode::Forward => {
+                    if write.write_all(&buffer[..read]).await.is_err() {
                         return;
                     }
-                    // About 100 KiB/s per direction: slow, but every byte is acknowledged.
-                    sleep(Duration::from_millis(10)).await;
                 }
-            } else if write.write_all(&buffer[..read]).await.is_err() {
-                return;
             }
             let counter = if up {
                 &state.bytes_up
@@ -4022,6 +4113,280 @@ mod tests {
 
         rotating.stop().await;
         stalling.stop().await;
+        server.server_task.abort();
+        server.echo_task.abort();
+        let _ = std::fs::remove_dir_all(&server.dir);
+    }
+
+    /// Wait until a resource counter stops moving (or the budget ends), so a reading taken right
+    /// after teardown does not count sockets that are still closing.
+    async fn settled(count: impl Fn() -> usize, budget: Duration) -> usize {
+        let deadline = std::time::Instant::now() + budget;
+        let mut last = count();
+        let mut stable = 0u32;
+        while std::time::Instant::now() < deadline {
+            sleep(Duration::from_millis(200)).await;
+            let now = count();
+            if now == last {
+                stable += 1;
+                if stable >= 5 {
+                    return now;
+                }
+            } else {
+                stable = 0;
+                last = now;
+            }
+        }
+        last
+    }
+
+    /// **SIMULATED.** Connections that arrive while a rotation is dialing its replacement must be
+    /// served, either by the session that is still draining or by the replacement — never reset
+    /// because a rotation happened. The retired carrier must then close once those streams end
+    /// rather than lingering for its whole drain budget.
+    ///
+    /// The window is held open deterministically instead of raced: the path is frozen, so the next
+    /// rotation's replacement dial accepts a TCP connection at the relay but cannot finish its
+    /// handshake, and a client opened then is queued behind the still-attached old session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn connections_queued_while_a_rotation_dials_are_served_and_the_drain_closes() {
+        let server = direct_server("rotation-window").await;
+        let tunnel = direct_tunnel(&server, Some(Duration::from_secs(1))).await;
+        let mut warm = tunnel.open().await;
+        echo_exact(&mut warm, b"warmup", Duration::from_secs(20)).await;
+        drop(warm);
+        assert!(
+            wait_for_rotations(1, Duration::from_secs(20)).await >= 1,
+            "the rotation timer did not fire"
+        );
+
+        // Freeze the path so the replacement dial cannot complete, then wait for it to start: the
+        // relay accepts the dialer's TCP connection before any handshake byte is carried.
+        tunnel.link.set_mode(LinkMode::Stall);
+        let before = tunnel.link.accepted();
+        let deadline = std::time::Instant::now() + Duration::from_secs(25);
+        while tunnel.link.accepted() == before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the rotation never dialed a replacement session"
+            );
+            sleep(Duration::from_millis(5)).await;
+        }
+
+        // These clients arrive while the old session is attached and the replacement is not
+        // serving: they are queued, exactly as a client arriving during a real rotation is. More
+        // than one is queued so that whichever the old session takes before it hands over, the rest
+        // are still in the queue at the moment of handover.
+        let mut queued = Vec::new();
+        for _ in 0..5 {
+            queued.push(tunnel.open().await);
+        }
+        sleep(Duration::from_millis(300)).await;
+        tunnel.link.set_mode(LinkMode::Forward);
+
+        for (index, mut stream) in queued.drain(..).enumerate() {
+            let mut payload = b"queued-during-rotation".to_vec();
+            payload[0] = b'a' + index as u8;
+            let served = timeout(Duration::from_secs(25), async {
+                stream.write_all(&payload).await?;
+                let mut echo = vec![0_u8; payload.len()];
+                stream.read_exact(&mut echo).await?;
+                Ok::<bool, std::io::Error>(echo == payload)
+            })
+            .await;
+            assert!(
+                matches!(served, Ok(Ok(true))),
+                "connection {index}, queued during the rotation window, was not served: {served:?}"
+            );
+            drop(stream);
+        }
+
+        // Ending those streams releases whatever the old session was still draining, so exactly one
+        // carrier must remain. A retired carrier is held at most for `ROTATE_DRAIN_TIMEOUT` while
+        // its streams live; once they end it must close, not linger for the full budget.
+        let live = settled(|| tunnel.link.live(), Duration::from_secs(60)).await;
+        assert_eq!(
+            live,
+            1,
+            "the rotation left {live} carrier connections behind (accepted {}, closed {})",
+            tunnel.link.accepted(),
+            tunnel.link.closed()
+        );
+        tunnel.stop().await;
+        server.server_task.abort();
+        server.echo_task.abort();
+        let _ = std::fs::remove_dir_all(&server.dir);
+    }
+
+    /// **SIMULATED.** Adverse-path soak: latency, per-segment jitter and forced carrier resets on a
+    /// real Direct tunnel, plus one write far larger than any segment. Run in its own process so
+    /// `/proc` readings describe this work alone.
+    ///
+    /// Honest boundary: a userspace TCP relay cannot drop in-flight segments or reorder a byte
+    /// stream, so "loss" here is an abrupt carrier reset and "reordering" is out of reach; both are
+    /// recorded as UNKNOWN in `docs/P2_DIRECT_STALL_ROTATION_SOAK.md`. What it pins is payload
+    /// exactness through a delayed/jittered path, recovery from repeated resets, and flat counts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn direct_adverse_path_soak_recovers_and_stays_bounded() {
+        if std::env::var_os("BAFT_DIRECT_ADVERSE_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test executable path");
+            let output = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "tunnel::tests::direct_adverse_path_soak_recovers_and_stays_bounded",
+                    "--nocapture",
+                ])
+                .env("BAFT_DIRECT_ADVERSE_CHILD", "1")
+                .output()
+                .expect("spawn the adverse soak child");
+            let text = format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success(),
+                "the isolated adverse soak child failed: {}\n{text}",
+                output.status
+            );
+            assert!(
+                text.contains("DIRECT_ADVERSE_RESULT"),
+                "the adverse soak child did not print its summary line\n{text}"
+            );
+            for line in text
+                .lines()
+                .filter(|l| l.starts_with("DIRECT_ADVERSE_RESULT"))
+            {
+                println!("{line}");
+            }
+            return;
+        }
+
+        use sha2::{Digest, Sha256};
+
+        let server = direct_server("adverse").await;
+        let tunnel = direct_tunnel(&server, None).await;
+        let mut warm = tunnel.open().await;
+        echo_exact(&mut warm, b"warmup", Duration::from_secs(20)).await;
+        drop(warm);
+
+        let baseline_fds = open_fds();
+        let baseline_tasks = live_tasks();
+        let baseline_rss = rss_kib();
+
+        tunnel.link.impair(Duration::from_millis(3), 12, 8 * 1024);
+        tunnel.link.set_mode(LinkMode::Impair);
+
+        // One write far larger than any segment or MSS: every byte must come back unchanged. This
+        // is framing integrity over a delayed path, not a PMTU measurement (that needs a real
+        // path's ICMP behaviour and is UNKNOWN here).
+        let payload: Vec<u8> = (0..2 * 1024 * 1024u32)
+            .map(|index| (index.wrapping_mul(31) % 251) as u8)
+            .collect();
+        let expected = Sha256::digest(&payload);
+        let mut big = tunnel.open().await;
+        let echoed = timeout(Duration::from_secs(90), async {
+            big.write_all(&payload).await.unwrap();
+            let mut echo = vec![0_u8; payload.len()];
+            big.read_exact(&mut echo).await.unwrap();
+            echo
+        })
+        .await
+        .expect("the 2 MiB round trip did not finish through the adverse path");
+        assert_eq!(
+            Sha256::digest(&echoed),
+            expected,
+            "a 2 MiB write came back truncated or altered"
+        );
+        drop(big);
+
+        // Forced resets stand in for the path changing under a live session: a stream on the old
+        // carrier may end, but it must end cleanly, and the tunnel must keep taking connections.
+        let mut resets = 0usize;
+        for round in 0..6u32 {
+            tunnel.link.force_reset();
+            resets += 1;
+            let mut stream = tunnel.open().await;
+            let mut record = vec![0_u8; 4096];
+            record[..4].copy_from_slice(&round.to_be_bytes());
+            record[4..].fill(round as u8);
+            let outcome = timeout(Duration::from_secs(15), async {
+                stream.write_all(&record).await?;
+                let mut echo = vec![0_u8; record.len()];
+                stream.read_exact(&mut echo).await?;
+                Ok::<bool, std::io::Error>(echo == record)
+            })
+            .await;
+            match outcome {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
+                    panic!("reset round {round}: a completed record came back altered")
+                }
+                // The carrier went away under this stream: a clean end, never a corrupt record.
+                Ok(Err(_)) | Err(_) => {}
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+
+        // Once the resets stop the tunnel must serve records exactly again, repeatedly.
+        let mut served = 0usize;
+        let mut index = 0u32;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while served < 20 && std::time::Instant::now() < deadline {
+            let mut stream = tunnel.open().await;
+            let mut record = vec![0_u8; 4096];
+            record[..4].copy_from_slice(&index.to_be_bytes());
+            record[4..].fill(index as u8);
+            index += 1;
+            let outcome = timeout(Duration::from_secs(15), async {
+                stream.write_all(&record).await?;
+                let mut echo = vec![0_u8; record.len()];
+                stream.read_exact(&mut echo).await?;
+                Ok::<bool, std::io::Error>(echo == record)
+            })
+            .await;
+            match outcome {
+                Ok(Ok(true)) => served += 1,
+                Ok(Ok(false)) => panic!("record {index} came back altered after the resets"),
+                Ok(Err(_)) | Err(_) => sleep(Duration::from_millis(200)).await,
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            served >= 20,
+            "only {served} records were served after the resets: the path did not recover"
+        );
+
+        let live = settled(|| tunnel.link.live(), Duration::from_secs(20)).await;
+        let fds = settled(open_fds, Duration::from_secs(20)).await;
+        let tasks = live_tasks();
+        let rss = rss_kib();
+        let fd_growth = fds.saturating_sub(baseline_fds);
+        let task_growth = tasks.saturating_sub(baseline_tasks);
+        let rss_growth = rss.saturating_sub(baseline_rss);
+        println!(
+            "DIRECT_ADVERSE_RESULT resets={resets} records_after_resets={served} fd_baseline={baseline_fds} fd_final={fds} fd_growth={fd_growth} task_baseline={baseline_tasks} task_final={tasks} task_growth={task_growth} rss_baseline_kib={baseline_rss} rss_final_kib={rss} rss_growth_kib={rss_growth}"
+        );
+        assert_eq!(
+            live, 1,
+            "the adverse soak ended with {live} carrier connections"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                fd_growth <= 8,
+                "{fd_growth} file descriptors leaked across {resets} resets ({baseline_fds} -> {fds})"
+            );
+            assert!(
+                task_growth <= 8,
+                "{task_growth} tasks leaked across the adverse soak ({baseline_tasks} -> {tasks})"
+            );
+            assert!(
+                rss_growth <= 96 * 1024,
+                "resident memory grew by {rss_growth} KiB across the adverse soak"
+            );
+        }
+
+        tunnel.stop().await;
         server.server_task.abort();
         server.echo_task.abort();
         let _ = std::fs::remove_dir_all(&server.dir);
