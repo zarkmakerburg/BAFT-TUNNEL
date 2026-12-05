@@ -121,6 +121,8 @@ mod session_status;
 mod setup;
 #[path = "../src/setup_helper.rs"]
 mod setup_helper;
+#[path = "../src/systemd_units.rs"]
+mod systemd_units;
 #[path = "../src/target_guard.rs"]
 #[allow(dead_code)]
 mod target_guard;

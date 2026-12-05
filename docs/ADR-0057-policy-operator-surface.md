@@ -266,3 +266,9 @@ pins down what the decisions above left to implementation, without changing any 
 surface shipped. The read it fixes reads `GET /v1/status`'s `policy` member and adds no route, field
 or file here; the receipt still says `configured` and never "active", and decisions 1-9 above are
 unchanged.
+
+## Implementation clarification — 2026-12-01
+
+The helper's ownership scan follows the complete systemd v249 system-unit search path, not only the persistent `/etc` and vendor roots. It includes `/etc/systemd/system.control`, `/run/systemd/system.control`, transient and generator roots, the persistent `/etc`/`/run` roots, and vendor roots in manager precedence order. For drop-ins, lookup roots are traversed before instance and template directories within each root; a same-named file in a higher-priority root shadows the lower-priority copy. Raw non-UTF-8 `.conf` filenames are preserved. A directory-open or iterator error, or a non-regular/unreadable effective source, is a refusal rather than proof that no external switch exists. Profile-only `select` and `reset` actions do not need this switch scan; `enable` and `disable` retain the fail-closed ownership check.
+
+This clarification is implemented through the shared resolver in `src/systemd_units.rs` and is subject to exact-head CI and the disposable systemd 249 integration test; it does not authorize a merge or close S5.
