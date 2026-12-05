@@ -338,7 +338,19 @@ jobs:
       - name: Automated accessibility audit (axe-core; critical/serious violations fail)
         env:
           NODE_PATH: ${{ runner.temp }}/baft-panel-qa/node_modules
+          # The script prints the rule and selector it failed on, but a job log is not readable
+          # without admin access. The report names the rule, the impact and up to five selectors
+          # per violation, so a future failure is diagnosable from the artifact alone.
+          BAFT_A11Y_REPORT: ${{ runner.temp }}/a11y-report.json
         run: node scripts/panel-qa/a11y-axe.js
+      - name: Upload the accessibility report when the audit fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        with:
+          name: panel-a11y-report
+          path: ${{ runner.temp }}/a11y-report.json
+          if-no-files-found: warn
+          retention-days: 7
 
   panel-react:
     runs-on: ubuntu-24.04
