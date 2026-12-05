@@ -55,6 +55,8 @@ commonName = supplied
 [ crl_ext ]
 authorityKeyIdentifier = keyid:always
 CFG
+# Keep the first CRL as a valid but stale replay candidate.
+openssl ca -gencrl -batch -config "$TMP/openssl.cnf" -out "$TMP/stale.crl" >/dev/null 2>&1
 openssl ca -gencrl -batch -config "$TMP/openssl.cnf" -out "$TMP/current.crl" >/dev/null 2>&1
 openssl ca -gencrl -batch -config "$TMP/openssl.cnf" -out "$TMP/candidate-rollback.crl" >/dev/null 2>&1
 openssl ca -gencrl -batch -config "$TMP/openssl.cnf" -out "$TMP/candidate-success.crl" >/dev/null 2>&1
@@ -93,6 +95,23 @@ wait_active() {
   return 1
 }
 wait_active || { echo 'CRL systemd test: transient service failed to start' >&2; exit 1; }
+
+# A correctly signed, still-valid CRL with a lower number is a replay and must
+# be refused before the live file or running service is changed.
+stale_status=0
+pid_before_stale="$(systemctl show -p MainPID --value "$SERVICE")"
+fingerprint_before_stale="$(openssl crl -in "$TMP/current.crl" -noout -fingerprint -sha256)"
+sudo "$APPLY" apply "$TMP/ca.crt" "$TMP/current.crl" "$TMP/stale.crl" "$INSTANCE" >"$TMP/stale.log" 2>&1 || stale_status=$?
+if [[ "$stale_status" != 2 ]] || ! grep -q 'not greater than installed number' "$TMP/stale.log"; then
+  cat "$TMP/stale.log" >&2
+  echo "CRL systemd test: stale CRL replay was not refused with the monotonic-number error (exit $stale_status)" >&2
+  exit 1
+fi
+fingerprint_after_stale="$(openssl crl -in "$TMP/current.crl" -noout -fingerprint -sha256)"
+pid_after_stale="$(systemctl show -p MainPID --value "$SERVICE")"
+[[ "$fingerprint_after_stale" == "$fingerprint_before_stale" ]] || { echo 'CRL systemd test: stale replay changed the live CRL' >&2; exit 1; }
+[[ "$pid_after_stale" == "$pid_before_stale" && "$pid_after_stale" != 0 ]] || { echo 'CRL systemd test: stale replay restarted or stopped the service' >&2; exit 1; }
+wait_active || { echo 'CRL systemd test: service inactive after stale CRL refusal' >&2; exit 1; }
 
 old_fingerprint="$(openssl crl -in "$TMP/current.crl" -noout -fingerprint -sha256)"
 touch "$TMP/fail-once"
