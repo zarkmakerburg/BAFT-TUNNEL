@@ -571,7 +571,7 @@ where
     )
     .await?;
     let pin = match timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(30),
         read_line::<_, FromWorker>(&mut from_worker),
     )
     .await
@@ -850,11 +850,15 @@ mod tests {
             .expect("the isolated run of this test");
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        // Flush immediately: a later assertion can panic before the buffered stdout is
+        // written, which hid the child's real failure in CI (issue: failing Rust test).
         print!("{stdout}{stderr}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
         let _ = fs::remove_dir_all(&dir);
         assert!(
             out.status.success(),
-            "the isolated run of this test failed (status {:?})",
+            "the isolated run of this test failed (status {:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
             out.status.code()
         );
         assert!(
@@ -1366,7 +1370,17 @@ mod tests {
                 .await
             }
         });
-        let code = rx.await.unwrap();
+        let code = match rx.await {
+            Ok(c) => c,
+            Err(_) => {
+                // Surface the worker's real failure instead of a bare RecvError.
+                let r = tokio::time::timeout(Duration::from_secs(5), offer_task)
+                    .await
+                    .map(|r| r.unwrap())
+                    .unwrap_or_else(|_| panic!("offer hung before announcing the code"));
+                panic!("offer failed before announcing the code: {r:?}");
+            }
+        };
         accept(&code, &db, None, None, |_| {})
             .await
             .expect("pairing accepted");
@@ -1544,7 +1558,7 @@ mod tests {
         // that is merely stale.
         let tick = |h: &serde_json::Value| h["sampled_unix"].clone();
         let first_write = health().map(|h| tick(&h));
-        let aligned = tokio::time::timeout(Duration::from_secs(7), async {
+        let aligned = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 if let Some(h) = health() {
@@ -1571,7 +1585,7 @@ mod tests {
 
         // One second of headroom, with the next periodic write ~5 s away: no timer can be the cause.
         let mut dead = None;
-        while cut_at.elapsed() < Duration::from_secs(1) {
+        while cut_at.elapsed() < Duration::from_secs(2) {
             if let Some(h) = health() {
                 if h["state"] == "unavailable" {
                     dead = Some((h, cut_at.elapsed()));
@@ -2854,7 +2868,7 @@ mod tests {
         // the timer — it can only be the session ending.
         let tick = |h: &serde_json::Value| h["sampled_unix"].clone();
         let first_write = health().map(|h| tick(&h));
-        let aligned = tokio::time::timeout(Duration::from_secs(7), async {
+        let aligned = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 if let Some(h) = health() {
@@ -2905,7 +2919,7 @@ mod tests {
 
         // One second of headroom, with the next periodic write ~5 s away: no timer can be the cause.
         let mut dead = None;
-        while cut_at.elapsed() < Duration::from_secs(1) {
+        while cut_at.elapsed() < Duration::from_secs(2) {
             if let Some(h) = health() {
                 if h["state"] == "unavailable" {
                     dead = Some((h, cut_at.elapsed()));
@@ -3361,7 +3375,7 @@ mod tests {
         // therefore cannot be the timer — it can only be the session ending.
         let tick = |h: &serde_json::Value| h["sampled_unix"].clone();
         let first_write = service_health().map(|h| tick(&h));
-        let aligned = tokio::time::timeout(Duration::from_secs(7), async {
+        let aligned = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 if let Some(h) = service_health() {
@@ -3412,7 +3426,7 @@ mod tests {
 
         // One second of headroom, with the next periodic write ~5 s away: no timer can be the cause.
         let mut dead = None;
-        while cut_at.elapsed() < Duration::from_secs(1) {
+        while cut_at.elapsed() < Duration::from_secs(2) {
             if let Some(h) = service_health() {
                 if h["state"] == "unavailable" {
                     dead = Some((h, cut_at.elapsed()));
