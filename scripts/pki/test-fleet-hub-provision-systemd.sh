@@ -23,7 +23,13 @@ id baft-tunnel >/dev/null 2>&1 || CREATED_USER=1
 id baft-tunnel-agent >/dev/null 2>&1 || CREATED_AGENT=1
 getent group baft-tunnel-agent >/dev/null 2>&1 || CREATED_AGENT_GROUP=1
 DROPIN="/etc/systemd/system/baft-tunnel-agent@$NAME.service.d/fleet-hub.conf"
-fail() { echo "fleet Hub systemd test: $*" >&2; exit 1; }
+fail() {
+  # Also surface as a GitHub annotation: a failed step in CI otherwise shows only "exit code 1",
+  # and the job log is not always reachable. Harmless outside CI.
+  echo "::error title=Fleet Hub systemd test::fleet Hub systemd test: $*" >&2
+  echo "fleet Hub systemd test: $*" >&2
+  exit 1
+}
 step() { echo "[step] $*"; }
 [[ "$(id -u)" == 0 ]] || fail "must run as root"
 [[ -x "$BIN" ]] || fail "missing executable: $BIN"
@@ -168,14 +174,21 @@ for n in $(seq 1 120); do
 done
 if [[ -z "$PID" ]]; then
   # Report what the request and systemd actually did before failing: a silent failure here used to
-  # cost a full CI round trip to diagnose.
+  # cost a full CI round trip to diagnose. The one-line summary is repeated as an annotation so the
+  # failure mode is readable without the job log.
+  PID_NOW="$(systemctl show -p MainPID --value "baft-tunnel-agent@$NAME.service")"
+  STATE_NOW="$(systemctl show -p ActiveState -p SubState -p Result -p NRestarts -p ExecMainStatus --value "baft-tunnel-agent@$NAME.service" | tr '\n' '/')"
+  HELPER_NOW="$(systemctl show -p ActiveState -p SubState -p Result -p ExecMainStatus --value "baft-tunnel-control-fleet@$NAME.service" | tr '\n' '/')"
+  PENDING="$(ls -A /run/baft-tunnel/control 2>/dev/null | tr '\n' ',' || true)"
+  SUMMARY="agent before=${PID_BEFORE} now=${PID_NOW:-0} state=${STATE_NOW} helper=${HELPER_NOW} control=[${PENDING}] restart_http=${HTTP:-none} body=${RESTART_BODY:-none}"
   echo "restart request: HTTP=${HTTP:-none} body=${RESTART_BODY:-none}" >&2
-  echo "MainPID before=${PID_BEFORE} now=$(systemctl show -p MainPID --value "baft-tunnel-agent@$NAME.service") state=$(systemctl show -p ActiveState -p SubState --value "baft-tunnel-agent@$NAME.service" | tr '\n' '/')" >&2
+  echo "MainPID before=${PID_BEFORE} now=${PID_NOW:-0} state=${STATE_NOW}" >&2
+  echo "fleet helper state=${HELPER_NOW} control dir=[${PENDING}]" >&2
   ls -la /run/baft-tunnel/control >&2 || true
   systemctl cat "baft-tunnel-agent@$NAME.service" >&2 || true
   journalctl -u "baft-tunnel-agent@$NAME.service" -n 80 --no-pager >&2 || true
   journalctl -u "baft-tunnel-control-fleet@$NAME.service" -n 40 --no-pager >&2 || true
-  fail "systemd did not deliver fleet-hub-key"
+  fail "systemd did not deliver fleet-hub-key ($SUMMARY)"
 fi
 journalctl -u "baft-tunnel-agent@$NAME.service" --no-pager -n 200 | grep -Fq "Fleet hub listening on $LISTEN" ||
   fail "restarted Agent did not report the Fleet Hub listener on $LISTEN"
