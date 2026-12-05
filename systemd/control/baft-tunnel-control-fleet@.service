@@ -7,8 +7,13 @@ StartLimitBurst=60
 Type=oneshot
 # Fixed command, one bounded Fleet helper operation. It may sign a fleet-node CSR, provision the
 # per-instance Hub identity, or queue that Agent instance restart. No network; private keys stay root-only.
+#
+# The helper unlinks exactly the request it read, at read time (src/fleet_helper.rs, read_bounded
+# then remove_file). There is no ExecStopPost removing %i.fleet: provision, Hub restart and node
+# signing all share that one request name, so a stop-post that deleted it would also delete a
+# request the Agent published while this run was still finishing - the Hub activation that follows
+# provisioning is exactly that case, and losing it left a 202 "restart_queued" with nothing queued.
 ExecStart=/usr/local/bin/baft-tunnel fleet helper --instance %i
-ExecStopPost=/usr/bin/rm -f /run/baft-tunnel/control/%i.fleet
 TimeoutStartSec=60s
 UMask=0022
 NoNewPrivileges=true

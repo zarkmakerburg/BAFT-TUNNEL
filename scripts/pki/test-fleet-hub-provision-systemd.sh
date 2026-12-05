@@ -91,6 +91,15 @@ INSTALLED=1
 for unit in "baft-tunnel-agent@$NAME.service" "baft-tunnel-control-fleet@$NAME.path"; do
   systemctl is-active --quiet "$unit" || fail "$unit is not active after install"
 done
+# The helper unlinks exactly the request it read, at read time (src/fleet_helper.rs: read_bounded
+# then remove_file). A stop-post must not delete /run/baft-tunnel/control/%i.fleet: provision, Hub
+# restart and node signing share that name, and the Agent can publish the next request while a run
+# is still finishing - provisioning followed straight away by Hub activation is that exact
+# sequence. A stop-post deletion there silently dropped the activation (202 "restart_queued",
+# Agent MainPID unchanged, helper never ran again).
+if grep -q '^ExecStopPost=.*/control/%i\.fleet' "/etc/systemd/system/baft-tunnel-control-fleet@.service"; then
+  fail "the installed Fleet helper deletes the shared request path on stop"
+fi
 for n in $(seq 1 40); do curl -fs "http://$API/v1/health" >/dev/null 2>&1 && break; sleep 0.25; done
 curl -fs "http://$API/v1/health" >/dev/null || fail "setup-mode Agent API did not start"
 
