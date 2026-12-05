@@ -1657,6 +1657,7 @@ fn process_id() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn datagram_frames_preserve_flow_length_and_refuse_over_ceiling() {
@@ -2819,6 +2820,534 @@ mod tests {
         let _ = serve_task.await;
         target_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // Simulated path impairment (P2). Label: SIMULATED.
+    //
+    // A plain userspace UDP relay on loopback stands in for a network path: it can drop, delay and
+    // size-limit the QUIC packets a real path would carry, and it can move its own upstream source
+    // port to imitate a NAT rebind. Nothing here needs a privilege, `tc`, `netem`, a sysctl or a
+    // root helper, so these tests run in an ordinary unprivileged build step.
+    //
+    // This is simulation, not path evidence. Every result below describes a relay on 127.0.0.1 and
+    // must never be quoted as a measurement of a real path, a two-host LAB run, or acceptance of
+    // the datagram plane (ADR-0046 decisions 13/16; Reverse and UDP Reverse stay Preview).
+    // -----------------------------------------------------------------------
+
+    /// What the simulated path does to the packets on it. Disabled by default.
+    #[derive(Clone, Copy, Default)]
+    struct Impairment {
+        /// Drop one packet in every N (0 keeps every packet), counted per direction.
+        drop_every: u64,
+        /// Delay one packet in every N (0 delays nothing); delaying some packets reorders the rest.
+        delay_every: u64,
+        /// How long a delayed packet waits.
+        delay: Duration,
+        /// Drop any datagram larger than this many bytes (0 applies no limit), which is what a path
+        /// whose MTU is below the sender's assumption does silently.
+        max_packet: usize,
+    }
+
+    /// The simulated path's mutable behaviour and its counters, so a test can change the path
+    /// while a session is up instead of rebuilding the pair.
+    #[derive(Default)]
+    struct SimulatedPathState {
+        drop_every: AtomicU64,
+        delay_every: AtomicU64,
+        delay_millis: AtomicU64,
+        max_packet: AtomicUsize,
+        dropped: AtomicU64,
+        forwarded: AtomicU64,
+        rebinds: AtomicU64,
+    }
+
+    /// A userspace path between the forwarding plane and the serving plane.
+    struct SimulatedPath {
+        address: SocketAddr,
+        state: Arc<SimulatedPathState>,
+        rebind: Arc<tokio::sync::Notify>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl SimulatedPath {
+        fn start(destination: SocketAddr, impairment: Impairment) -> Self {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind the simulated path");
+            socket
+                .set_nonblocking(true)
+                .expect("the simulated path must be non-blocking");
+            let address = socket.local_addr().expect("simulated path address");
+            let near = tokio::net::UdpSocket::from_std(socket).expect("tokio socket");
+            let state = Arc::new(SimulatedPathState {
+                drop_every: AtomicU64::new(impairment.drop_every),
+                delay_every: AtomicU64::new(impairment.delay_every),
+                delay_millis: AtomicU64::new(impairment.delay.as_millis() as u64),
+                max_packet: AtomicUsize::new(impairment.max_packet),
+                ..Default::default()
+            });
+            let rebind = Arc::new(tokio::sync::Notify::new());
+            let task = tokio::spawn(relay(near, destination, state.clone(), rebind.clone()));
+            Self {
+                address,
+                state,
+                rebind,
+                task,
+            }
+        }
+
+        /// The same client keeps sending, but the far side now leaves from a different source port,
+        /// which is what a NAT does when it refreshes a mapping.
+        fn rebind(&self) {
+            self.rebind.notify_one();
+        }
+
+        /// Stop carrying datagrams larger than `bytes`, the way a path whose MTU is smaller than the
+        /// sender assumes silently drops them.
+        fn limit_packets_to(&self, bytes: usize) {
+            self.state.max_packet.store(bytes, Ordering::SeqCst);
+        }
+
+        fn dropped(&self) -> u64 {
+            self.state.dropped.load(Ordering::Relaxed)
+        }
+
+        fn forwarded(&self) -> u64 {
+            self.state.forwarded.load(Ordering::Relaxed)
+        }
+
+        fn rebinds(&self) -> u64 {
+            self.state.rebinds.load(Ordering::SeqCst)
+        }
+    }
+
+    /// One simulated path: `near` is where the forwarding plane dials, the two far sockets are the
+    /// 4-tuple the serving plane sees, and a rebind switches to the second one instead of rewriting
+    /// a socket that a `select!` branch is borrowing.
+    async fn relay(
+        near: tokio::net::UdpSocket,
+        destination: SocketAddr,
+        state: Arc<SimulatedPathState>,
+        rebind: Arc<tokio::sync::Notify>,
+    ) {
+        let first = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the far side of the simulated path");
+        let second = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the alternate far side of the simulated path");
+        let mut near_buffer = vec![0_u8; 65_536];
+        let mut first_buffer = vec![0_u8; 65_536];
+        let mut second_buffer = vec![0_u8; 65_536];
+        let mut near_peer: Option<SocketAddr> = None;
+        let mut near_index = 0_u64;
+        let mut far_index = 0_u64;
+        let mut use_second = false;
+        loop {
+            tokio::select! {
+                _ = rebind.notified() => {
+                    // The old mapping is simply gone: nothing is sent from `first` afterwards.
+                    use_second = true;
+                    state.rebinds.fetch_add(1, Ordering::SeqCst);
+                }
+                received = near.recv_from(&mut near_buffer) => match received {
+                    Ok((read, from)) => {
+                        near_peer = Some(from);
+                        near_index += 1;
+                        let far = if use_second { &second } else { &first };
+                        carry(far, destination, &near_buffer[..read], &state, near_index).await;
+                    }
+                    Err(_) => return,
+                },
+                received = first.recv_from(&mut first_buffer) => match received {
+                    Ok((read, from)) if from == destination => {
+                        far_index += 1;
+                        if let Some(peer) = near_peer {
+                            carry(&near, peer, &first_buffer[..read], &state, far_index).await;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => return,
+                },
+                received = second.recv_from(&mut second_buffer) => match received {
+                    Ok((read, from)) if from == destination => {
+                        far_index += 1;
+                        if let Some(peer) = near_peer {
+                            carry(&near, peer, &second_buffer[..read], &state, far_index).await;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => return,
+                },
+            }
+        }
+    }
+
+    /// Apply the path's current impairment to one packet and pass it on if it survives.
+    async fn carry(
+        out: &tokio::net::UdpSocket,
+        destination: SocketAddr,
+        bytes: &[u8],
+        state: &SimulatedPathState,
+        index: u64,
+    ) {
+        let limit = state.max_packet.load(Ordering::Relaxed);
+        if limit != 0 && bytes.len() > limit {
+            state.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let drop_every = state.drop_every.load(Ordering::Relaxed);
+        if drop_every != 0 && index % drop_every == 0 {
+            state.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let delay_every = state.delay_every.load(Ordering::Relaxed);
+        if delay_every != 0 && index % delay_every == 0 {
+            let millis = state.delay_millis.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+        }
+        let _ = out.send_to(bytes, destination).await;
+        state.forwarded.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A serving plane, a forwarding plane whose carrier path is the simulated relay, and an echo
+    /// target on the far side. Test-only: loopback, unprivileged, and not a product surface.
+    struct SimulatedPair {
+        dir: PathBuf,
+        client: tokio::net::UdpSocket,
+        path: SimulatedPath,
+        serve: Arc<SessionStats>,
+        peers: Arc<Mutex<Vec<SocketAddr>>>,
+        // Kept alive so the forwarding plane's `shutdown.changed()` keeps waiting instead of
+        // resolving at once on a closed channel.
+        forward_shutdown: watch::Sender<bool>,
+        shutdown: watch::Sender<bool>,
+        serve_task: tokio::task::JoinHandle<Result<()>>,
+        forward_task: tokio::task::JoinHandle<Result<()>>,
+        echo_task: tokio::task::JoinHandle<()>,
+    }
+
+    impl SimulatedPair {
+        async fn stop(self) {
+            let _ = self.shutdown.send(true);
+            let _ = self.forward_shutdown.send(true);
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.serve_task).await;
+            self.forward_task.abort();
+            self.echo_task.abort();
+            self.path.task.abort();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn simulated_pair(tag: &str, impairment: Impairment) -> SimulatedPair {
+        let dir = std::env::temp_dir().join(format!("baft-udp-sim-{tag}-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the echo target");
+        let target_address = target.local_addr().expect("target address");
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let peers_by_task = peers.clone();
+        let echo_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            while let Ok((read, from)) = target.recv_from(&mut buffer).await {
+                {
+                    let mut seen = peers_by_task.lock().expect("peers");
+                    if !seen.contains(&from) {
+                        seen.push(from);
+                    }
+                }
+                let _ = target.send_to(&buffer[..read], from).await;
+            }
+        });
+
+        let exit_address = free_udp_address();
+        let path = SimulatedPath::start(exit_address, impairment);
+        let forward_address = free_udp_address();
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let (forward_shutdown, forward_shutdown_rx) = watch::channel(false);
+        let serve = Arc::new(SessionStats::default());
+        let serve_task = tokio::spawn(serve_counting(
+            ServeParams {
+                listen: exit_address,
+                target: target_address,
+                tunnel_id: "simulated-path".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pin_of(entry_cert.as_ref()),
+                cert: dir.join("exit.crt"),
+                key: dir.join("exit.key"),
+                ca: dir.join("entry.crt"),
+                crl: None,
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx,
+            },
+            serve.clone(),
+        ));
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: path.address,
+            server_name: "localhost".into(),
+            tunnel_id: "simulated-path".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: forward_shutdown_rx,
+        }));
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the test client");
+        client
+            .connect(forward_address)
+            .await
+            .expect("connect the test client");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!serve_task.is_finished(), "the serving plane must stay up");
+        assert!(
+            !forward_task.is_finished(),
+            "the forwarding plane must stay up"
+        );
+        SimulatedPair {
+            dir,
+            client,
+            path,
+            serve,
+            peers,
+            forward_shutdown,
+            shutdown,
+            serve_task,
+            forward_task,
+            echo_task,
+        }
+    }
+
+    /// A payload whose first four bytes identify it, so an echo can be checked against exactly the
+    /// datagram that produced it and a duplicate is visible.
+    fn loss_payload(sequence: u32, size: usize) -> Vec<u8> {
+        let mut payload = vec![0_u8; size];
+        payload[..4].copy_from_slice(&sequence.to_be_bytes());
+        for (index, byte) in payload.iter_mut().enumerate().skip(4) {
+            *byte = (sequence as usize).wrapping_mul(31).wrapping_add(index) as u8;
+        }
+        payload
+    }
+
+    /// Send `payload` until its exact echo comes back. Every attempt is a fresh datagram: the plane
+    /// never retransmits one by itself, so retrying here is the caller's decision, not the carrier's.
+    async fn echo_once(
+        pair: &SimulatedPair,
+        payload: &[u8],
+        attempts: u32,
+        budget: Duration,
+    ) -> Option<Vec<u8>> {
+        let mut buffer = vec![0_u8; 4096];
+        for _ in 0..attempts {
+            pair.client.send(payload).await.expect("send");
+            let deadline = Instant::now() + budget;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(left, pair.client.recv(&mut buffer)).await {
+                    Ok(Ok(read)) => {
+                        if &buffer[..read] == payload {
+                            return Some(payload.to_vec());
+                        }
+                    }
+                    Ok(Err(_)) => return None,
+                    Err(_) => break,
+                }
+            }
+        }
+        None
+    }
+
+    /// **SIMULATED.** Loss and jitter on the carrier path: a userspace relay on loopback drops one
+    /// packet in three and delays one in four by 8 ms in each direction. What is asserted is what
+    /// the plane promises for an unreliable, unordered plane: every datagram that survives arrives
+    /// with its boundary and bytes intact, nothing is duplicated or retransmitted, and loss shows up
+    /// as missing datagrams rather than a corrupted one. This is not a measurement of any real
+    /// path and not LAB acceptance (ADR-0046 decision 16; P2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_loss_and_jitter_preserve_surviving_datagrams_exactly() {
+        const SENT: u32 = 120;
+        const SIZE: usize = 96;
+        let pair = simulated_pair(
+            "loss",
+            Impairment {
+                drop_every: 3,
+                delay_every: 4,
+                delay: Duration::from_millis(8),
+                max_packet: 0,
+            },
+        )
+        .await;
+
+        for sequence in 0..SENT {
+            pair.client
+                .send(&loss_payload(sequence, SIZE))
+                .await
+                .expect("send");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        let mut seen: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + Duration::from_millis(2_500);
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), pair.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => {
+                    let payload = buffer[..read].to_vec();
+                    let sequence =
+                        u32::from_be_bytes(payload[..4].try_into().expect("4-byte prefix"));
+                    assert_eq!(
+                        payload,
+                        loss_payload(sequence, payload.len()),
+                        "a datagram that survived the simulated path must arrive byte-exact"
+                    );
+                    assert!(
+                        seen.insert(sequence, payload).is_none(),
+                        "sequence {sequence} arrived twice: the plane retransmitted or duplicated a datagram"
+                    );
+                }
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+
+        assert!(
+            pair.path.dropped() > 0,
+            "the simulated path must have dropped at least one packet"
+        );
+        assert!(
+            pair.path.forwarded() > 0,
+            "the simulated path must have carried at least one packet"
+        );
+        assert!(
+            !seen.is_empty(),
+            "no datagram survived a 33% simulated drop; the carrier is not moving application data"
+        );
+        assert!(
+            seen.len() < SENT as usize,
+            "the simulated path dropped one packet in three, yet all {SENT} application datagrams arrived: the drop is not reaching the carrier"
+        );
+        let received = pair.serve.received.load(Ordering::Relaxed);
+        let forwarded = pair.serve.forwarded.load(Ordering::Relaxed);
+        assert!(
+            forwarded > 0 && received >= forwarded,
+            "the serving plane read {received} datagrams and forwarded {forwarded}: it cannot forward more than it read"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A NAT rebinding: the relay moves the source port the serving plane sees, which
+    /// is what a NAT does when it refreshes a mapping, while the client socket and the entry side's
+    /// path are unchanged. The plane must keep the one authenticated session and the one flow: the
+    /// target must never see a second peer (a new flow socket would mean a new session) and the same
+    /// client must keep receiving its echoes. Not LAB, not path evidence.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_nat_rebinding_keeps_the_authenticated_session_and_flow() {
+        let pair = simulated_pair("rebind", Impairment::default()).await;
+        assert!(
+            echo_once(&pair, b"before-rebind", 20, Duration::from_millis(250))
+                .await
+                .is_some(),
+            "the flow must be established before the simulated rebind"
+        );
+
+        pair.path.rebind();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            pair.path.rebinds(),
+            1,
+            "the simulated path must rebind once"
+        );
+
+        assert!(
+            echo_once(&pair, b"after-rebind", 40, Duration::from_millis(250))
+                .await
+                .is_some(),
+            "a NAT rebind must not end the authenticated session or its flow: the same client kept sending and never got its echo"
+        );
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            1,
+            "the target saw a second peer: a new flow socket means the session was re-established instead of migrated"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A path MTU below what the largest frame needs: after the session is up the
+    /// relay is told to drop any datagram above 1200 bytes, and a datagram at the plane's ceiling
+    /// (a 1181-byte payload in a 1200-byte frame becomes a larger UDP datagram once QUIC's header and
+    /// AEAD tag are added) is black-holed. The plane must not truncate, fragment or convert it:
+    /// nothing arrives at all, and a small datagram still works afterwards on the same session. That
+    /// the ceiling datagram is dropped by a 1200-byte-limited path is itself the measurement: the
+    /// frame is 1200 bytes, so the UDP datagram carrying it is strictly larger, and the plane never
+    /// shrinks, truncates or splits it to fit. Not LAB, not a real-path MTU measurement.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_path_mtu_black_hole_never_truncates_and_small_datagrams_survive() {
+        let pair = simulated_pair("pmtu", Impairment::default()).await;
+        assert!(
+            echo_once(&pair, &loss_payload(1, 64), 20, Duration::from_millis(250))
+                .await
+                .is_some(),
+            "a small datagram must work before the path is limited"
+        );
+
+        pair.path.limit_packets_to(1200);
+        // Drain replies already in flight so the black-hole check cannot mistake a stale echo for
+        // the ceiling datagram's reply.
+        let mut buffer = vec![0_u8; 4096];
+        let drain = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < drain {
+            let _ = tokio::time::timeout(Duration::from_millis(50), pair.client.recv(&mut buffer))
+                .await;
+        }
+
+        pair.client
+            .send(&loss_payload(2, MAX_PAYLOAD))
+            .await
+            .expect("send the ceiling datagram");
+        let deadline = Instant::now() + Duration::from_millis(1_200);
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), pair.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => panic!(
+                    "a {read}-byte datagram arrived over a path that cannot carry it: the plane must drop it whole, never truncate or fragment it"
+                ),
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+
+        assert!(
+            echo_once(&pair, &loss_payload(3, 64), 30, Duration::from_millis(250))
+                .await
+                .is_some(),
+            "the session must survive a black-holed datagram: a small datagram afterwards must still be carried"
+        );
+        assert!(
+            pair.path.dropped() > 0,
+            "the simulated path must have dropped the datagram it could not carry"
+        );
+        pair.stop().await;
     }
 
     /// A target that streams a numbered reply every 50 ms to every peer it has heard from, the way
