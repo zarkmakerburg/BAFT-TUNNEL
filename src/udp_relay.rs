@@ -2245,6 +2245,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Reverse topology end to end over real sockets: the service node (forward) initiates the
+    /// session to the public node (serve). The client-facing socket is on the service side and
+    /// the target socket is on the public side; there is no target socket on the service side.
+    /// ADR-0058 gate (f): loopback test for the UDP Reverse topology.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn udp_reverse_topology_end_to_end_over_real_sockets() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-reverse-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exit_cert = self_signed(&dir, "exit");
+        let entry_cert = self_signed(&dir, "entry");
+
+        // UDP echo target on the public (serve) side.
+        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind echo");
+        let echo_address = echo.local_addr().expect("echo address");
+        let echo_task = tokio::spawn(async move {
+            let mut buffer = vec![0_u8; 65_536];
+            while let Ok((read, from)) = echo.recv_from(&mut buffer).await {
+                let _ = echo.send_to(&buffer[..read], from).await;
+            }
+        });
+
+        // Public (serve) node owns the QUIC endpoint + target socket.
+        let exit_address = free_udp_address();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_task = tokio::spawn(serve(ServeParams {
+            listen: exit_address,
+            target: echo_address,
+            tunnel_id: "reverse-relay-test".into(),
+            local_id: "exit".into(),
+            peer_id: "entry".into(),
+            reverse: true,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(entry_cert.as_ref()),
+            cert: dir.join("exit.crt"),
+            key: dir.join("exit.key"),
+            ca: dir.join("entry.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx.clone(),
+        }));
+
+        // Service (forward) node owns the user-facing socket only -- no target socket.
+        let forward_address = free_udp_address();
+        let forward_task = tokio::spawn(forward(ForwardParams {
+            listen: forward_address,
+            remote: exit_address,
+            server_name: "localhost".into(),
+            tunnel_id: "reverse-relay-test".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: true,
+            protocol_version: 2,
+            peer_fingerprint: pin_of(exit_cert.as_ref()),
+            cert: dir.join("entry.crt"),
+            key: dir.join("entry.key"),
+            ca: dir.join("exit.crt"),
+            crl: None,
+            flow_idle: FLOW_IDLE,
+            shutdown: watch::channel(false).1,
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serve_task.is_finished(), "the serve plane must stay up");
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("client socket");
+        client
+            .connect(forward_address)
+            .await
+            .expect("connect the client socket");
+
+        for size in [64_usize, 512, 1181] {
+            let payload: Vec<u8> = (0..size).map(|value| (value % 251) as u8).collect();
+            let mut delivered = None;
+            for _attempt in 0..20 {
+                client.send(&payload).await.expect("send");
+                let mut buffer = vec![0_u8; 4096];
+                match tokio::time::timeout(Duration::from_millis(250), client.recv(&mut buffer))
+                    .await
+                {
+                    Ok(Ok(read)) => {
+                        delivered = Some(buffer[..read].to_vec());
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+            assert_eq!(
+                delivered.as_deref(),
+                Some(payload.as_slice()),
+                "size {size} must arrive byte-exact in Reverse mode"
+            );
+        }
+
+        // Above the ceiling: refused.
+        client.send(&vec![7_u8; 1300]).await.expect("oversize send");
+        let mut buffer = vec![0_u8; 4096];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), client.recv(&mut buffer))
+                .await
+                .is_err(),
+            "a datagram above the ceiling must not be delivered in Reverse mode"
+        );
+
+        shutdown_tx.send(true).expect("shutdown");
+        let _ = serve_task.await;
+        forward_task.abort();
+        echo_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A flow whose target keeps replying must survive idle expiry: `expire_flows` runs on every
     /// arriving datagram and must count reply traffic as activity. The client stays quiet for
     /// longer than `flow_idle` while the target streams; a second flow's datagram then runs the

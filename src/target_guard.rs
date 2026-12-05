@@ -91,11 +91,14 @@ impl LookupGate {
     /// Decide whether a fresh lookup may run now. Records it when allowed.
     pub fn ask(&mut self, ip: IpAddr, now: u64) -> Gate {
         if let Some((t, v)) = self.cache.get(&ip) {
-            if now.saturating_sub(*t) < self.ttl_s {
+            // A cache entry stamped ahead of the reader's clock is not current evidence: the
+            // saturating age would otherwise be zero and pin the entry forever (F-13).
+            if *t <= now && now.saturating_sub(*t) < self.ttl_s {
                 return Gate::Cached(v.clone());
             }
         }
-        self.log.retain(|(t, _)| now.saturating_sub(*t) < 3600);
+        self.log
+            .retain(|(t, _)| *t <= now && now.saturating_sub(*t) < 3600);
         let per = self.log.iter().filter(|(_, i)| *i == ip).count();
         if per >= self.per_target_per_hour || self.log.len() >= self.global_per_hour {
             return Gate::Limited;
@@ -160,6 +163,15 @@ mod tests {
         assert_eq!(suggest_role(Some("??")), None);
         assert_eq!(suggest_role(Some("ir")), Some("iran"));
         assert_eq!(suggest_role(Some("DE")), Some("abroad"));
+    }
+
+    #[test]
+    fn future_stamped_cache_is_not_treated_as_current() {
+        let mut g = LookupGate::new(600, 2, 3);
+        let a = ip("8.8.8.8");
+        g.store(a, 1000, "US".into());
+        // A cache entry stamped ahead of the reader's clock must not be served as cached.
+        assert_eq!(g.ask(a, 500), Gate::Allowed);
     }
 
     #[test]

@@ -201,7 +201,10 @@ impl Registry {
         {
             return Err(TokenError::Unknown);
         }
-        if now.saturating_sub(dropped_at) > self.grace {
+        // A drop stamped ahead of the reader's clock is not trustworthy evidence of a drop:
+        // the saturating age would otherwise be zero and keep a (possibly still-alive) session's
+        // token redeemable indefinitely. Treat such a stamp as expired.
+        if dropped_at > now || now.saturating_sub(dropped_at) > self.grace {
             self.remove(old);
             return Err(TokenError::Expired);
         }
@@ -227,7 +230,7 @@ impl Registry {
             .iter()
             .filter(|(_, e)| {
                 e.dropped_at
-                    .is_some_and(|at| now.saturating_sub(at) > grace)
+                    .is_some_and(|at| at > now || now.saturating_sub(at) > grace)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -390,5 +393,19 @@ mod tests {
         assert!(!shown.contains("171") && !shown.to_lowercase().contains("ab, ab"));
         assert!(!shown.contains("205"), "{shown}");
         assert!(shown.contains("sessions"));
+    }
+
+    #[test]
+    fn a_future_dropped_stamp_is_not_trusted_as_a_drop() {
+        let mut r = Registry::new(G, 4);
+        let old = r.register([1; 16], [9; 32], secs(0)).unwrap();
+        r.bind_stream(old, 7).unwrap();
+        let new = r.register([2; 16], [8; 32], secs(1)).unwrap();
+        // Drop recorded with a clock ahead of the reader: must not keep the token redeemable.
+        r.drop_session(old, secs(100));
+        assert_eq!(
+            r.redeem(&[1; 16], &[9; 32], new, secs(2)),
+            Err(TokenError::Expired)
+        );
     }
 }

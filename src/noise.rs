@@ -127,9 +127,9 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut state = Builder::new(params()?)
-        .local_private_key(local_private)
-        .remote_public_key(pinned_remote_static)
-        .prologue(prologue)
+        .local_private_key(local_private)?
+        .remote_public_key(pinned_remote_static)?
+        .prologue(prologue)?
         .build_initiator()
         .context("build Noise IK initiator")?;
 
@@ -163,8 +163,8 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut state = Builder::new(params()?)
-        .local_private_key(local_private)
-        .prologue(prologue)
+        .local_private_key(local_private)?
+        .prologue(prologue)?
         .build_responder()
         .context("build Noise IK responder")?;
 
