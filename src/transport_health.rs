@@ -87,7 +87,8 @@ impl RttEstimator {
     /// `None` when there is no sample or the last one is stale.
     pub fn fresh(&self, now: Duration, stale_after: Duration) -> Option<(f64, f64)> {
         let last = self.last_sample?;
-        if now.saturating_sub(last) > stale_after {
+        // A sample stamped ahead of the reader's clock is not current evidence.
+        if last > now || now - last > stale_after {
             return None;
         }
         Some((self.srtt_ms?, self.jitter_ms?))
