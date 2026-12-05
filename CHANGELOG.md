@@ -4,6 +4,29 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
+## Unreleased — future-dated evidence hardening (2026-12-05)
+
+### Changed
+
+- **Future-dated evidence is no longer treated as current.** Agent surfaces (`udp_status`, `traffic`,
+  tunnel `data_path`/`counters_age`/`last_bidirectional`, in-product integrity probe) now report
+  `unknown`/not-live when a sample is stamped ahead of the reader's clock, instead of a saturating
+  age of zero that made a stale/future document look maximally fresh. Fleet reports such nodes as
+  `future` (not live). `transport_health::RttEstimator::fresh` returns `None` for future stamps.
+  The same guard was applied to latent surfaces `target_guard::LookupGate` (cache TTL and per-hour
+  budget window) and `resume_registry` (drop stamp).
+
+### Evidence
+
+- Branch: `fix/future-evidence-agent-surfaces` @ `058a9d0dfc24562c310a50ec8cc1736c65d4664c`.
+- `cargo build` ✅; default tests 676 passed/0 failed/8 ignored; udp-carrier 701 passed/0 failed/8 ignored;
+  `cargo fmt --all --check` ✅; `cargo clippy --locked --all-targets` ✅ (default + udp-carrier);
+  `cargo audit -D warnings` ✅ exit 0.
+- Regression tests: `a_future_datagram_sample_is_unknown_not_a_served_plane`,
+  `a_future_report_is_not_live`, `future_stamped_cache_is_not_treated_as_current`,
+  `a_future_dropped_stamp_is_not_trusted_as_a_drop`.
+- Issue #2 checkpoints: 7432432533, 7432505163.
+
 ## v0.5.0 — 2026-11-29
 
 Preview release on top of `v0.4.0`. The opt-in datagram plane becomes **observable**: an operator who
