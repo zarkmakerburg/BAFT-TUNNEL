@@ -609,6 +609,21 @@ pub async fn serve(options: ServerOptions) -> Result<()> {
 }
 
 pub async fn serve_versioned(options: ServerOptions, protocol_version: u16) -> Result<()> {
+    serve_versioned_prebound(options, protocol_version, None, None).await
+}
+
+/// [`serve_versioned`], with listeners the caller already bound.
+///
+/// It exists for the tests: reserving an ephemeral port, closing it and binding again later lets
+/// any other process on the machine take that port in between, which showed up as a `connect`
+/// panic in the reverse test and as a redial in the Direct one. Handing over the bound listener
+/// removes the window. The product always passes `None` and binds from its configuration.
+async fn serve_versioned_prebound(
+    options: ServerOptions,
+    protocol_version: u16,
+    prebound_listen: Option<TcpListener>,
+    prebound_ingress: Option<TcpListener>,
+) -> Result<()> {
     crate::session_status::start_publisher();
     crate::policy_status::start_publisher(
         if options.noise.is_some() {
@@ -633,9 +648,12 @@ pub async fn serve_versioned(options: ServerOptions, protocol_version: u16) -> R
     };
     let ingress = match ingress_addr {
         Some(addr) => {
-            let listener = TcpListener::bind(addr)
-                .await
-                .with_context(|| format!("bind {addr}"))?;
+            let listener = match prebound_ingress {
+                Some(listener) => listener,
+                None => TcpListener::bind(addr)
+                    .await
+                    .with_context(|| format!("bind {addr}"))?,
+            };
             let (sender, receiver) = mpsc::channel::<TcpStream>(options.max_streams);
             Some(Arc::new(IngressSide {
                 listener,
@@ -670,9 +688,12 @@ pub async fn serve_versioned(options: ServerOptions, protocol_version: u16) -> R
             ))
         }
     };
-    let listener = TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("bind {listen}"))?;
+    let listener = match prebound_listen {
+        Some(listener) => listener,
+        None => TcpListener::bind(listen)
+            .await
+            .with_context(|| format!("bind {listen}"))?,
+    };
     let control_server = configured_control_server();
     let sessions = Arc::new(Semaphore::new(MAX_SESSIONS));
     let pending = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
@@ -3462,10 +3483,11 @@ mod tests {
             }
         });
 
-        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reservation.local_addr().unwrap();
-        drop(reservation);
-        let server_task = tokio::spawn(serve(ServerOptions {
+        // Bound here and handed over: `cargo test` runs many of these at once, and a port that was
+        // reserved and dropped is the one another test's `bind(0)` picks next.
+        let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listen.local_addr().unwrap();
+        let options = ServerOptions {
             listen: address.to_string(),
             target: target.to_string(),
             ingress: None,
@@ -3485,7 +3507,13 @@ mod tests {
             max_streams: 8,
             profile: None,
             adaptive: false,
-        }));
+        };
+        let server_task = tokio::spawn(serve_versioned_prebound(
+            options,
+            PROTOCOL_V1,
+            Some(listen),
+            None,
+        ));
         for _ in 0..100 {
             if TcpStream::connect(address).await.is_ok() {
                 break;
@@ -4200,16 +4228,14 @@ mod tests {
                 });
             }
         });
-        let reserve = || async {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let a = l.local_addr().unwrap();
-            drop(l);
-            a
-        };
-        let tunnel_address = reserve().await;
-        let ingress_address = reserve().await;
+        // Bound here and handed to `serve`: a reserved-then-dropped port can be taken by another
+        // test binding an ephemeral port between the drop and the server's bind.
+        let tunnel_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel_address = tunnel_listen.local_addr().unwrap();
+        let ingress_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ingress_address = ingress_listen.local_addr().unwrap();
         let direction = ConnectionDirection::Reverse;
-        let public_task = tokio::spawn(serve(ServerOptions {
+        let options = ServerOptions {
             listen: tunnel_address.to_string(),
             target: String::new(),
             ingress: Some(ingress_address.to_string()),
@@ -4229,7 +4255,13 @@ mod tests {
             max_streams: 8,
             profile: None,
             adaptive: false,
-        }));
+        };
+        let public_task = tokio::spawn(serve_versioned_prebound(
+            options,
+            PROTOCOL_V1,
+            Some(tunnel_listen),
+            Some(ingress_listen),
+        ));
         for _ in 0..100 {
             if TcpStream::connect(ingress_address).await.is_ok() {
                 break;
@@ -4338,17 +4370,15 @@ mod tests {
                 });
             }
         });
-        let reserve = || async {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let a = l.local_addr().unwrap();
-            drop(l);
-            a
-        };
-        let tunnel_address = reserve().await;
-        let ingress_address = reserve().await;
+        // Bound here and handed to `serve`: a reserved-then-dropped port can be taken by any other
+        // test binding an ephemeral port between the drop and the server's bind.
+        let tunnel_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel_address = tunnel_listen.local_addr().unwrap();
+        let ingress_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ingress_address = ingress_listen.local_addr().unwrap();
 
         let direction = ConnectionDirection::Reverse;
-        let public_task = tokio::spawn(serve(ServerOptions {
+        let options = ServerOptions {
             listen: tunnel_address.to_string(),
             target: String::new(),
             ingress: Some(ingress_address.to_string()),
@@ -4368,7 +4398,13 @@ mod tests {
             max_streams: 8,
             profile: None,
             adaptive: false,
-        }));
+        };
+        let public_task = tokio::spawn(serve_versioned_prebound(
+            options,
+            PROTOCOL_V1,
+            Some(tunnel_listen),
+            Some(ingress_listen),
+        ));
         for _ in 0..100 {
             if TcpStream::connect(tunnel_address).await.is_ok() {
                 break;
@@ -4674,10 +4710,13 @@ mod tests {
             address
         }
         let dead_address = reserve().await;
-        let tunnel_address = reserve().await;
-        let ingress_address = reserve().await;
+        // Handed to `serve` below: a reserved-then-dropped port can be taken by another test.
+        let tunnel_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel_address = tunnel_listen.local_addr().unwrap();
+        let ingress_listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ingress_address = ingress_listen.local_addr().unwrap();
         let direction = ConnectionDirection::Reverse;
-        let public_task = tokio::spawn(serve(ServerOptions {
+        let options = ServerOptions {
             listen: tunnel_address.to_string(),
             target: String::new(),
             ingress: Some(ingress_address.to_string()),
@@ -4697,7 +4736,13 @@ mod tests {
             max_streams: 8,
             profile: None,
             adaptive: false,
-        }));
+        };
+        let public_task = tokio::spawn(serve_versioned_prebound(
+            options,
+            PROTOCOL_V1,
+            Some(tunnel_listen),
+            Some(ingress_listen),
+        ));
         for _ in 0..100 {
             if TcpStream::connect(ingress_address).await.is_ok() {
                 break;
