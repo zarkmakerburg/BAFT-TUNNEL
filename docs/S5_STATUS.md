@@ -2,6 +2,8 @@
 
 **Status as of 2026-12-01: OPEN — no independent human sign-off is recorded.**
 
+Current evidence refresh: [S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
+
 This document is the disposition record for S5. It is not a security review, not an approval and
 not a production-readiness claim. It closes no finding and changes no code. The only thing it
 settles is where S5 stands and what must happen before it can move.
@@ -9,11 +11,11 @@ settles is where S5 stands and what must happen before it can move.
 | | |
 |---|---|
 | Repository | `zarkmakerburg/BAFT-TUNNEL` |
-| `main` at this disposition | `880effe846e97d48e961915640eafd7e782cb7ff` (squash of PR #589) |
-| Exact-SHA CI on `main` | `rust`, `ubuntu-2204-baseline`, `lab-config` SUCCESS (phase1-rust run 46568545949; check runs for the SHA all completed `success`) |
-| Prepared by | Codebuff agent — a contributor to the code under review, therefore **not independent** |
-| Two-host LAB | Not used for this disposition; no host, CRL, certificate or SSH action was taken |
-| Evidence level | Source/doc reconciliation + hosted-CI record. No local build, test run or dynamic security test in this pass |
+| `main` at this disposition | `ed9561ac2c7fa787a51ad0ac2fba4d4d69a36601` (current exact SHA; docs-only evidence refresh on top of #595) |
+| Exact-SHA CI on `main` | Current SHA `ed9561a`: 22/22 check-runs SUCCESS ([run 46605787375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46605787375)). This is a docs-only follow-up to code SHA `ea8bd09`; Rust job 512 passed + 8 ignored, plus 6 protocol tests passed. |
+| Prepared by | Prior disposition: Codebuff agent; current refresh: ChatGPT AI agent. Neither is an independent human reviewer. |
+| Two-host LAB | Latest read-only inventory run 46481847206 (SHA `ef97e96`) found both hosts reachable but uninstalled, with no CA/cert/CRL; no current-SHA S5 key-custody or revocation run |
+| Evidence level | Source/doc reconciliation + exact-current-main hosted CI on `ed9561a` (code tree unchanged from `ea8bd09`). 512 Rust tests and 6 protocol tests passed; 8 tests ignored. Full S5 matrix and two-host S5 LAB remain incomplete |
 | S5 status after this document | **OPEN** |
 
 ## 1. Why S5 cannot be closed here
@@ -29,13 +31,17 @@ act human-only:
 - [DEVELOPMENT_PRIORITY_PLAN.md](DEVELOPMENT_PRIORITY_PLAN.md): a real, independent reviewer and a
   signed report are the completion criterion.
 
+An earlier owner waiver for independent review at **Phase 1 acceptance** is scoped to that milestone; it does not waive the separate Issue #543 M5 S5 human-review/sign-off requirement.
+
 A green CI run is not a security review. This disposition therefore does not mark S5 complete.
 
-## 2. Agent-actionable findings: fixed or explicitly accepted
+## 2. Earlier agent-actionable findings: fixed or explicitly accepted
 
-Every finding with a code fix available has been fixed on `main` with regression coverage. The
-commit and test names below were verified in the tree at `880effe`; the suite is green in CI on
-that SHA, but the tests were **not** re-executed locally in this pass.
+The findings in the table below were fixed or accepted in the earlier reviewed baseline. Their
+commit and test names were verified in the tree at `880effe`; current exact-main CI re-ran the
+suite on `ed9561a` (a docs-only follow-up to code SHA `ea8bd09`) with 512 passed, 8 ignored, and
+6 protocol tests passed. This table does **not** disposition the newer #594/#595 systemd scan
+findings listed immediately below; those remain open candidates.
 
 | Finding | Disposition | Fix / evidence |
 |---|---|---|
@@ -46,16 +52,17 @@ that SHA, but the tests were **not** re-executed locally in this pass.
 | Whole-`main` audit Info items (manage-group invariant, unauthenticated health/assets, TLS reload metadata, live sessions after a CRL change) | Accepted / documented, no Critical or High finding | [SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md](SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md) §5 |
 | Earlier P0/P1 assessment SA-01..SA-10 | Fixed or accepted as recorded | [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) |
 
-No Critical or High finding is open from these reviews. That statement is about the reviewed
-source, not about exploitability: the negative cases were not executed dynamically.
+No Critical or High finding is open from the earlier reviews. This statement is limited to their reviewed source and does not certify the current code SHA. Current-main #594/#595 systemd policy scanning has candidate policy-ownership, precedence, enumeration, and non-UTF-8 filename findings described in the evidence refresh. It also omits higher-priority `system.control`, transient and generator roots listed by systemd v249's system-unit search path. PR #596 is not merged and is not a fix on `main`; PR #602 stages the expanded shared resolver and tests but remains unverified by exact-head CI. The prior whole-main source audit was partial, not a full audit; its explicit scope exclusions are listed in the current evidence refresh.
+
+A separate **PKI workflow-recovery residual** is also recorded in the evidence refresh: the root helper can replay a durable receipt for the same request ID and identical digest, but the React wizard creates a new ID on each attempt and the Agent has no standalone receipt lookup route. The PKI helper's 65 s timeout maps to its own 503; the generic 80 s route-timeout message about reading a receipt is not the normal PKI timeout path. This is an observability/recovery gap, not evidence of private-key export or a privilege-boundary bypass; it should be explicitly dispositioned by the reviewer.
 
 ## 3. What remains, and who must do it
 
 | # | Item | Owner | Why an agent cannot finish it |
 |---|---|---|---|
 | 1 | **Independent human reviewer**: named person, independence statement, reviewed SHA, scope, date, signed result | Owner | The rules require someone outside the authors/implementers; an agent cannot be that person or invent one |
-| 2 | Dynamic evidence on the reviewed SHA: negative TLS/mTLS cases (wrong CA/SAN/pin, expired, revoked, stale CRL), Agent abuse cases, bounded-load/queue tests | Can be agent work if separately scoped | Not run in any S5 pass so far; would need an explicit task and environment |
-| 3 | LAB evidence (owner-authorized): key ownership/modes and backup handling on both hosts; CRL propagation and active-session behaviour after revocation | Owner authorization + agent execution | Host access, CRL push and two-host windows are gated |
+| 2 | Complete dynamic evidence on the final reviewed SHA: negative TLS/mTLS, Agent abuse, bounded-load/queue tests and fuzz | Can be agent work if separately scoped | Exact-current-main CI (`ed9561a`) covers substantial TLS/mTLS, PKI, Agent loopback and queue cases. PR #599 adds connection saturation/recovery and nginx differential coverage (head `6c8546b`, 9/16 checks SUCCESS, three in progress, four queued); PR #600 adds stale-CRL replay coverage (head `15c1a5b`, 14/14 exact-head checks SUCCESS, unmerged); PR #602 carries the shared systemd resolver fix and regression tests (head `08d0d33`, 0/15 completed, queued). None is current-main evidence until merged and re-run on the resulting SHA. Current-main fuzz is still missing. See the evidence refresh |
+| 3 | LAB evidence (owner-authorized): key ownership/modes and backup handling on both hosts; CRL propagation and active-session behaviour after revocation | Owner authorization + agent execution | Latest inventory found both hosts bare; a new install/revocation run is required and remains separately gated |
 | 4 | Dedicated UDP datagram-plane security review | Owner / independent reviewer | Separate Preview gate; the plane has no independent review ([UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md](UDP_CARRIER_SECURITY_REVIEW_PACKAGE.md)) |
 | 5 | Reverse two-host acceptance and security tests | Owner authorization | Reverse stays Preview until its own acceptance is recorded ([REVERSE_ACCEPTANCE.md](REVERSE_ACCEPTANCE.md)) |
 | 6 | **Owner decisions**: node-key custody model (plaintext PEM accepted with controls, or a key store/HSM); CRL propagation SLA and active-session policy; preflight probe target scope; OpenSSL stderr minimisation | Owner | These are product/risk-acceptance decisions, not code-only fixes |
@@ -95,8 +102,7 @@ S5 may move to CLOSED only when every box has linked evidence:
 - [ ] The exact reviewed SHA is recorded, and it is the final post-fix SHA (not an ancestor).
 - [ ] All Critical/High findings are fixed; every Medium/Low/Info item is fixed or explicitly
       accepted by the owner with a written rationale.
-- [ ] Dynamic negative tests were executed on the reviewed SHA and their results recorded (TLS/mTLS,
-      Agent API, bounded load/queue).
+- [ ] Complete dynamic negative-test matrix on the final reviewed SHA. Exact-current-main CI has partial dynamic coverage (TLS/mTLS, Agent API and queue cases); Agent 16-connection saturation, nginx differential, and current-SHA fuzz remain outstanding until PR #599 and fuzz evidence complete. Systemd resolver regression tests in PR #602 are also pending. See [current-main evidence](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
 - [ ] The owner has recorded the node-key custody decision and the CRL propagation/active-session
       decision.
 - [ ] LAB evidence for key custody and revocation is recorded, or the absence is explicitly
@@ -111,10 +117,8 @@ S5 may move to CLOSED only when every box has linked evidence:
 
 - It does not claim S5 is closed, passed or independently reviewed.
 - It does not claim the product is secure or production-ready.
-- It does not claim dynamic tests, LAB runs, exploit attempts or a two-host acceptance were
-  performed.
+- It does not claim the full dynamic S5 matrix or current-SHA two-host S5 acceptance was performed. Some exact-SHA hosted CI integration tests did execute; their scope and limits are recorded in [current-main evidence](S5_CURRENT_MAIN_EVIDENCE_2026-12-01.md).
 - It does not promote Reverse, the UDP datagram plane or the BAFT engine out of Preview.
 - It does not change code, configuration, certificates, CRLs, workflows or hosts.
 
-**Current answer to "is S5 settled?":** the agent-side work is settled and recorded; the gate
-itself remains **OPEN** until an independent human reviewer signs off on the final SHA.
+**Current answer to "is S5 settled?":** agent-side remediation and evidence work is **not yet settled**: current-main #594/#595 systemd scan candidates remain open, dynamic test PRs are pending, and owner/LAB/reviewer gates remain open. S5 stays **OPEN** until all technical items are dispositioned and an independent human reviewer signs off on the final SHA.
