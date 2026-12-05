@@ -33,6 +33,14 @@ jobs:
         run: cargo +1.88.0 deny check licenses sources
       - name: Check formatting
         run: cargo +1.88.0 fmt --all -- --check
+      - name: Install nginx for Agent framing differential
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends nginx-core
+      - name: Run the Agent HTTP framing differential against nginx
+        env:
+          BAFT_NGINX_BIN: /usr/sbin/nginx
+        run: cargo +1.88.0 test --locked --bin baft-tunnel nginx_differential -- --ignored --nocapture
       - name: Run focused Rust tests
         run: cargo +1.88.0 test --locked --all-targets
       - name: Run Clippy
@@ -210,6 +218,10 @@ jobs:
           sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx
           sudo systemctl stop nginx 2>/dev/null || true
           sudo timeout 300 bash scripts/test-panel-https.sh
+      - name: Run the Agent HTTP framing differential against Ubuntu 22.04 nginx
+        env:
+          BAFT_NGINX_BIN: /usr/sbin/nginx
+        run: cargo +1.88.0 test --locked --bin baft-tunnel nginx_differential -- --ignored --nocapture
       - name: Test panel HTTPS with real certbot against local Pebble ACME test CAs (webroot challenge, issuance, install, re-run, validation-failure rollback)
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot
