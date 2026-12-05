@@ -2108,6 +2108,7 @@ pub async fn forward_versioned(options: ForwardOptions, protocol_version: u16) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering as AtomicOrdering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     #[tokio::test]
@@ -3219,6 +3220,783 @@ mod tests {
         let _ = server_task.await;
         let _ = echo_task.await;
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // P2: Direct stall detection, rotation and soak. Label: SIMULATED path.
+    //
+    // A userspace TCP relay on loopback stands in for the path between the Direct dialer and the
+    // server. It can stop carrying bytes (a black-holed flow) or carry them at a slow, steady rate
+    // (a slow link). Ordinary TCP sockets only: no CAP_NET_ADMIN, no tc/netem, no raw sockets, no
+    // privileges, no firewall/route/sysctl change. Nothing below measures a real path or the
+    // two-host LAB; every result is SIMULATED (ADR-0049, ADR-0041) and reflected in
+    // docs/P2_DIRECT_STALL_ROTATION_SOAK.md.
+    // -----------------------------------------------------------------------
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LinkMode {
+        Forward = 0,
+        /// Stop carrying bytes in both directions: each sender's window fills and its oldest
+        /// unacknowledged data ages, which is the dead-path condition the kernel timer watches.
+        Stall = 1,
+        /// Carry every byte, but at about 100 KiB/s, so the link is slow while always progressing.
+        Trickle = 2,
+    }
+
+    struct LinkState {
+        mode: AtomicU8,
+        accepted: AtomicUsize,
+        closed: AtomicUsize,
+        bytes_up: std::sync::atomic::AtomicU64,
+        bytes_down: std::sync::atomic::AtomicU64,
+    }
+
+    impl LinkState {
+        fn mode(&self) -> LinkMode {
+            match self.mode.load(AtomicOrdering::SeqCst) {
+                1 => LinkMode::Stall,
+                2 => LinkMode::Trickle,
+                _ => LinkMode::Forward,
+            }
+        }
+    }
+
+    /// The simulated path: `forward` dials `address`, every accepted connection is relayed to the
+    /// server address given at start.
+    struct SimulatedLink {
+        address: SocketAddr,
+        state: Arc<LinkState>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl SimulatedLink {
+        async fn start(upstream: SocketAddr) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind the simulated link");
+            let address = listener.local_addr().expect("simulated link address");
+            let state = Arc::new(LinkState {
+                mode: AtomicU8::new(LinkMode::Forward as u8),
+                accepted: AtomicUsize::new(0),
+                closed: AtomicUsize::new(0),
+                bytes_up: std::sync::atomic::AtomicU64::new(0),
+                bytes_down: std::sync::atomic::AtomicU64::new(0),
+            });
+            let for_task = state.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((down, _)) = listener.accept().await else {
+                        return;
+                    };
+                    // A real black-holed flow does not acknowledge what it swallows. A userspace
+                    // relay that merely stops reading would still ACK into its (auto-tuned, multi-
+                    // megabyte) receive buffer, which is a different failure. An unprivileged
+                    // SO_RCVBUF keeps the window small so the sender's bytes stay unacknowledged,
+                    // which is the condition `engine::TCP_USER_TIMEOUT` exists for.
+                    shrink_receive_buffer(&down, 8 * 1024);
+                    for_task.accepted.fetch_add(1, AtomicOrdering::SeqCst);
+                    let Ok(up) = TcpStream::connect(upstream).await else {
+                        for_task.closed.fetch_add(1, AtomicOrdering::SeqCst);
+                        continue;
+                    };
+                    let state = for_task.clone();
+                    tokio::spawn(async move {
+                        relay(down, up, state.clone()).await;
+                        state.closed.fetch_add(1, AtomicOrdering::SeqCst);
+                    });
+                }
+            });
+            Self {
+                address,
+                state,
+                task,
+            }
+        }
+
+        fn set_mode(&self, mode: LinkMode) {
+            self.state.mode.store(mode as u8, AtomicOrdering::SeqCst);
+        }
+
+        fn accepted(&self) -> usize {
+            self.state.accepted.load(AtomicOrdering::SeqCst)
+        }
+
+        fn closed(&self) -> usize {
+            self.state.closed.load(AtomicOrdering::SeqCst)
+        }
+
+        /// Connections this path is carrying right now; a leak shows up as a number that never
+        /// returns to the tunnel's one live session.
+        fn live(&self) -> usize {
+            self.accepted().saturating_sub(self.closed())
+        }
+
+        fn bytes_up(&self) -> u64 {
+            self.state.bytes_up.load(AtomicOrdering::Relaxed)
+        }
+
+        fn bytes_down(&self) -> u64 {
+            self.state.bytes_down.load(AtomicOrdering::Relaxed)
+        }
+    }
+
+    /// Unprivileged per-socket option (allowed by ADR-0046 constraint 1's spirit: no privilege, no
+    /// global state). Only the simulator's own sockets are touched.
+    #[cfg(target_os = "linux")]
+    fn shrink_receive_buffer(socket: &TcpStream, bytes: i32) {
+        use std::os::fd::AsRawFd;
+        let fd = socket.as_raw_fd();
+        // SAFETY: `fd` is a live socket owned by `socket` for this call and `bytes` is a c_int
+        // passed by pointer with its exact size.
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&bytes as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "SO_RCVBUF on the simulated path: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn shrink_receive_buffer(_socket: &TcpStream, _bytes: i32) {}
+
+    async fn relay(down: TcpStream, up: TcpStream, state: Arc<LinkState>) {
+        let (down_read, down_write) = down.into_split();
+        let (up_read, up_write) = up.into_split();
+        let upward = pump(down_read, up_write, state.clone(), true);
+        let downward = pump(up_read, down_write, state.clone(), false);
+        let _ = tokio::join!(upward, downward);
+    }
+
+    async fn pump(
+        mut read: tokio::net::tcp::OwnedReadHalf,
+        mut write: tokio::net::tcp::OwnedWriteHalf,
+        state: Arc<LinkState>,
+        up: bool,
+    ) {
+        let mut buffer = vec![0_u8; 16 * 1024];
+        loop {
+            while state.mode() == LinkMode::Stall {
+                sleep(Duration::from_millis(20)).await;
+            }
+            let read = match timeout(Duration::from_millis(50), read.read(&mut buffer)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => return,
+                Ok(Ok(read)) => read,
+                Err(_) => continue,
+            };
+            if state.mode() == LinkMode::Trickle {
+                for chunk in buffer[..read].chunks(1024) {
+                    while state.mode() == LinkMode::Stall {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    if write.write_all(chunk).await.is_err() {
+                        return;
+                    }
+                    // About 100 KiB/s per direction: slow, but every byte is acknowledged.
+                    sleep(Duration::from_millis(10)).await;
+                }
+            } else if write.write_all(&buffer[..read]).await.is_err() {
+                return;
+            }
+            let counter = if up {
+                &state.bytes_up
+            } else {
+                &state.bytes_down
+            };
+            counter.fetch_add(read as u64, AtomicOrdering::Relaxed);
+        }
+    }
+
+    /// One Direct server with a loopback echo target, and the Noise key material the tunnels use.
+    struct DirectServer {
+        address: SocketAddr,
+        dir: PathBuf,
+        client_key: PathBuf,
+        server_public: String,
+        echo_task: tokio::task::JoinHandle<()>,
+        server_task: tokio::task::JoinHandle<Result<()>>,
+    }
+
+    async fn direct_server(tag: &str) -> DirectServer {
+        let dir = std::env::temp_dir().join(format!(
+            "baft-direct-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server_key = dir.join("server.noise");
+        let client_key = dir.join("client.noise");
+        let server_public = crate::engine::write_noise_keypair(&server_key).unwrap();
+        let client_public = crate::engine::write_noise_keypair(&client_key).unwrap();
+
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = echo.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = echo.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buffer = vec![0_u8; 16 * 1024];
+                    loop {
+                        match stream.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => {
+                                if stream.write_all(&buffer[..read]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let server_task = tokio::spawn(serve(ServerOptions {
+            listen: address.to_string(),
+            target: target.to_string(),
+            ingress: None,
+            local_id: "abroad".to_owned(),
+            peer_id: "iran".to_owned(),
+            tunnel_id: "rotate".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: server_key.clone(),
+            noise: Some(NoiseSettings {
+                private_key: server_key.clone(),
+                peer_public: client_public,
+            }),
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+        }));
+        for _ in 0..100 {
+            if TcpStream::connect(address).await.is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        DirectServer {
+            address,
+            dir,
+            client_key,
+            server_public,
+            echo_task,
+            server_task,
+        }
+    }
+
+    /// A forwarding supervisor dialing through one simulated path, with the local listener its
+    /// connections are handed to (the same shape the real accept loop has).
+    struct DirectTunnel {
+        local: SocketAddr,
+        sender: mpsc::Sender<TcpStream>,
+        listener: TcpListener,
+        link: SimulatedLink,
+        // Kept alive for as long as the tunnel runs: a closed watch channel ends the supervisor.
+        _shutdown: watch::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn direct_tunnel(server: &DirectServer, rotate: Option<Duration>) -> DirectTunnel {
+        let link = SimulatedLink::start(server.address).await;
+        let options = ForwardOptions {
+            listen: "127.0.0.1:0".to_owned(),
+            target: None,
+            remote: link.address.to_string(),
+            server_name: String::new(),
+            local_id: "iran".to_owned(),
+            peer_id: "abroad".to_owned(),
+            tunnel_id: "rotate".to_owned(),
+            direction: ConnectionDirection::Direct,
+            peer_fingerprint: String::new(),
+            ca: PathBuf::new(),
+            crl: PathBuf::new(),
+            cert: PathBuf::new(),
+            key: server.client_key.clone(),
+            noise: Some(NoiseSettings {
+                private_key: server.client_key.clone(),
+                peer_public: server.server_public.clone(),
+            }),
+            max_streams: 8,
+            profile: None,
+            adaptive: false,
+            backup_remotes: vec![],
+            session_rotate: rotate,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let (sender, receiver) = mpsc::channel(64);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(supervise_forward(
+            options,
+            receiver,
+            Arc::new(Semaphore::new(8)),
+            watch::channel(0usize).0,
+            PROTOCOL_V1,
+            Arc::new(crate::integrity_probe::ProbeControl::default()),
+            Arc::new(crate::integrity_probe::ProbeLimiter::default()),
+            shutdown_rx,
+        ));
+        DirectTunnel {
+            local,
+            sender,
+            listener,
+            link,
+            _shutdown: shutdown,
+            task,
+        }
+    }
+
+    impl DirectTunnel {
+        /// Open a user connection through the tunnel: connect to the local listener, hand the
+        /// accepted socket to the supervisor and keep the client end.
+        async fn open(&self) -> TcpStream {
+            let client = TcpStream::connect(self.local)
+                .await
+                .expect("connect to the tunnel's local listener");
+            let (accepted, _) = timeout(Duration::from_secs(5), self.listener.accept())
+                .await
+                .expect("the local listener did not accept")
+                .expect("accept the local connection");
+            timeout(Duration::from_secs(5), self.sender.send(accepted))
+                .await
+                .expect("the supervisor queue is stuck")
+                .expect("hand the connection to the supervisor");
+            client
+        }
+
+        async fn stop(self) {
+            let _ = self._shutdown.send(true);
+            self.task.abort();
+            self.link.task.abort();
+            let _ = self.task.await;
+        }
+    }
+
+    async fn echo_exact(stream: &mut TcpStream, payload: &[u8], budget: Duration) {
+        timeout(budget, async {
+            stream
+                .write_all(payload)
+                .await
+                .expect("write through the tunnel");
+            let mut received = vec![0_u8; payload.len()];
+            stream
+                .read_exact(&mut received)
+                .await
+                .expect("read the echo back through the tunnel");
+            assert_eq!(received, payload, "echoed bytes differ");
+        })
+        .await
+        .expect("the echo did not complete inside its budget");
+    }
+
+    /// Wait for `count` completed rotations, or the budget. Returns how many happened meanwhile.
+    async fn wait_for_rotations(count: usize, budget: Duration) -> usize {
+        let before = ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst);
+        let deadline = std::time::Instant::now() + budget;
+        while ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst) < before + count
+            && std::time::Instant::now() < deadline
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+        ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst) - before
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_fds() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn open_fds() -> usize {
+        0
+    }
+    #[cfg(target_os = "linux")]
+    fn live_tasks() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn live_tasks() -> usize {
+        0
+    }
+    /// Resident set size in KiB, a coarse leak signal (Linux only).
+    #[cfg(target_os = "linux")]
+    fn rss_kib() -> u64 {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+        let pages: u64 = statm
+            .split_whitespace()
+            .nth(1)
+            .and_then(|field| field.parse().ok())
+            .unwrap_or(0);
+        pages * 4
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn rss_kib() -> u64 {
+        0
+    }
+
+    /// **SIMULATED.** Direct stall detection with a slow-but-progressing link as the
+    /// false-positive control. The stalled path stops carrying bytes; the trickling path carries
+    /// every byte at about 100 KiB/s. Both run on one loopback server at the same time, so the
+    /// contrast is measured at the same instant.
+    ///
+    /// Which bound this can observe, stated honestly: a userspace relay cannot drop in-flight TCP
+    /// segments, so stopping it produces a zero-window freeze, not packet loss. The kernel's 20 s
+    /// `TCP_USER_TIMEOUT` is a retransmission bound and is not what ends a zero-window freeze;
+    /// Yamux's fixed 30 s ping timeout is, and after the 10 s stream drain the documented end-to-end
+    /// window is 30-45 s. The 20 s kernel bound is therefore UNKNOWN in simulation (it needs a path
+    /// that drops packets, i.e. a LAB or privileged netem). What this pins is the observable
+    /// detector and the false-positive control.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn direct_stall_is_detected_within_the_documented_bound_and_a_slow_path_survives() {
+        let server = direct_server("stall").await;
+        let stalled = direct_tunnel(&server, None).await;
+        let slow = direct_tunnel(&server, None).await;
+
+        let mut cold = stalled.open().await;
+        echo_exact(&mut cold, b"stall-warmup", Duration::from_secs(15)).await;
+        let mut trickling = slow.open().await;
+        echo_exact(&mut trickling, b"slow-warmup", Duration::from_secs(15)).await;
+        assert_eq!(
+            stalled.link.accepted(),
+            1,
+            "one dial per established tunnel"
+        );
+        assert_eq!(slow.link.accepted(), 1, "one dial per established tunnel");
+
+        slow.link.set_mode(LinkMode::Trickle);
+        sleep(Duration::from_millis(150)).await;
+
+        // Black-hole the first path, then give it more than its window can hold so transmitted
+        // bytes stay unacknowledged and the kernel dead-peer bound has something to measure.
+        stalled.link.set_mode(LinkMode::Stall);
+        let bulk = vec![0x5a_u8; 2 * 1024 * 1024];
+        timeout(Duration::from_secs(10), cold.write_all(&bulk))
+            .await
+            .expect("queueing the bulk write before the stall timed out")
+            .expect("queue the bulk write");
+        let stalled_at = std::time::Instant::now();
+
+        // While the stalled path sits there, the trickling path must keep completing round trips.
+        let mut trickle_round_trips = 0usize;
+        let mut detected = None;
+        while stalled_at.elapsed() < crate::engine::TCP_USER_TIMEOUT + Duration::from_secs(25) {
+            echo_exact(&mut trickling, b"trickle", Duration::from_secs(20)).await;
+            trickle_round_trips += 1;
+            if stalled.link.accepted() >= 2 {
+                detected = Some(stalled_at.elapsed());
+                break;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+
+        let detected = detected.unwrap_or_else(|| {
+            panic!(
+                "the black-holed Direct session was not declared dead within {:?} (documented window: the 20 s kernel bound or the 30-45 s Yamux fallback); the dialer never redialed",
+                stalled_at.elapsed()
+            )
+        });
+        assert!(
+            detected + Duration::from_secs(8) >= crate::engine::TCP_USER_TIMEOUT,
+            "the stalled session ended after only {detected:?}, inside the {:?} kernel bound: a healthy but quiet path would be torn down early",
+            crate::engine::TCP_USER_TIMEOUT
+        );
+        assert!(
+            detected <= Duration::from_secs(50),
+            "stall detection took {detected:?}: the documented end-to-end window is the 30 s Yamux ping timeout (30-45 s with the stream drain), and 50 s is that plus slack"
+        );
+        assert!(
+            trickle_round_trips >= 5,
+            "the slow control path completed only {trickle_round_trips} round trips while the stalled one was being detected"
+        );
+        assert_eq!(
+            slow.link.accepted(),
+            1,
+            "the slow-but-progressing path was redialed: the dead-peer bound fired on a link that never stopped making progress"
+        );
+        echo_exact(&mut trickling, b"slow-still-alive", Duration::from_secs(15)).await;
+
+        // Bring the path back: the supervisor must reconnect and serve new connections again.
+        stalled.link.set_mode(LinkMode::Forward);
+        let mut recovered = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        while std::time::Instant::now() < deadline {
+            let mut stream = stalled.open().await;
+            let outcome = timeout(Duration::from_secs(8), async {
+                stream.write_all(b"after-stall").await?;
+                let mut echo = [0_u8; 11];
+                stream.read_exact(&mut echo).await?;
+                Ok::<bool, std::io::Error>(echo == *b"after-stall")
+            })
+            .await;
+            if matches!(outcome, Ok(Ok(true))) {
+                recovered = true;
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            recovered,
+            "the Direct tunnel did not recover and serve a new connection after the simulated path came back"
+        );
+
+        assert!(
+            stalled.link.bytes_up() > 0 && slow.link.bytes_up() > 0,
+            "both paths must have carried bytes"
+        );
+        assert!(
+            stalled.link.bytes_down() > 0 && slow.link.bytes_down() > 0,
+            "both paths must have carried replies"
+        );
+        stalled.stop().await;
+        slow.stop().await;
+        server.server_task.abort();
+        server.echo_task.abort();
+        let _ = std::fs::remove_dir_all(&server.dir);
+    }
+
+    /// **SIMULATED.** Rotation and stall/rotate soak, run in its own process so the descriptor,
+    /// thread and memory readings belong to this work and not to the other tests running in the
+    /// binary. The rotation phase keeps one stream open across several rotations and checks every
+    /// record arrives exactly once and in order; the stall phase black-holes a non-rotating tunnel
+    /// twice and requires detection and recovery each time. Growth is bounded at the end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn direct_rotation_and_stall_soak_is_bounded_and_payload_exact() {
+        if std::env::var_os("BAFT_DIRECT_SOAK_CHILD").is_none() {
+            // Parent: one isolated child, so /proc readings are not polluted by parallel tests.
+            let exe = std::env::current_exe().expect("test executable path");
+            let output = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "tunnel::tests::direct_rotation_and_stall_soak_is_bounded_and_payload_exact",
+                    "--nocapture",
+                ])
+                .env("BAFT_DIRECT_SOAK_CHILD", "1")
+                .output()
+                .expect("spawn the soak child");
+            let text = format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success(),
+                "the isolated soak child failed: {}\n{text}",
+                output.status
+            );
+            assert!(
+                text.contains("DIRECT_SOAK_RESULT"),
+                "the soak child did not print its summary line\n{text}"
+            );
+            // Surface the child's own numbers in the CI log; they are the soak's evidence.
+            for line in text.lines().filter(|l| l.starts_with("DIRECT_SOAK_RESULT")) {
+                println!("{line}");
+            }
+            return;
+        }
+
+        let server = direct_server("soak").await;
+        let rotating = direct_tunnel(&server, Some(Duration::from_secs(1))).await;
+        let stalling = direct_tunnel(&server, None).await;
+
+        // Warm up both sessions and let the rotation timer start from a settled state.
+        let mut warm = rotating.open().await;
+        echo_exact(&mut warm, b"warmup", Duration::from_secs(20)).await;
+        drop(warm);
+        let rotations_before = ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst);
+        let rotations = wait_for_rotations(1, Duration::from_secs(20)).await;
+        assert!(rotations >= 1, "the rotation timer did not fire");
+        let mut stall_warm = stalling.open().await;
+        echo_exact(&mut stall_warm, b"stall-warmup", Duration::from_secs(20)).await;
+        drop(stall_warm);
+
+        let baseline_fds = open_fds();
+        let baseline_tasks = live_tasks();
+        let baseline_rss = rss_kib();
+        let mut stall_cycles = 0usize;
+        let mut rotation_cycles = 0usize;
+
+        // One stream that outlives several rotations: every record must come back exactly once and
+        // in order, so a rotation that silently dropped or duplicated payload fails here.
+        let mut long_lived = rotating.open().await;
+        let long_records = 80u32;
+        for index in 0..long_records {
+            let mut record = vec![0_u8; 512];
+            record[..4].copy_from_slice(&index.to_be_bytes());
+            record[4..].fill(index as u8);
+            timeout(Duration::from_secs(10), async {
+                long_lived.write_all(&record).await.unwrap();
+                let mut echo = vec![0_u8; record.len()];
+                long_lived.read_exact(&mut echo).await.unwrap();
+                assert_eq!(
+                    echo, record,
+                    "record {index} was lost, duplicated or reordered across a rotation"
+                );
+            })
+            .await
+            .expect("a record did not survive the rotation window");
+            // Pace the records across several rotation intervals (rotation is 1 s above), so
+            // make-before-break is exercised while this one stream stays open.
+            sleep(Duration::from_millis(50)).await;
+        }
+        let rotations_seen = ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst) - rotations_before;
+        assert!(
+            rotations_seen >= 3,
+            "only {rotations_seen} rotations completed while a stream was open; the window did not cover make-before-break"
+        );
+        drop(long_lived);
+
+        // Retired paths must be torn down once their streams end, not leaked. One live connection
+        // is the current session; more than that after a settle window is a leak.
+        let settle = std::time::Instant::now() + Duration::from_secs(20);
+        while rotating.link.live() > 1 && std::time::Instant::now() < settle {
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            rotating.link.live(),
+            1,
+            "{} retired carrier connections are still open after the rotated streams ended",
+            rotating.link.live().saturating_sub(1)
+        );
+
+        // Rotation soak: each cycle waits for a rotation, then proves the new session serves a
+        // fresh connection with a payload unique to that cycle.
+        for cycle in 0..8u32 {
+            let fired = wait_for_rotations(1, Duration::from_secs(10)).await;
+            assert!(
+                fired >= 1,
+                "rotation cycle {cycle}: the rotation timer did not fire within 10 s"
+            );
+            rotation_cycles += 1;
+            let mut stream = rotating.open().await;
+            let mut payload = vec![0_u8; 64 * 1024];
+            payload[..4].copy_from_slice(&cycle.to_be_bytes());
+            payload[4..].fill((cycle as u8).wrapping_mul(7));
+            echo_exact(&mut stream, &payload, Duration::from_secs(20)).await;
+            drop(stream);
+        }
+
+        // Two black-holed cycles on the non-rotating tunnel: the dead-peer bound must end each
+        // session and the supervisor must recover, with no payload corruption on the way back.
+        for cycle in 0..2u32 {
+            let before = stalling.link.accepted();
+            let mut probe = stalling.open().await;
+            echo_exact(&mut probe, b"before-stall", Duration::from_secs(20)).await;
+            stalling.link.set_mode(LinkMode::Stall);
+            let bulk = vec![0xa5_u8; 2 * 1024 * 1024];
+            timeout(Duration::from_secs(10), probe.write_all(&bulk))
+                .await
+                .expect("queueing the bulk write timed out")
+                .expect("queue the bulk write");
+            let stalled_at = std::time::Instant::now();
+            let detected = loop {
+                if stalling.link.accepted() > before {
+                    break Some(stalled_at.elapsed());
+                }
+                if stalled_at.elapsed() > Duration::from_secs(60) {
+                    break None;
+                }
+                sleep(Duration::from_millis(100)).await;
+            };
+            let detected = detected.unwrap_or_else(|| {
+                panic!(
+                    "stall cycle {cycle}: the black-holed session was not redialed within {:?}",
+                    stalled_at.elapsed()
+                )
+            });
+            assert!(
+                detected <= Duration::from_secs(50),
+                "stall cycle {cycle} took {detected:?}; the documented end-to-end window is the 30 s Yamux ping timeout plus the 10 s drain, with slack"
+            );
+            // The session that carried `probe` is gone; its local connection must be closed rather
+            // than held open forever.
+            let mut buffer = [0_u8; 16];
+            let closed = timeout(Duration::from_secs(5), probe.read(&mut buffer)).await;
+            assert!(
+                !matches!(closed, Ok(Ok(n)) if n > 0),
+                "stall cycle {cycle}: the dead session's local connection still delivered bytes"
+            );
+            stalling.link.set_mode(LinkMode::Forward);
+            let mut recovered = false;
+            let deadline = std::time::Instant::now() + Duration::from_secs(45);
+            while std::time::Instant::now() < deadline {
+                let mut stream = stalling.open().await;
+                let outcome = timeout(Duration::from_secs(8), async {
+                    stream.write_all(b"after-stall").await?;
+                    let mut echo = [0_u8; 11];
+                    stream.read_exact(&mut echo).await?;
+                    Ok::<bool, std::io::Error>(echo == *b"after-stall")
+                })
+                .await;
+                if matches!(outcome, Ok(Ok(true))) {
+                    recovered = true;
+                    break;
+                }
+                sleep(Duration::from_millis(500)).await;
+            }
+            assert!(
+                recovered,
+                "stall cycle {cycle}: no new session served a connection after the path recovered"
+            );
+            stall_cycles += 1;
+        }
+
+        let fds = open_fds();
+        let tasks = live_tasks();
+        let rss = rss_kib();
+        let fd_growth = fds.saturating_sub(baseline_fds);
+        let task_growth = tasks.saturating_sub(baseline_tasks);
+        let rss_growth = rss.saturating_sub(baseline_rss);
+        let rotations_seen = ROTATIONS_COMPLETED.load(AtomicOrdering::SeqCst) - rotations_before;
+        println!(
+            "DIRECT_SOAK_RESULT rotations={rotations_seen} rotation_cycles={rotation_cycles} stall_cycles={stall_cycles} fd_baseline={baseline_fds} fd_final={fds} fd_growth={fd_growth} task_baseline={baseline_tasks} task_final={tasks} task_growth={task_growth} rss_baseline_kib={baseline_rss} rss_final_kib={rss} rss_growth_kib={rss_growth}"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                fd_growth <= 8,
+                "{fd_growth} file descriptors leaked across {rotation_cycles} rotations and {stall_cycles} stalls ({baseline_fds} -> {fds})"
+            );
+            assert!(
+                task_growth <= 8,
+                "{task_growth} tasks leaked across the soak ({baseline_tasks} -> {tasks})"
+            );
+            assert!(
+                rss_growth <= 96 * 1024,
+                "resident memory grew by {rss_growth} KiB across the soak"
+            );
+        }
+        assert_eq!(
+            rotating.link.live(),
+            1,
+            "the rotating tunnel ended the soak with {} carrier connections",
+            rotating.link.live()
+        );
+
+        rotating.stop().await;
+        stalling.stop().await;
+        server.server_task.abort();
+        server.echo_task.abort();
+        let _ = std::fs::remove_dir_all(&server.dir);
     }
 
     #[tokio::test]
