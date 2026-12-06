@@ -304,6 +304,104 @@ fn revocation(
     }
 }
 
+/// How often the datagram plane looks for replaced PKI files. The TCP listener checks on every
+/// accepted connection because that is when it needs the material; a QUIC endpoint has to swap its
+/// configuration ahead of the ClientHello, so it polls on this cadence instead.
+const PKI_RELOAD_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The PKI files one plane reads, as paths, so a file replaced on disk can be re-read without a
+/// restart: `push-crl.sh --no-restart` and `apply-crl.sh --no-restart` must reach this plane the way
+/// they reach the TCP carrier's `tls::ReloadingAcceptor` (S8).
+#[derive(Clone)]
+struct PkiFiles {
+    ca: PathBuf,
+    crl: Option<PathBuf>,
+    cert: PathBuf,
+    key: PathBuf,
+}
+
+/// Identity of a file's current contents, as the TCP listener defines it: a different inode, length
+/// or mtime means "re-read it".
+type FileStamp = (u64, u64, std::time::SystemTime);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.ino(), metadata.len(), metadata.modified().ok()?))
+}
+
+impl PkiFiles {
+    fn new(ca: &Path, crl: Option<&Path>, cert: &Path, key: &Path) -> Self {
+        Self {
+            ca: ca.to_path_buf(),
+            crl: crl.map(Path::to_path_buf),
+            cert: cert.to_path_buf(),
+            key: key.to_path_buf(),
+        }
+    }
+
+    fn stamps(&self) -> [Option<FileStamp>; 4] {
+        [
+            file_stamp(&self.ca),
+            self.crl.as_deref().and_then(file_stamp),
+            file_stamp(&self.cert),
+            file_stamp(&self.key),
+        ]
+    }
+}
+
+/// TLS material that follows its files on disk, rebuilt only when a stamp changes. Fail closed:
+/// when changed material does not load, [`Reloader::current`] returns `Err` and the caller refuses
+/// new handshakes instead of checking them against the material it was started with.
+/// The stamps the material in hand was built from, and that material (or why it did not load).
+type ReloadState<T> = ([Option<FileStamp>; 4], std::result::Result<T, String>);
+
+struct Reloader<T> {
+    files: PkiFiles,
+    build: fn(&PkiFiles) -> Result<T>,
+    state: Mutex<ReloadState<T>>,
+}
+
+impl<T: Clone> Reloader<T> {
+    fn new(files: PkiFiles, build: fn(&PkiFiles) -> Result<T>) -> Result<Self> {
+        let material = build(&files)?;
+        Ok(Self {
+            state: Mutex::new((files.stamps(), Ok(material))),
+            files,
+            build,
+        })
+    }
+
+    /// Whether a file changed since the material in hand was built.
+    fn changed(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.0 != self.files.stamps()
+    }
+
+    /// The material for the next handshake: rebuilt when a file changed, `Err` while the changed
+    /// material does not load.
+    fn current(&self) -> Result<T> {
+        let stamps = self.files.stamps();
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.0 != stamps {
+            state.1 = (self.build)(&self.files).map_err(|error| format!("{error:#}"));
+            match &state.1 {
+                Ok(_) => eprintln!(
+                    "udp carrier: PKI material changed on disk; reloaded for new handshakes"
+                ),
+                Err(reason) => eprintln!(
+                    "udp carrier: PKI material changed but does not load; refusing new handshakes: {reason}"
+                ),
+            }
+            state.0 = stamps;
+        }
+        state
+            .1
+            .clone()
+            .map_err(|reason| anyhow::anyhow!("PKI material does not load: {reason}"))
+    }
+}
+
 fn server_config(
     cert: &Path,
     key: &Path,
@@ -355,6 +453,46 @@ fn client_config(
     let mut config = quinn::ClientConfig::new(Arc::new(quic));
     config.transport_config(Arc::new(transport_config()));
     Ok(config)
+}
+
+fn server_config_for(files: &PkiFiles) -> Result<quinn::ServerConfig> {
+    server_config(&files.cert, &files.key, &files.ca, files.crl.as_deref())
+}
+
+fn client_config_for(files: &PkiFiles) -> Result<quinn::ClientConfig> {
+    client_config(&files.cert, &files.key, &files.ca, files.crl.as_deref())
+}
+
+/// Follow the plane's PKI files for the endpoint's life: a CRL pushed onto a running node applies to
+/// the handshakes that arrive after it, without restarting the unit, and while the changed material
+/// does not load the endpoint is given no server configuration, so those handshakes are refused with
+/// a stateless reset rather than checked against material that is no longer valid. Sessions already
+/// established keep carrying — the same horizon the TCP carrier documents (S8).
+fn spawn_pki_follower(
+    endpoint: quinn::Endpoint,
+    reloader: Arc<Reloader<quinn::ServerConfig>>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(PKI_RELOAD_INTERVAL) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+            if !reloader.changed() {
+                continue;
+            }
+            match reloader.current() {
+                Ok(config) => endpoint.set_server_config(Some(config)),
+                Err(_) => endpoint.set_server_config(None),
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -874,10 +1012,15 @@ pub async fn serve(params: ServeParams) -> Result<()> {
 /// [`serve`] with counters the caller owns, so a test can read what a real session counted instead
 /// of trusting the code that increments them.
 async fn serve_counting(params: ServeParams, counters: Arc<SessionStats>) -> Result<()> {
-    let config = server_config(&params.cert, &params.key, &params.ca, params.crl.as_deref())?;
-    let endpoint = quinn::Endpoint::server(config, params.listen)
+    let reloader = Arc::new(Reloader::new(
+        PkiFiles::new(&params.ca, params.crl.as_deref(), &params.cert, &params.key),
+        server_config_for,
+    )?);
+    let endpoint = quinn::Endpoint::server(reloader.current()?, params.listen)
         .with_context(|| format!("bind udp carrier endpoint on {}", params.listen))?;
     let params = Arc::new(params);
+    // The serving plane follows its CRL file: a push applies to the next handshake, no restart.
+    spawn_pki_follower(endpoint.clone(), reloader, params.shutdown.clone());
     let sessions = Arc::new(Semaphore::new(MAX_SESSIONS));
     let pending = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
     let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -1290,7 +1433,12 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
             .with_context(|| format!("bind udp carrier listener on {}", params.listen))?,
     );
     let params = Arc::new(params);
-    let config = client_config(&params.cert, &params.key, &params.ca, params.crl.as_deref())?;
+    // The client half follows the same files, so a CRL pushed onto this node also stops it dialing a
+    // peer the refreshed list revokes, without a restart.
+    let reloader = Reloader::new(
+        PkiFiles::new(&params.ca, params.crl.as_deref(), &params.cert, &params.key),
+        client_config_for,
+    )?;
     let endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?)
         .context("bind the udp carrier client endpoint")?;
     let remote_routes: Arc<Mutex<HashMap<u32, SocketAddr>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -1383,7 +1531,22 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                     None => {
                         // Connect on demand; the datagram that triggered it is dropped, which is
                         // the honest behaviour of an unreliable plane (no queue, no retry).
-                        match connect_session(&endpoint, &params, config.clone(), &counters).await {
+                        let config = match reloader.current() {
+                            Ok(config) => config,
+                            Err(error) => {
+                                counters
+                                    .dropped_no_session
+                                    .fetch_add(1, Ordering::Relaxed);
+                                eprintln!(
+                                    "udp carrier: refusing to dial {}: {error:#}",
+                                    params.remote
+                                );
+                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                backoff_ms = (backoff_ms * 2).min(RECONNECT_MAX_MS);
+                                continue;
+                            }
+                        };
+                        match connect_session(&endpoint, &params, config, &counters).await {
                             Ok(handle) => {
                                 backoff_ms = RECONNECT_MIN_MS;
                                 session = Some(handle);
@@ -3452,6 +3615,88 @@ mod tests {
         None
     }
 
+    /// A second forwarding plane presenting `pki`'s entry leaf against an already-running serving
+    /// plane, plus the client socket wired to it. It lets a test ask the serving plane a fresh
+    /// handshake question without restarting or reconfiguring the plane that is already serving.
+    async fn fresh_forward_plane(
+        pki: &TestPki,
+        remote: SocketAddr,
+    ) -> (
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::UdpSocket,
+    ) {
+        let listen = free_udp_address();
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(forward(ForwardParams {
+            listen,
+            remote,
+            server_name: "localhost".into(),
+            tunnel_id: "simulated-path".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pki.exit_pin.clone(),
+            cert: pki.entry_cert.clone(),
+            key: pki.entry_key.clone(),
+            ca: pki.ca.clone(),
+            crl: pki.forward_crl.clone(),
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx,
+        }));
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the fresh client");
+        client
+            .connect(listen)
+            .await
+            .expect("connect the fresh client");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        (shutdown, task, client)
+    }
+
+    /// Send `payload` from a fresh plane's client until its exact echo comes back, inside one budget:
+    /// the handshake may land on either side of the plane's reload tick, so this waits by observation.
+    async fn echo_once_client(
+        client: &tokio::net::UdpSocket,
+        payload: &[u8],
+        budget: Duration,
+    ) -> bool {
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            client.send(payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(400), client.recv(&mut buffer)).await {
+                Ok(Ok(read)) if &buffer[..read] == payload => return true,
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => return false,
+                Err(_) => {}
+            }
+        }
+        false
+    }
+
+    /// Send `payload` from `client` for `budget` and report the first datagram that comes back.
+    /// `None` means nothing came back, which for a refused handshake is the expected answer.
+    async fn datagram_that_came_back(
+        client: &tokio::net::UdpSocket,
+        payload: &[u8],
+        budget: Duration,
+    ) -> Option<usize> {
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            client.send(payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(200), client.recv(&mut buffer)).await {
+                Ok(Ok(read)) => return Some(read),
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+        None
+    }
+
     /// The forward plane establishes its session on demand: the datagram that triggers it is
     /// dropped and the receive loop is parked inside `connect_session` until the QUIC handshake
     /// finishes (`src/udp_relay.rs:1383-1395`). Measuring before that point sees nothing at all,
@@ -4173,16 +4418,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **SIMULATED.** A CRL pushed onto a *running* datagram plane does not reach its verifier: the serving
-    /// plane builds it once, at start, so a flow established before the push keeps carrying after the
-    /// entry leaf's serial appears in the CRL file that plane was given. A plane started afterwards
-    /// refuses the same leaf — `simulated_revoked_client_certificate_is_refused_by_the_datagram_plane`
-    /// proves that half — so the horizon here is "the life of the session, then one restart", not
-    /// "immediately", and this test asserts that rather than a live reload that does not exist.
+    /// **SIMULATED.** A CRL pushed onto a *running* datagram plane, exactly as
+    /// `push-crl.sh --no-restart` does it: the serving plane follows its CRL file, so the revocation
+    /// applies to the next handshake without restarting the unit, while the session established
+    /// before the push keeps carrying — the same horizon the TCP carrier documents (S8). Both halves
+    /// are asserted, because either one alone would be a weaker claim: the flow that was live through
+    /// the push still echoes byte-exact with one peer, and a *second* forwarding plane presenting the
+    /// now-revoked leaf never establishes, with the serving plane reading none of its datagrams.
     /// Loopback simulation on one host; no LAB, no path measurement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn simulated_revocation_pushed_under_a_live_flow_keeps_carrying_until_the_plane_restarts()
-    {
+    async fn simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart() {
         const SIZE: usize = 96;
         let dir = std::env::temp_dir().join(format!("baft-udp-pki-live-{}", process_id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4193,6 +4438,12 @@ mod tests {
             Some(pki.clean_crl.as_path()),
             "this test measures the serving plane's configured CRL, not a spare one"
         );
+        // The forwarding half reads its own copy of the clean list, so replacing or corrupting the
+        // serving plane's file cannot make the client refuse locally: each half's answer is
+        // attributable to that half, which is what makes the two assertions below mean anything.
+        let client_crl = dir.join("client.crl");
+        std::fs::copy(&pki.clean_crl, &client_crl).expect("copy the client CRL");
+        pki.forward_crl = Some(client_crl);
 
         let pair = simulated_pair_with(
             "pki-live",
@@ -4215,6 +4466,54 @@ mod tests {
             "a leaf the CRL does not revoke must be carried before the push"
         );
 
+        // Fail closed first, while the list in force still accepts this leaf: material that changed
+        // but does not load must stop new handshakes outright, not fall back to the list the plane
+        // was started with (the TCP carrier refuses on the same condition). A plane that kept the
+        // stale list would carry the fresh plane below, so this case discriminates.
+        std::fs::write(&pki.clean_crl, b"not a crl").expect("corrupt the CRL file in place");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let before_broken = pair.serve.received.load(Ordering::Relaxed);
+        let (broken_shutdown, broken_task, broken_client) =
+            fresh_forward_plane(&pki, pair.path.address).await;
+        assert!(
+            datagram_that_came_back(
+                &broken_client,
+                &loss_payload(14, SIZE),
+                Duration::from_secs(5)
+            )
+            .await
+            .is_none(),
+            "a plane with an unreadable CRL carried a fresh handshake: changed material that does not load must fail closed"
+        );
+        assert_eq!(
+            pair.serve.received.load(Ordering::Relaxed),
+            before_broken,
+            "the serving plane read datagrams from a fresh handshake while its CRL was unreadable"
+        );
+        println!("UDP_SIM_REVOKED_PUSH_LIVE broken_crl_refused_new_handshake=1");
+        broken_shutdown.send(true).ok();
+        let _ = tokio::time::timeout(Duration::from_secs(10), broken_task).await;
+
+        // Put the list back, as an operator would on a corrected push. The plane must recover for new
+        // handshakes without a restart, and accepting them here is the control that makes the refusal
+        // after the revocation attributable to the revocation rather than to the corruption above.
+        let clean = pki.forward_crl.clone().expect("the clean list copy");
+        std::fs::copy(&clean, &pki.clean_crl).expect("restore the clean CRL");
+        let (healed_shutdown, healed_task, healed_client) =
+            fresh_forward_plane(&pki, pair.path.address).await;
+        assert!(
+            echo_once_client(
+                &healed_client,
+                &loss_payload(15, SIZE),
+                Duration::from_secs(15)
+            )
+            .await,
+            "the plane did not accept new handshakes after the CRL file was corrected: a good push must not need a restart either"
+        );
+        println!("UDP_SIM_REVOKED_PUSH_LIVE restored_crl_carried_new_handshake=1");
+        healed_shutdown.send(true).ok();
+        let _ = tokio::time::timeout(Duration::from_secs(10), healed_task).await;
+
         // What `push-crl.sh` does to a running node: replace the CRL file in place.
         std::fs::copy(&pki.revoked_crl, &pki.clean_crl).expect("push the revoked CRL");
         let pushed = std::fs::read_to_string(&pki.clean_crl).expect("read the pushed CRL");
@@ -4232,56 +4531,50 @@ mod tests {
             )
             .await
             .is_some(),
-            "the running plane's flow stopped carrying on a CRL push: it has no live reload, so this is the documented boundary, not a failure"
+            "the running plane's flow stopped carrying on a CRL push: an established session is not re-evaluated, so this is the documented horizon, not a failure"
         );
         let peers = pair.peers.lock().expect("peers").len();
         println!("UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers={peers}");
-        assert_eq!(
-            peers, 1,
-            "a CRL push replaced the flow's peer instead of leaving the established flow alone"
-        );
-        pair.stop().await;
 
-        // A plane started now enforces the revoked list: no peer, no bytes.
-        pki.serve_crl = Some(pki.revoked_crl.clone());
-        let refused = simulated_pair_with(
-            "pki-live-restart",
-            Impairment::default(),
-            PairOptions {
-                pki: Some(&pki),
-                ..Default::default()
-            },
-        )
-        .await;
-        let payload = loss_payload(13, SIZE);
-        let mut buffer = vec![0_u8; 4096];
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            refused.client.send(&payload).await.expect("send");
-            match tokio::time::timeout(Duration::from_millis(150), refused.client.recv(&mut buffer))
-                .await
-            {
-                Ok(Ok(read)) => {
-                    panic!("a restarted plane carried {read} bytes for a leaf its CRL revokes")
-                }
-                Ok(Err(error)) => panic!("client recv failed: {error}"),
-                Err(_) => {}
-            }
-        }
+        // The plane applies a replaced file within one reload tick (250 ms); let the tick happen, so
+        // the question asked below is "what does a handshake arriving after the push get", not "what
+        // does one racing the tick get". Nothing else about the plane is touched.
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+
+        // A *second* forwarding plane presenting the leaf the pushed CRL revokes, against the same
+        // still-running serving plane: nothing here restarts or reconfigures it, only the CRL file
+        // changed. It must never establish.
+        let before = pair.serve.received.load(Ordering::Relaxed);
+        let (late_shutdown, late_task, late_client) =
+            fresh_forward_plane(&pki, pair.path.address).await;
+        assert!(
+            datagram_that_came_back(
+                &late_client,
+                &loss_payload(13, SIZE),
+                Duration::from_secs(10)
+            )
+            .await
+            .is_none(),
+            "a plane whose CRL revokes this leaf carried a datagram for a fresh handshake after the push, without a restart"
+        );
         println!(
-            "UDP_SIM_REVOKED_RESTART refused_received={}",
-            refused.serve.received.load(Ordering::Relaxed)
+            "UDP_SIM_REVOKED_PUSH_LIVE refused_new_handshake=1 received_before={before} received_after={} peers={}",
+            pair.serve.received.load(Ordering::Relaxed),
+            pair.peers.lock().expect("peers").len()
         );
         assert_eq!(
-            refused.serve.received.load(Ordering::Relaxed),
-            0,
-            "the restarted plane read datagrams from a revoked client certificate"
+            pair.serve.received.load(Ordering::Relaxed),
+            before,
+            "the serving plane read datagrams from a revoked leaf on a fresh handshake after the CRL push: the pushed CRL never reached this plane"
         );
-        assert!(
-            refused.peers.lock().expect("peers").is_empty(),
-            "the target saw a peer behind a revoked client certificate"
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            peers,
+            "a refused fresh handshake reached the target as a second peer"
         );
-        refused.stop().await;
+        late_shutdown.send(true).ok();
+        let _ = tokio::time::timeout(Duration::from_secs(10), late_task).await;
+        pair.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
