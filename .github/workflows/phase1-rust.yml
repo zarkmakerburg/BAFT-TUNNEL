@@ -43,6 +43,14 @@ jobs:
         run: cargo +1.88.0 test --locked --bin baft-tunnel nginx_differential -- --ignored --nocapture
       - name: Run focused Rust tests
         run: cargo +1.88.0 test --locked --all-targets
+      - name: Run the Direct/TLS session cycle soak and prove it ran
+        run: |
+          set -o pipefail
+          cargo +1.88.0 test --locked -- tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded --exact --nocapture | tee direct-cycle.log
+          # `--exact` matching nothing still exits 0 in some cargo versions, and a renamed test would
+          # otherwise leave the session-cycle resource bounds unexercised.
+          grep -q 'tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded ... ok' direct-cycle.log
+          grep -q 'DIRECT_CYCLE_RESULT cycles=6' direct-cycle.log
       - name: Run Clippy
         run: cargo +1.88.0 clippy --locked --all-targets -- -D warnings
       - name: Build release binary
@@ -120,6 +128,10 @@ jobs:
           grep -q 'udp_relay::tests::simulated_nat_rebinding_keeps_the_authenticated_session_and_flow ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_path_mtu_black_hole_never_truncates_and_small_datagrams_survive ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_path_below_the_quic_minimum_fails_closed ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_reverse_topology_carries_datagrams_under_loss_jitter_and_duplicates ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_reverse_direction_mismatch_is_refused ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_flow_idle_boundary_tears_down_and_reopens_the_flow ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       # The step above tees its output here. Without uploading it on failure, a red job reports only
       # "exit code 101" and the failing test has to be found by re-running the suite blind.

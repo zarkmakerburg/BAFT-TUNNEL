@@ -3796,12 +3796,26 @@ mod tests {
         echo_exact(&mut cold, b"stall-warmup", Duration::from_secs(15)).await;
         let mut trickling = slow.open().await;
         echo_exact(&mut trickling, b"slow-warmup", Duration::from_secs(15)).await;
+        // What a tunnel owes after warmup is exactly one live carrier. `accepted()` is a history
+        // counter, and a starved runner can make the supervisor give up on its first session and
+        // redial, which is correct behaviour and not a second carrier. Two carriers live at the
+        // same time would be one, and that is what these check.
         assert_eq!(
-            stalled.link.accepted(),
+            stalled.link.live(),
             1,
-            "one dial per established tunnel"
+            "the stalled tunnel held {} carriers after warmup",
+            stalled.link.live()
         );
-        assert_eq!(slow.link.accepted(), 1, "one dial per established tunnel");
+        assert_eq!(
+            slow.link.live(),
+            1,
+            "the slow tunnel held {} carriers after warmup",
+            slow.link.live()
+        );
+        // Both counters are taken from here, so the detector below is credited for one redial and
+        // no more, and the slow control is still held to "not redialed at all" across the stall.
+        let stalled_dials = stalled.link.accepted();
+        let slow_dials = slow.link.accepted();
 
         slow.link.set_mode(LinkMode::Trickle);
         sleep(Duration::from_millis(150)).await;
@@ -3822,7 +3836,7 @@ mod tests {
         while stalled_at.elapsed() < crate::engine::TCP_USER_TIMEOUT + Duration::from_secs(25) {
             echo_exact(&mut trickling, b"trickle", Duration::from_secs(20)).await;
             trickle_round_trips += 1;
-            if stalled.link.accepted() >= 2 {
+            if stalled.link.accepted() > stalled_dials {
                 detected = Some(stalled_at.elapsed());
                 break;
             }
@@ -3850,7 +3864,7 @@ mod tests {
         );
         assert_eq!(
             slow.link.accepted(),
-            1,
+            slow_dials,
             "the slow-but-progressing path was redialed: the dead-peer bound fired on a link that never stopped making progress"
         );
         echo_exact(&mut trickling, b"slow-still-alive", Duration::from_secs(15)).await;
@@ -4216,6 +4230,85 @@ mod tests {
         server.server_task.abort();
         server.echo_task.abort();
         let _ = std::fs::remove_dir_all(&server.dir);
+    }
+
+    /// **SIMULATED.** Repeated Direct/TLS session establish/drop cycles in one process. Each cycle
+    /// builds a fresh CA, leaf and CRL, starts the real `serve` and `forward` loops over TLS 1.3 with
+    /// mutual authentication, carries 2 MiB through the tunnel, and tears every task down — six full
+    /// sessions. Run in its own process so `/proc` readings describe this work alone; descriptors,
+    /// tasks and RSS must stay flat, asserted numerically against the same bounds the adverse soak
+    /// uses. This is the session path, not the datagram plane.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded() {
+        if std::env::var_os("BAFT_DIRECT_CYCLE_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test executable path");
+            let output = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded",
+                    "--nocapture",
+                ])
+                .env("BAFT_DIRECT_CYCLE_CHILD", "1")
+                .output()
+                .expect("spawn the direct cycle child");
+            let text = format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success(),
+                "the isolated direct cycle child failed: {}\n{text}",
+                output.status
+            );
+            for line in text
+                .lines()
+                .filter(|line| line.starts_with("DIRECT_CYCLE_RESULT"))
+            {
+                println!("{line}");
+            }
+            assert!(
+                text.contains("DIRECT_CYCLE_RESULT"),
+                "the direct cycle child did not print its summary line\n{text}"
+            );
+            return;
+        }
+
+        const CYCLES: u32 = 6;
+        // Measured after the first cycle, so the first session's allocations (crypto providers,
+        // buffers, the runtime's own growth) are not counted as growth of the cycle path.
+        authenticated_forwarding_case("iran", "abroad").await;
+        let baseline_fds = open_fds();
+        let baseline_tasks = live_tasks();
+        let baseline_rss = rss_kib();
+        for cycle in 1..CYCLES {
+            authenticated_forwarding_case("iran", "abroad").await;
+            println!("DIRECT_CYCLE cycle={cycle} established=1 dropped=1");
+        }
+
+        let fds = settled(open_fds, Duration::from_secs(20)).await;
+        let tasks = settled(live_tasks, Duration::from_secs(20)).await;
+        let rss = rss_kib();
+        let fd_growth = fds.saturating_sub(baseline_fds);
+        let task_growth = tasks.saturating_sub(baseline_tasks);
+        let rss_growth = rss.saturating_sub(baseline_rss);
+        println!(
+            "DIRECT_CYCLE_RESULT cycles={CYCLES} fd_baseline={baseline_fds} fd_final={fds} fd_growth={fd_growth} task_baseline={baseline_tasks} task_final={tasks} task_growth={task_growth} rss_baseline_kib={baseline_rss} rss_final_kib={rss} rss_growth_kib={rss_growth}"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                fd_growth <= 8,
+                "{fd_growth} file descriptors leaked across {CYCLES} Direct/TLS sessions ({baseline_fds} -> {fds})"
+            );
+            assert!(
+                task_growth <= 8,
+                "{task_growth} tasks leaked across {CYCLES} Direct/TLS sessions ({baseline_tasks} -> {tasks})"
+            );
+            assert!(
+                rss_growth <= 96 * 1024,
+                "RSS grew by {rss_growth} KiB across {CYCLES} Direct/TLS sessions ({baseline_rss} -> {rss} KiB): the session path retains buffers"
+            );
+        }
     }
 
     /// **SIMULATED.** Adverse-path soak: latency, per-segment jitter and forced carrier resets on a
