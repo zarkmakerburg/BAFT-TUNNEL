@@ -35,6 +35,8 @@ test('every key the merged slices rely on exists exactly once per language', () 
     'crl.next.renew_soon',
     'crl.next.renew_now',
     'crl.next.expired',
+    'crl.refused',
+    'crl.next',
     'cert.state.ok',
     'cert.state.renew_soon',
     'cert.state.renew_now',
