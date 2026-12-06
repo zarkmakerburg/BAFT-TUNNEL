@@ -364,9 +364,14 @@ struct Reloader<T> {
 
 impl<T: Clone> Reloader<T> {
     fn new(files: PkiFiles, build: fn(&PkiFiles) -> Result<T>) -> Result<Self> {
+        // Stamp first, then build. A push that completes between the two then leaves stamps that are
+        // older than the material, so the next `current()` sees the change and rebuilds; stamping
+        // afterwards would store the new stamps beside material built before them and hide that push
+        // until some later change. The extra rebuild in the racing case is harmless.
+        let stamps = files.stamps();
         let material = build(&files)?;
         Ok(Self {
-            state: Mutex::new((files.stamps(), Ok(material))),
+            state: Mutex::new((stamps, Ok(material))),
             files,
             build,
         })
@@ -1531,22 +1536,15 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                     None => {
                         // Connect on demand; the datagram that triggered it is dropped, which is
                         // the honest behaviour of an unreliable plane (no queue, no retry).
-                        let config = match reloader.current() {
-                            Ok(config) => config,
-                            Err(error) => {
-                                counters
-                                    .dropped_no_session
-                                    .fetch_add(1, Ordering::Relaxed);
-                                eprintln!(
-                                    "udp carrier: refusing to dial {}: {error:#}",
-                                    params.remote
-                                );
-                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                                backoff_ms = (backoff_ms * 2).min(RECONNECT_MAX_MS);
-                                continue;
-                            }
-                        };
-                        match connect_session(&endpoint, &params, config, &counters).await {
+                        match reloader.current() {
+                            Ok(config) => match connect_session(
+                                &endpoint,
+                                &params,
+                                config,
+                                &counters,
+                            )
+                            .await
+                            {
                             Ok(handle) => {
                                 backoff_ms = RECONNECT_MIN_MS;
                                 session = Some(handle);
@@ -1568,6 +1566,23 @@ pub async fn forward(params: ForwardParams) -> Result<()> {
                                 }
                                 eprintln!(
                                     "udp carrier: session to {} failed: {error:#}; retrying in {backoff_ms} ms",
+                                    params.remote
+                                );
+                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                backoff_ms = (backoff_ms * 2).min(RECONNECT_MAX_MS);
+                            }
+                            }
+                            // Material that changed but does not load: refuse the dial, count the
+                            // datagram, and say so in `udp.json` the way a failed handshake is said.
+                            // The arm then falls through to the common sweep below, so a quiet mapping
+                            // cannot be pinned in place by repeated failed reloads.
+                            Err(error) => {
+                                counters
+                                    .dropped_no_session
+                                    .fetch_add(1, Ordering::Relaxed);
+                                plane.record_failure(Stage::SecureChannel);
+                                eprintln!(
+                                    "udp carrier: refusing to dial {}: {error:#}",
                                     params.remote
                                 );
                                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -4514,6 +4529,10 @@ mod tests {
         healed_shutdown.send(true).ok();
         let _ = tokio::time::timeout(Duration::from_secs(10), healed_task).await;
 
+        // The count the push must leave alone: recorded before it, compared after the reload has
+        // actually been applied, so the assertion is about the push and not about timing.
+        let peers_before = pair.peers.lock().expect("peers").len();
+
         // What `push-crl.sh` does to a running node: replace the CRL file in place.
         std::fs::copy(&pki.revoked_crl, &pki.clean_crl).expect("push the revoked CRL");
         let pushed = std::fs::read_to_string(&pki.clean_crl).expect("read the pushed CRL");
@@ -4521,6 +4540,11 @@ mod tests {
             pushed.contains("BEGIN X509 CRL"),
             "the pushed file is not a CRL"
         );
+
+        // The plane applies a replaced file within one reload tick (250 ms); let the tick happen, so
+        // the echo below is measured against the plane that has already rebuilt its verifier, and the
+        // handshake question further down is not one racing the tick. Nothing else is touched.
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
 
         assert!(
             echo_once(
@@ -4531,15 +4555,16 @@ mod tests {
             )
             .await
             .is_some(),
-            "the running plane's flow stopped carrying on a CRL push: an established session is not re-evaluated, so this is the documented horizon, not a failure"
+            "the running plane's flow stopped carrying after a CRL push and its reload tick: an established session is not re-evaluated, so this is the documented horizon, not a failure"
         );
         let peers = pair.peers.lock().expect("peers").len();
-        println!("UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers={peers}");
-
-        // The plane applies a replaced file within one reload tick (250 ms); let the tick happen, so
-        // the question asked below is "what does a handshake arriving after the push get", not "what
-        // does one racing the tick get". Nothing else about the plane is touched.
-        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        println!(
+            "UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers={peers} peers_before={peers_before}"
+        );
+        assert_eq!(
+            peers, peers_before,
+            "a CRL push (and its reload tick) replaced or duplicated the peers already carrying"
+        );
 
         // A *second* forwarding plane presenting the leaf the pushed CRL revokes, against the same
         // still-running serving plane: nothing here restarts or reconfigures it, only the CRL file

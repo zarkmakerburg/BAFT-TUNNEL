@@ -153,6 +153,7 @@ jobs:
           # revoked leaf was refused without a restart, and both fail-closed edges were exercised. A
           # renamed or skipped measurement line fails here instead of leaving the P1 case unexercised.
           grep -q 'UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=' udp-relay-tests.log
+          grep -q 'peers_before=' udp-relay-tests.log
           grep -q 'UDP_SIM_REVOKED_PUSH_LIVE refused_new_handshake=1' udp-relay-tests.log
           grep -q 'UDP_SIM_REVOKED_PUSH_LIVE broken_crl_refused_new_handshake=1' udp-relay-tests.log
           grep -q 'UDP_SIM_REVOKED_PUSH_LIVE restored_crl_carried_new_handshake=1' udp-relay-tests.log

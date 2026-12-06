@@ -23,7 +23,7 @@ rather than assumed.
 | The session established before the push | **Still carries byte-exact**, with the same single peer per flow. Live sessions are not re-evaluated, exactly as on the TCP carrier. | same test (`UDP_SIM_REVOKED_LIVE … carried_after_push=1`) |
 | Changed material that does **not** load | New handshakes are refused outright (the endpoint is given no server configuration), never checked against the stale list. | same test (`broken_crl_refused_new_handshake=1`) |
 | A corrected push | New handshakes are accepted again, without a restart. | same test (`restored_crl_carried_new_handshake=1`) |
-| The forwarding half | Re-reads the same files when it dials, so it stops dialing a peer the refreshed list revokes, and refuses to dial at all while its material does not load. | the same reloader; the refusal path is exercised by the broken-material case |
+| The forwarding half | Re-reads the same files when it dials, so it stops dialing a peer the refreshed list revokes, and refuses to dial at all while its material does not load. | the same reloader; **the dial-refusal path is not exercised by a test** — the broken-material case corrupts only the serving plane's file, and the forwarding plane has its own copy |
 
 ## 1. What changed
 
@@ -71,14 +71,17 @@ Reading the sequence, in the order the test performs it:
    corrected push needs no restart either, and the refusals that follow are attributable to the
    revocation and not to the corruption;
 4. the CRL is replaced in place with one that lists the entry leaf's serial — `push-crl.sh --no-restart`
-   — and the flow that was live through the push still echoes byte-exact (`carried_after_push=1`) with
-   the peer count unchanged (`peers=2`: the original flow plus the recovered plane from step 3);
+   — the plane is given its reload tick, and the flow that was live through the push still echoes
+   byte-exact (`carried_after_push=1`) with the peer count recorded **before** the push and compared
+   after it (`peers=2 peers_before=2`: the original flow plus the recovered plane from step 3, neither
+   replaced nor duplicated by the push or its reload);
 5. a *second* fresh forwarding plane with that now-revoked leaf sends for 10 s and **never** gets a
    datagram back, while the serving plane's received counter is identical before and after
    (`received_before=5 received_after=5`): no session, no flow, no peer.
 
-`peers=2` is asserted as "unchanged by the push" rather than as a constant, so the assertion says what
-it means: a CRL push does not replace or duplicate the peers that were already there.
+The peer count is asserted as "the same as before the push" rather than as a constant, so the assertion
+says what it means: a CRL push, and the reload it triggers, does not replace or duplicate the peers
+that were already carrying.
 
 ### 2.1 Sensitivity: two mutations, both caught, both restored byte-identical
 
@@ -108,6 +111,25 @@ wrong, not the behaviour — so the grep now matches `peers=` and three more lin
 properties this pass introduced, rather than the value being pinned back to a constant the test does not
 assert. This is recorded because a green re-run is not the evidence: the evidence is a fresh attempt 1 on
 a new head with a gate that checks what the test actually proves.
+
+### 2.4 After the merge: the six findings the automated review left, and their disposition
+
+CodeRabbit reviewed the merged commit and left six comments. Five were real and are fixed in the
+follow-up change; one is a coverage claim that is now stated honestly instead.
+
+| Finding | Verdict | Fix |
+|---|---|---|
+| **Major / CWE-367:** `Reloader::new` built the material **before** reading the file stamps, so a push completing between the two stored new stamps beside old material and `current()` then saw no change — the stale verifier survived until a later change or a restart | Real | Stamp first, then build. A push in that window now leaves older stamps, so the next check rebuilds |
+| **Major:** the forward plane's `continue` after a failed `current()` skipped the mapping-expiry sweep at the bottom of the loop, so repeated failed reloads plus traffic could pin quiet mappings until the 256-flow cap | Real | The failure branch no longer `continue`s: it refuses the dial, counts, backs off, and falls through to the same sweep as every other arm |
+| **Minor:** a failed reload in the forward plane was logged but not published, so `udp.json` could report `listening` with no failure while every dial was refused | Real | `plane.record_failure(Stage::SecureChannel)` before the backoff, as the handshake path already does |
+| **Minor:** the forwarding-half row claimed the broken-material case exercised the dial refusal; it corrupts only the serving plane's file | Real (documentation) | Row says the path is **not** exercised by a test; §4 lists it as UNKNOWN |
+| **Minor:** the peer count was recorded **after** the push, so "unchanged by the push" was not what the test measured | Real | `peers_before` is recorded before the push and compared after the reload tick and the live echo |
+| **Minor:** the original-flow echo ran before the reload tick, so a reload that dropped live sessions could still pass | Real | The tick is waited out **before** the echo; the echo now proves the session survived the reload |
+
+Each of these is the reviewer naming a place where the change's own evidence was weaker than its claim;
+none is a licence to loosen a test. The two Major findings are recorded here rather than in a changelog
+because they changed what the code does, and a reader of this record should know the first version of it
+shipped with a TOCTOU window of its own.
 
 ### 2.3 Not broken by the change
 
@@ -155,8 +177,10 @@ the same for unreadable material; those windows are the assertion, not a wait fo
 - **Loopback only, one host, no LAB.** No real path, no real operator push over SSH, no systemd unit,
   no second host. `transport.udp` stays `Unknown`, the plane stays opt-in and **Preview**, and no tuple
   becomes `measured`.
-- **UNKNOWN, with the reason:** a push delivered by `push-crl.sh` over SSH to a node whose unit is
-  managed by systemd (the ordering between `apply-crl.sh --no-restart` and this tick is untested on a
+- **UNKNOWN, with the reason:** the forwarding plane's refusal to dial while *its own* material does not
+  load is not exercised by a test (the failure branch is the same `Reloader::current()` contract the
+  serving side asserts, but the plane's dial path is not driven with broken material); a push delivered
+  by `push-crl.sh` over SSH to a node whose unit is managed by systemd (the ordering between `apply-crl.sh --no-restart` and this tick is untested on a
   real unit); a CA bundle carrying *several* CRLs (the reloader re-reads the whole file, and the parser
   is the TCP carrier's, but the mixed-set case is not exercised here); encrypted credential mode; the
   datagram plane under a live push while flows are heavy (the test pushes with two flows carrying). No
