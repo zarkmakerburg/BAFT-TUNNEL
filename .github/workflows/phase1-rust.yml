@@ -51,6 +51,19 @@ jobs:
           # otherwise leave the session-cycle resource bounds unexercised.
           grep -q 'tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded ... ok' direct-cycle.log
           grep -q 'DIRECT_CYCLE_RESULT cycles=6' direct-cycle.log
+      # The mid-session and replay properties are the product's authorization horizon: if either name
+      # stops matching, the suite would still print "ok" while the property went unexercised.
+      - name: Run the revocation freshness cases and prove they ran
+        run: |
+          set -o pipefail
+          : > revocation.log
+          cargo +1.88.0 test --locked -- tunnel::tests::revoked_peer_keeps_carrying_on_the_live_direct_session_and_the_next_establishment_is_refused --exact --nocapture | tee -a revocation.log
+          cargo +1.88.0 test --locked -- tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it --exact --nocapture | tee -a revocation.log
+          grep -q 'tunnel::tests::revoked_peer_keeps_carrying_on_the_live_direct_session_and_the_next_establishment_is_refused ... ok' revocation.log
+          grep -q 'tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it ... ok' revocation.log
+          grep -q 'REVOCATION_LIVE_SESSION result=carried' revocation.log
+          grep -q 'REVOCATION_NEXT_ESTABLISHMENT result=refused' revocation.log
+          grep -q 'REVOCATION_REPLAY result=refused' revocation.log
       - name: Run Clippy
         run: cargo +1.88.0 clippy --locked --all-targets -- -D warnings
       - name: Build release binary
@@ -132,6 +145,7 @@ jobs:
           grep -q 'udp_relay::tests::simulated_reverse_direction_mismatch_is_refused ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_flow_idle_boundary_tears_down_and_reopens_the_flow ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_revocation_pushed_under_a_live_flow_keeps_carrying_until_the_plane_restarts ... ok' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       # The step above tees its output here. Without uploading it on failure, a red job reports only
       # "exit code 101" and the failing test has to be found by re-running the suite blind.

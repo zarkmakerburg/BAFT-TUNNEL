@@ -2917,6 +2917,396 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// A real per-pair CA (an OpenSSL database, as the product's own `pair_ca` builds) signing both
+    /// nodes, a loopback echo target and a running TLS `serve`. The database is the point: a leaf
+    /// signed here can be revoked, and `pair_ca::revoke` rewrites `ca.crl` — the exact file the
+    /// serving node was started with — which is what makes the freshness question measurable
+    /// without any CA service or LAB host.
+    struct RevocableTlsPair {
+        root: PathBuf,
+        ca_dir: PathBuf,
+        ca: PathBuf,
+        crl: PathBuf,
+        address: SocketAddr,
+        server_pin: String,
+        service_cert: PathBuf,
+        service_key: PathBuf,
+        /// The service credential exactly as issued, copied before any revocation: a replay of what
+        /// was valid under the previous authorization set.
+        replay_cert: PathBuf,
+        replay_key: PathBuf,
+        serve_task: tokio::task::JoinHandle<Result<()>>,
+        echo_task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn revocable_tls_pair(tag: &str) -> RevocableTlsPair {
+        use sha2::{Digest, Sha256};
+
+        let root = std::env::temp_dir().join(format!(
+            "baft-revocation-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ca_dir = root.join("pair-ca");
+        let nodes = root.join("nodes");
+        std::fs::create_dir_all(&nodes).unwrap();
+
+        fn issue(
+            ca_dir: &std::path::Path,
+            dir: &std::path::Path,
+            node: &str,
+        ) -> (PathBuf, PathBuf) {
+            let key_path = dir.join(format!("{node}.key"));
+            let key = crate::pair_ca::run(
+                &[
+                    "genpkey",
+                    "-algorithm",
+                    "EC",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:P-256",
+                ],
+                None,
+            )
+            .unwrap();
+            crate::pair_ca::write_private(&key_path, &key, 0o600).unwrap();
+            let csr = crate::pair_ca::run(
+                &[
+                    "req",
+                    "-new",
+                    "-key",
+                    &key_path.to_string_lossy(),
+                    "-subj",
+                    &format!("/CN={node}"),
+                ],
+                None,
+            )
+            .unwrap();
+            let leaf =
+                crate::pair_ca::sign(ca_dir, node, std::str::from_utf8(&csr).unwrap()).unwrap();
+            let cert_path = dir.join(format!("{node}.crt"));
+            std::fs::write(&cert_path, leaf).unwrap();
+            (cert_path, key_path)
+        }
+
+        let members = [
+            crate::pair_ca::Member {
+                node_id: "public-node".into(),
+                san: "DNS:public.pair.test".into(),
+            },
+            crate::pair_ca::Member {
+                node_id: "service-node".into(),
+                san: "IP:127.0.0.1".into(),
+            },
+        ];
+        crate::pair_ca::create(&ca_dir, "BAFT revocation pair CA", &members).unwrap();
+        let ca = ca_dir.join("ca.crt");
+        let crl = ca_dir.join("ca.crl");
+        let (public_cert, public_key) = issue(&ca_dir, &nodes, "public-node");
+        let (service_cert, service_key) = issue(&ca_dir, &nodes, "service-node");
+        let pin = |cert: &std::path::Path| {
+            let certs = crate::tls::certificates(cert).unwrap();
+            hex::encode(Sha256::digest(certs[0].as_ref()))
+        };
+        let server_pin = pin(&public_cert);
+        let service_pin = pin(&service_cert);
+
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_address = echo_listener.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = echo_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 1024];
+                    loop {
+                        let Ok(count) = stream.read(&mut buffer).await else {
+                            break;
+                        };
+                        if count == 0 || stream.write_all(&buffer[..count]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        // Bound here and handed over, so a concurrent test's `bind(0)` cannot take the port.
+        let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listen.local_addr().unwrap();
+        let serve_task = tokio::spawn(serve_versioned_prebound(
+            ServerOptions {
+                listen: address.to_string(),
+                target: echo_address.to_string(),
+                ingress: None,
+                local_id: "public-node".to_owned(),
+                peer_id: "service-node".to_owned(),
+                tunnel_id: "revocation".to_owned(),
+                direction: ConnectionDirection::Direct,
+                peer_fingerprint: service_pin,
+                ca: ca.clone(),
+                crl: crl.clone(),
+                cert: public_cert,
+                key: public_key,
+                noise: None,
+                max_streams: 8,
+                profile: None,
+                adaptive: false,
+            },
+            PROTOCOL_V1,
+            Some(listen),
+            None,
+        ));
+        let mut ready = false;
+        for _ in 0..100 {
+            if TcpStream::connect(address).await.is_ok() {
+                ready = true;
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "the revocation test server did not bind");
+
+        let replay = root.join("replayed-credential");
+        std::fs::create_dir_all(&replay).unwrap();
+        let replay_cert = replay.join("service.crt");
+        let replay_key = replay.join("service.key");
+        std::fs::copy(&service_cert, &replay_cert).unwrap();
+        std::fs::copy(&service_key, &replay_key).unwrap();
+
+        RevocableTlsPair {
+            root,
+            ca_dir,
+            ca,
+            crl,
+            address,
+            server_pin,
+            service_cert,
+            service_key,
+            replay_cert,
+            replay_key,
+            serve_task,
+            echo_task,
+        }
+    }
+
+    impl RevocableTlsPair {
+        fn forward_options(&self, cert: &std::path::Path, key: &std::path::Path) -> ForwardOptions {
+            ForwardOptions {
+                listen: String::new(),
+                target: None,
+                remote: self.address.to_string(),
+                server_name: "public.pair.test".to_owned(),
+                local_id: "service-node".to_owned(),
+                peer_id: "public-node".to_owned(),
+                tunnel_id: "revocation".to_owned(),
+                direction: ConnectionDirection::Direct,
+                peer_fingerprint: self.server_pin.clone(),
+                ca: self.ca.clone(),
+                crl: self.crl.clone(),
+                cert: cert.to_path_buf(),
+                key: key.to_path_buf(),
+                noise: None,
+                max_streams: 8,
+                profile: None,
+                adaptive: false,
+                backup_remotes: vec![],
+                session_rotate: None,
+            }
+        }
+
+        async fn dial_with(
+            &self,
+            cert: &std::path::Path,
+            key: &std::path::Path,
+        ) -> Result<TlsForward> {
+            let session = timeout(
+                Duration::from_secs(10),
+                connect_peer(&self.forward_options(cert, key)),
+            )
+            .await
+            .context("peer handshake timed out")??;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let local = listener.local_addr().unwrap();
+            let (sender, mut receiver) = mpsc::channel::<TcpStream>(8);
+            let slots = Arc::new(Semaphore::new(8));
+            let (shutdown, shutdown_rx) = watch::channel(false);
+            let task = tokio::spawn(async move {
+                run_forward_session(
+                    session,
+                    &mut receiver,
+                    &slots,
+                    ConnectionDirection::Direct,
+                    "revocation",
+                    "public-node",
+                    shutdown_rx,
+                )
+                .await
+            });
+            Ok(TlsForward {
+                local,
+                sender,
+                listener,
+                _shutdown: shutdown,
+                task,
+            })
+        }
+
+        async fn dial(&self) -> Result<TlsForward> {
+            self.dial_with(&self.service_cert, &self.service_key).await
+        }
+
+        /// Revoke the service node's certificate in the CA database; the CA rewrites `ca.crl`,
+        /// which is the file this serving node was started with.
+        fn revoke_service(&self) -> String {
+            let pem = std::fs::read_to_string(&self.service_cert).unwrap();
+            crate::pair_ca::revoke(&self.ca_dir, &pem, crate::pair_ca::CRL_DAYS).expect("revoke")
+        }
+
+        async fn stop(self) {
+            self.serve_task.abort();
+            self.echo_task.abort();
+            let _ = self.serve_task.await;
+            let _ = self.echo_task.await;
+            let _ = std::fs::remove_dir_all(self.root);
+        }
+    }
+
+    struct TlsForward {
+        local: SocketAddr,
+        sender: mpsc::Sender<TcpStream>,
+        listener: TcpListener,
+        _shutdown: watch::Sender<bool>,
+        task: tokio::task::JoinHandle<Result<()>>,
+    }
+
+    impl TlsForward {
+        async fn open(&self) -> TcpStream {
+            let client = TcpStream::connect(self.local)
+                .await
+                .expect("connect to the forwarder's local listener");
+            let (accepted, _) = timeout(Duration::from_secs(5), self.listener.accept())
+                .await
+                .expect("the local listener did not accept")
+                .expect("accept the local connection");
+            timeout(Duration::from_secs(5), self.sender.send(accepted))
+                .await
+                .expect("the supervisor queue is stuck")
+                .expect("hand the connection to the supervisor");
+            client
+        }
+
+        async fn echo(&self, payload: &[u8]) {
+            let mut stream = self.open().await;
+            echo_exact(&mut stream, payload, Duration::from_secs(20)).await;
+        }
+
+        async fn stop(self) {
+            let _ = self._shutdown.send(true);
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+
+    /// **SIMULATED.** Revocation applied to an *already established* Direct/TLS session, and to the
+    /// next establishment from the same peer. The CA is real (an OpenSSL database), the session is
+    /// the product's own `serve` + forwarding supervisor over TLS 1.3 mutual auth, and the revocation
+    /// is the product's own `pair_ca::revoke`, which rewrites the CRL file the serving node was
+    /// started with. What it pins is the documented horizon rather than a hoped-for one: rustls
+    /// verifies the peer at handshake time, so the live session keeps carrying on the credential it
+    /// presented, while the following handshake is refused at the secure channel — no session, no
+    /// stream, no bytes. Loopback simulation on one host; no LAB and no claim about real paths.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn revoked_peer_keeps_carrying_on_the_live_direct_session_and_the_next_establishment_is_refused()
+     {
+        let pair = revocable_tls_pair("live-session").await;
+        let forward = pair
+            .dial()
+            .await
+            .expect("an issued service-node certificate must establish a session");
+        let payload: Vec<u8> = (0..(64 * 1024 + 3)).map(|i| (i % 251) as u8).collect();
+        forward.echo(&payload).await;
+
+        let crl = pair.revoke_service();
+        assert!(
+            crl.contains("BEGIN X509 CRL"),
+            "revocation must return a refreshed CRL, got {} bytes",
+            crl.len()
+        );
+
+        // The established session was authorized at handshake time and is not re-evaluated: it
+        // keeps carrying on the credential it presented. This is the documented horizon, asserted
+        // rather than assumed.
+        forward.echo(&payload).await;
+        println!(
+            "REVOCATION_LIVE_SESSION result=carried streams=2 payload_bytes={}",
+            payload.len() * 2
+        );
+
+        // The next establishment is refused: the serving node reloads the refreshed CRL for new
+        // connections, and rustls answers with a revoked-certificate alert before any yamux frame.
+        let error = pair
+            .dial()
+            .await
+            .err()
+            .expect("a revoked service-node certificate must not establish a new session");
+        assert_eq!(
+            error.downcast_ref::<Stage>(),
+            Some(&Stage::SecureChannel),
+            "the refusal must be attributed to the secure_channel tier, got: {error:#}"
+        );
+        assert!(
+            tls_alert(&error),
+            "the refusal must come from the TLS layer, got: {error:#}"
+        );
+        println!("REVOCATION_NEXT_ESTABLISHMENT result=refused stage=secure_channel alert=revoked");
+
+        forward.stop().await;
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A credential that was valid under the previous authorization set cannot be
+    /// replayed after it. The service credential is copied before the revocation, the peer is then
+    /// revoked, and a fresh establishment with the *saved* files is attempted against the same, still
+    /// running serving node: it must be refused at the secure channel. No new session is created and
+    /// no byte of application data can be carried on one. Loopback simulation; a LAB run is not
+    /// performed and no claim is made about it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn credentials_saved_before_a_revocation_cannot_be_replayed_after_it() {
+        let pair = revocable_tls_pair("replay").await;
+        // The credential was valid when it was saved: a session established with it first.
+        let live = pair.dial().await.expect("the issued credential must work");
+        live.echo(b"valid-before-revocation").await;
+
+        let replay_cert = pair.replay_cert.clone();
+        let replay_key = pair.replay_key.clone();
+        pair.revoke_service();
+
+        let error = pair
+            .dial_with(&replay_cert, &replay_key)
+            .await
+            .err()
+            .expect("a saved credential must not resume after its certificate was revoked");
+        assert_eq!(
+            error.downcast_ref::<Stage>(),
+            Some(&Stage::SecureChannel),
+            "the replay must be refused at the secure channel, got: {error:#}"
+        );
+        assert!(
+            tls_alert(&error),
+            "the replay refusal must come from the TLS layer, got: {error:#}"
+        );
+        println!("REVOCATION_REPLAY result=refused stage=secure_channel alert=revoked");
+
+        live.stop().await;
+        pair.stop().await;
+    }
+
     #[tokio::test]
     async fn authenticated_tcp_tls_forwarding_works_with_each_side_as_dialer() {
         authenticated_forwarding_case("iran", "abroad").await;
