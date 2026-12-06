@@ -1,0 +1,90 @@
+name: LAB preflight diagnose (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type DIAGNOSE_LAB_PREFLIGHT to authorize read-only diagnostics
+        required: true
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baft-tunnel-trusted-lab-hosts
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-22.04
+    environment: baft-tunnel-lab
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Diagnose both hosts (read-only)
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+          LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+        run: |
+          set -uo pipefail
+          printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > /tmp/ssh_key
+          printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > /tmp/known_hosts
+          chmod 600 /tmp/ssh_key /tmp/known_hosts
+          unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
+          ssh_host() {
+            local host="$1" port="$2" user="$3" cmd="$4"
+            ssh -i /tmp/ssh_key -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/known_hosts \
+              -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=12 -o LogLevel=ERROR \
+              "$user@$host" "$cmd"
+          }
+          for side in iran abroad; do
+            if [[ "$side" == iran ]]; then
+              host="$LAB_IRAN_HOST"; port="${LAB_IRAN_SSH_PORT:-22}"; user="${LAB_IRAN_SSH_USER:-root}"
+            else
+              host="$LAB_ABROAD_HOST"; port="${LAB_ABROAD_SSH_PORT:-22}"; user="${LAB_ABROAD_SSH_USER:-root}"
+            fi
+            echo "===== DIAGNOSE host=$side ($host:$port) ====="
+            ssh_host "$host" "$port" "$user" '
+              set +e
+              echo "--- basic ---"
+              id; uname -a; cat /etc/os-release 2>/dev/null | head -3
+              echo "--- users ---"
+              for u in baft-tunnel baft-tunnel-agent nobody; do
+                if id "$u" >/dev/null 2>&1; then echo "USER_OK $u uid=$(id -u "$u") gid=$(id -g "$u") groups=$(id -nG "$u")"; else echo "USER_MISSING $u"; fi
+              done
+              echo "--- /opt ---"
+              ls -ld /opt 2>&1; stat -c "opt=%U:%G:%a" /opt 2>&1; findmnt -n -o OPTIONS --target /opt 2>&1
+              echo "--- /run/baft-tunnel ---"
+              if [ -e /run/baft-tunnel ] || [ -L /run/baft-tunnel ]; then
+                ls -la /run/baft-tunnel 2>&1
+                stat -c "parent=%U:%G:%a" /run/baft-tunnel 2>&1
+              else
+                echo "RUN_DIR_ABSENT"
+              fi
+              echo "--- remote base ---"
+              for d in /opt/baft-th-lab-*; do
+                [ -e "$d" ] && echo "STALE_BASE $d"
+              done
+              echo "BASE_CHECK_DONE"
+              echo "--- units ---"
+              systemctl list-units --type=service --state=running --no-legend "baft-tunnel@*.service" 2>&1
+              systemctl list-units --type=service --state=running --no-legend "baft-tunnel-agent@*.service" 2>&1
+              systemctl list-units --type=service --state=running --no-legend "baft-tunnel-control-*.service" 2>&1
+              echo "--- tc lo ---"
+              tc qdisc show dev lo 2>&1
+              echo "--- ports ---"
+              ss -lntH 2>&1 | head -40
+            ' || echo "SSH_FAILED host=$side"
+          done
