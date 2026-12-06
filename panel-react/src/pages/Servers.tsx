@@ -28,7 +28,16 @@ export function Servers() {
             [t('trust.ca'), <Flag key="c" v={c.ca_file_present} bad="bad" />],
             [t('trust.certfile'), <Flag key="f" v={c.certificate_file_present} bad="bad" />],
             [t('f.cert'), <span key="cert" className="row"><Pill kind={cert.kind}>{t('cert.state.' + cert.state)}</Pill> <span className="muted">{life(sec.certificate_seconds_remaining, lang, t) ?? t('unknown')}</span></span>],
-            [t('f.crl'), <span key="crl" className="row"><Pill kind={crl.kind}>{t('crl.state.' + crl.state)}</Pill> <span className="muted">{life(sec.crl_seconds_remaining, lang, t) ?? t('unknown')}</span></span>],
+            [t('f.crl'), sec.crl_error ? (
+              <span key="crl" className="row">
+                <Pill kind="bad">{t('crl.refused')}</Pill>
+                <span className="muted" data-crl-reason="1">{sec.crl_error}</span>
+                <span className="muted">{t('crl.next')}: </span>
+                <span className="muted" data-crl-next="1">{sec.crl_next ?? '—'}</span>
+              </span>
+            ) : (
+              <span key="crl" className="row"><Pill kind={crl.kind}>{t('crl.state.' + crl.state)}</Pill> <span className="muted">{life(sec.crl_seconds_remaining, lang, t) ?? t('unknown')}</span></span>
+            )],
             [t('f.keysrc'), c.private_key_source ?? '—'],
           ]} />
           {certNext}
