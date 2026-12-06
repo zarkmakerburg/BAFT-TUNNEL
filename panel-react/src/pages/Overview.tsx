@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useApp } from '../app';
 import { useData } from '../feed-context';
 import { ago, conf, fmtBytes, fmtNum, fmtTime, listenState, stats, tunnelState, udpState, warnings } from '../derive';
-import { udpFailure } from '../udp-view.mjs';
-import { Banner, Card, Empty, Ltr, Pill, Segmented, Table } from '../components/ui';
+import { udpFailure, udpCounters, udpLimits } from '../udp-view.mjs';
+import { Banner, Card, Empty, KV, Ltr, Pill, Segmented, Table } from '../components/ui';
 import { Icon } from '../components/icons';
 import { NetMark } from '../components/mark';
 import { LineChart, StatusStrip } from '../components/charts';
@@ -48,7 +48,8 @@ export function Overview() {
   const tr = d.traffic?.available ? d.traffic : null;
   const ts = s.tunnel ? tunnelState(s.tunnel, t) : listenState(s, t);
   const udp = udpState(s.udp, t);
-  const udpCounters = s.udp?.counters ?? null;
+  const udpC = udpCounters(s.udp);
+  const udpL = udpLimits(s.udp);
   // The plane's own recorded failure stage (Agent field `udp.last_failure`), never a guess.
   const udpFail = udpFailure(s.udp);
   const fresh = !c.tunnel_id;
@@ -202,14 +203,21 @@ export function Overview() {
                 <div className="dash-session-metrics">
                   <div className="dash-session-primary">
                     <span className="dash-kpi-label">{t('dash.udp.received')}</span>
-                    <strong>{udpCounters?.received == null ? t('unknown') : fmtNum(lang, udpCounters.received, 0)}</strong>
+                    <strong>{udpC?.received == null ? t('unknown') : fmtNum(lang, udpC.received, 0)}</strong>
                   </div>
                   <div className="dash-session-secondary">
                     <span className="dash-kpi-label">{t('dash.udp.replied')}</span>
-                    <strong>{udpCounters?.replied == null ? t('unknown') : fmtNum(lang, udpCounters.replied, 0)}</strong>
+                    <strong>{udpC?.replied == null ? t('unknown') : fmtNum(lang, udpC.replied, 0)}</strong>
                   </div>
                 </div>
-                <p className="dash-note">{t('dash.udp.note', { n: fmtNum(lang, s.udp.sessions_active ?? 0, 0) })}</p>
+                <KV rows={[
+                  [t('dash.udp.forwarded'), udpC?.forwarded == null ? t('unknown') : <Ltr key="f">{fmtNum(lang, udpC.forwarded, 0)}</Ltr>],
+                  [t('dash.udp.dropped'), udpC == null ? t('unknown') : fmtNum(lang, (udpC.dropped_rate ?? 0) + (udpC.dropped_malformed ?? 0) + (udpC.dropped_oversize ?? 0) + (udpC.dropped_no_session ?? 0), 0)],
+                  [t('dash.udp.mode'), udpL?.mode ? <Ltr key="m">{udpL.mode}</Ltr> : t('unknown')],
+                  [t('dash.udp.maxDatagram'), udpL?.max_datagram_bytes == null ? t('unknown') : <Ltr key="md">{fmtNum(lang, udpL.max_datagram_bytes, 0)}</Ltr>],
+                  [t('dash.udp.maxPayload'), udpL?.max_payload_bytes == null ? t('unknown') : <Ltr key="mp">{fmtNum(lang, udpL.max_payload_bytes, 0)}</Ltr>],
+                ]} />
+                <p className="dash-note">{t('dash.udp.note', { n: fmtNum(lang, udpL?.sessions_active ?? 0, 0) })}</p>
                 <p className="dash-note">
                   {t('ts.lastfail')}: {udpFail
                     ? <><Pill kind="bad">{t('tier.' + udpFail.stage)}</Pill> {udpFail.at_unix == null ? t('unknown') : ago(lang, t, udpFail.at_unix)}</>
