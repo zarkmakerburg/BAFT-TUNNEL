@@ -216,3 +216,146 @@ Proven by execution (loopback simulation, one host):
 - anything about two hosts: **no LAB run was performed for this document.**
 
 No Stable, Production or independent-review claim is made here, and none is implied.
+
+---
+
+# Second pass — reverse topology, the flow-idle boundary, session cycles and revocation (2026-12-06)
+
+Exact `main`: `c1599ee30a2b84674cc70ab9c1d6510522fe93d3` (PR #668 squash), confirmed from
+`GET /branches/main` before any work. Conditions that the first pass left **UNKNOWN** but that are
+exercisable in-repo were closed here; the rest are stated precisely below.
+
+## 6. Reverse topology under loss, jitter and duplicates
+
+What exists: the datagram plane runs the **reverse topology** — the public node serves the session and
+the service node forwards towards it — and declares that direction in the hello, which the serving
+plane enforces (`udp_relay.rs`, `authorize_client_hello`). What does **not** exist is a
+reverse-*dialed* datagram path (the responder dialing out); that is #244 / ADR-0046 decision 15 and is
+not implemented, so no test claims it. The first pass exercised the reverse topology only with three
+unimpaired single datagrams (`udp_reverse_topology_end_to_end_over_real_sockets`).
+
+Added: `simulated_reverse_topology_carries_datagrams_under_loss_jitter_and_duplicates` — a
+120-datagram burst through the reverse topology over a path dropping 1 in 4, spreading delivery by
+0–12 ms and duplicating 1 in 3.
+
+| Before | After |
+|---|---|
+| no adverse-path test on the reverse topology | 120 datagrams, 3 impairments at once, 6 loaded iterations |
+| direction flag untested | `simulated_reverse_direction_mismatch_is_refused`: serving plane Reverse + forwarding plane Direct carries **nothing**, `received = 0`, no peer |
+
+Measured (6 iterations, all four cores loaded): `delivered=55…74/120` (a datagram crosses three
+dropping legs at 1-in-4, so ~40 % is the physical ceiling), `reordered=true`, 75–93 duplicate
+injections, **one** flow, survivors byte-exact and never duplicated.
+
+**A harness defect this pass caught in itself:** the first version of the shared pair builder still
+wired the serving plane's `reverse` to `false` regardless of configuration. The reverse case then
+never carried a datagram and the mismatch case happily carried one — the two assertions disagreed
+with each other and located the bug, which is why both cases exist. Fixed, not weakened.
+
+## 7. Recovery across the flow idle window
+
+Added: `simulated_flow_idle_boundary_tears_down_and_reopens_the_flow` — the idle window is **injected
+at 500 ms** (a parameter of the pair, not a product timeout and not a tolerance raised anywhere),
+traffic runs, the client stays silent for 1.5 s (3× the window), then traffic resumes.
+
+| Before | After |
+|---|---|
+| only "a flow still receiving replies survives expiry" (the *reverse* case: traffic that must **not** expire) | the expiry path itself: silence longer than the window, then traffic |
+
+Measured (6 iterations): `peers_after=2` every time — the first flow expired on both planes and a new
+one was opened (the target sees a new source port), the next datagram was carried byte-exact, and a
+third datagram afterwards proved the re-opened flow is usable rather than wedged. Before the fix in
+the harness the same case would have shown `peers_after=1`, i.e. a reused flow.
+
+Boundary: the *QUIC session* is not torn down by the flow window (only the flow is); the session's own
+idle timeout is 30 s (`transport_config`) and is not exercised here. An outage longer than the 60 s
+`FLOW_IDLE` in production is the same code path with a longer window and is **not** separately
+exercised — the injected window is the evidence, the production value is UNKNOWN.
+
+## 8. Direct/TLS session path across repeated establish/drop cycles
+
+Added: `direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded` — six full Direct/TLS
+sessions in one isolated child process, each building a fresh CA, leaf and CRL, starting the real
+`serve` and `forward` loops over TLS 1.3 with mutual authentication, carrying 2 MiB through the
+tunnel, then tearing every task down. Descriptors, tasks and RSS are read from `/proc` around the
+cycles and bounded numerically, exactly as the existing adverse soak does.
+
+| Before | After |
+|---|---|
+| no repeated establish/drop cycle test on the Direct session path (the adverse soak kept one tunnel and reset carriers) | 6 complete sessions, measured |
+
+Measured (3 runs, 4 vCPU, Linux, Rust 1.88.0):
+
+```
+DIRECT_CYCLE_RESULT cycles=6 fd_baseline=10 fd_final=10 fd_growth=0 task_baseline=6 task_final=6 task_growth=0 rss_baseline_kib=54952 rss_final_kib=58692 rss_growth_kib=3740
+DIRECT_CYCLE_RESULT cycles=6 fd_baseline=10 fd_final=10 fd_growth=0 task_baseline=6 task_final=6 task_growth=0 rss_baseline_kib=48264 rss_final_kib=50848 rss_growth_kib=2584
+DIRECT_CYCLE_RESULT cycles=6 fd_baseline=10 fd_final=10 fd_growth=0 task_baseline=6 task_final=6 task_growth=0 rss_baseline_kib=48532 rss_final_kib=52136 rss_growth_kib=3604
+```
+
+No descriptor or task growth at all; RSS grows 2.5–3.7 MiB across the five measured cycles (allocator
+retention from five fresh TLS stacks and 2 MiB payloads), far inside the 96 MiB bound the adverse soak
+already uses. Bounds were not raised for this: the same numbers hold for every run.
+
+## 9. Revocation and authorization freshness
+
+Added: `simulated_revoked_client_certificate_is_refused_by_the_datagram_plane` — one CA, two leaves,
+two CRLs over the **same** certificates: one revoking nothing, one listing the entry leaf's serial.
+
+| Run | CRL | Result |
+|---|---|---|
+| control | revokes nothing | datagrams carried (proves the CA/CRL wiring is right, not just that something failed) |
+| revoked | lists the entry leaf | `received = 0`, no peer at the target, no datagram carried over 3 s of attempts |
+
+Direction authorization is enforced independently of the certificate: the mismatch case above shows a
+hello whose declared direction disagrees with the plan is refused before any datagram is read.
+
+Boundaries, stated precisely:
+
+- The datagram plane builds its TLS verifier **when it starts**; there is no live CRL reload in this
+  plane, so a running session keeps its old verifier until the plane restarts (the same shape as the
+  control plane's `ReloadingAcceptor`, which re-evaluates new connections only). A re-established
+  session on a plane that started after the revocation is refused, which is what the test proves.
+- On the TCP session path, revocation refusal is proven end-to-end by
+  `revoked_service_node_certificate_is_refused_end_to_end` (handshake, attributed to the secure
+  channel tier), and the forward plane rebuilds its transport on every reconnect so a refreshed CRL
+  is read then. A *live* re-establish attempt against a restarted `serve` inside the e2e harness is
+  **not** exercised here — that harness is not restartable — so it stays **UNKNOWN**.
+
+## 10. Commands and iteration counts (second pass)
+
+```bash
+export PATH=$HOME/.cargo/bin:$PATH
+
+# the whole datagram lane (as CI runs it)
+cargo test --locked --features udp-carrier udp_relay::tests:: -- --nocapture
+
+# only the new conditions, with their measurement lines
+cargo test --locked --features udp-carrier --bin baft-tunnel simulated_ -- --nocapture
+cargo test --locked --bin baft-tunnel direct_tls_sessions -- --nocapture
+
+# 6 campaigns with every core saturated (one `yes` per core, killed by recorded PID)
+for i in $(seq 1 6); do cargo test --locked --features udp-carrier --bin baft-tunnel simulated_ -- --nocapture; done
+```
+
+Iterations: 13 simulated datagram cases × 6 loaded campaigns = **78 case-executions, 0 failures**;
+the Direct/TLS cycle soak 3× with flat counts; full `cargo test --all-targets` **700 passed, 0
+failed**; `fmt` and `clippy --all-targets --features udp-carrier -D warnings` clean.
+
+CI now pins these names too: the `udp-carrier` step greps the four new datagram cases (a filter that
+matches nothing still exits 0), and the `rust` job gained a step that runs the Direct/TLS cycle soak
+with `--exact`, greps its `... ok` line and greps `DIRECT_CYCLE_RESULT cycles=6`.
+
+## 11. What changed in the proven / UNKNOWN lists
+
+**Now proven by execution** (loopback simulation, one host): the reverse *topology* carries under loss,
+jitter and duplicates with one flow; a direction mismatch is refused outright; a flow expires at its
+idle window and traffic resumes on a freshly opened flow; six Direct/TLS sessions establish and drop
+with zero descriptor and task growth and bounded RSS; a revoked client certificate is refused while
+the same certificate with a clean CRL is carried.
+
+**Still UNKNOWN**: any real path; a reverse-*dialed* datagram path (not implemented, #244); live CRL
+reload in the datagram plane; a live re-establish against a restarted `serve` on the TCP path;
+outages beyond the injected window and the production `FLOW_IDLE` value; ICMP/DPLPMTUD; captured-packet
+replay; and every two-host LAB condition — **no LAB run was performed**. `transport.udp` stays
+`Unknown`, no tuple becomes `measured`, Reverse / UDP Reverse / Stream Resume stay **Preview**, and no
+Stable, Production or independent-review claim is made.

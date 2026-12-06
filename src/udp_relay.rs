@@ -3108,6 +3108,9 @@ mod tests {
     /// target on the far side. Test-only: loopback, unprivileged, and not a product surface.
     struct SimulatedPair {
         dir: PathBuf,
+        /// The direction both planes were configured with, so a test can assert which topology it
+        /// actually exercised instead of assuming it.
+        reverse: bool,
         client: tokio::net::UdpSocket,
         path: SimulatedPath,
         serve: Arc<SessionStats>,
@@ -3133,12 +3136,190 @@ mod tests {
         }
     }
 
+    /// A CA-signed pair of leaves plus a CRL that revokes the entry leaf and one that revokes
+    /// nothing. The datagram plane enforces a supplied CRL when it builds its TLS verifier, so a
+    /// revoked leaf can be refused without any CA service or LAB.
+    struct TestPki {
+        ca: PathBuf,
+        exit_cert: PathBuf,
+        exit_key: PathBuf,
+        entry_cert: PathBuf,
+        entry_key: PathBuf,
+        exit_pin: String,
+        entry_pin: String,
+        clean_crl: PathBuf,
+        revoked_crl: PathBuf,
+        /// The CRL each side trusts, so a test can swap only the CRL between two runs.
+        serve_crl: Option<PathBuf>,
+        forward_crl: Option<PathBuf>,
+    }
+
+    fn pin_file(path: &Path) -> String {
+        let certs = crate::tls::certificates(path).expect("read a certificate");
+        pin_of(certs[0].as_ref())
+    }
+
+    fn test_pki(root: &Path) -> TestPki {
+        use rcgen::{
+            BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
+            ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
+            RevokedCertParams, SerialNumber,
+        };
+        const ENTRY_SERIAL: u64 = 0x4e5452;
+        let dir = root.join(format!("pki-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki dir");
+
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "baft-udp-test-ca");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = KeyPair::generate().expect("ca key");
+        let ca_cert = ca_params.self_signed(&ca_key).expect("self-signed ca");
+        let issuer = Issuer::new(ca_params, ca_key);
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, ca_cert.pem()).expect("write ca");
+
+        let leaf = |name: &str, serial: u64| {
+            let mut params = CertificateParams::new(vec!["localhost".to_string()]).expect("leaf");
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.serial_number = Some(SerialNumber::from(serial));
+            params.use_authority_key_identifier_extension = true;
+            params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+            params.extended_key_usages = vec![
+                ExtendedKeyUsagePurpose::ServerAuth,
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ];
+            let key = KeyPair::generate().expect("leaf key");
+            let cert = params.signed_by(&key, &issuer).expect("signed leaf");
+            let cert_path = dir.join(format!("{name}.crt"));
+            let key_path = dir.join(format!("{name}.key"));
+            std::fs::write(&cert_path, cert.pem()).expect("write leaf cert");
+            std::fs::write(&key_path, key.serialize_pem()).expect("write leaf key");
+            (cert_path, key_path)
+        };
+        let (exit_cert, exit_key) = leaf("exit", 0x4e5453);
+        let (entry_cert, entry_key) = leaf("entry", ENTRY_SERIAL);
+
+        let write_crl = |name: &str, revoked: &[u64]| {
+            // Valid well past any test run: the plane enforces CRL expiry, and an expired list
+            // would test the wrong refusal.
+            let now = rcgen::date_time_ymd(2026, 1, 1);
+            let params = CertificateRevocationListParams {
+                this_update: now,
+                next_update: rcgen::date_time_ymd(2099, 1, 1),
+                crl_number: SerialNumber::from(7u64),
+                issuing_distribution_point: None,
+                revoked_certs: revoked
+                    .iter()
+                    .map(|serial| RevokedCertParams {
+                        serial_number: SerialNumber::from(*serial),
+                        revocation_time: now,
+                        reason_code: None,
+                        invalidity_date: None,
+                    })
+                    .collect(),
+                key_identifier_method: KeyIdMethod::Sha256,
+            };
+            let crl = params.signed_by(&issuer).expect("signed crl");
+            let path = dir.join(name);
+            std::fs::write(&path, crl.pem().expect("crl pem")).expect("write crl");
+            path
+        };
+        let clean_crl = write_crl("clean.crl", &[]);
+        let revoked_crl = write_crl("revoked.crl", &[ENTRY_SERIAL]);
+
+        TestPki {
+            ca,
+            exit_pin: pin_file(&exit_cert),
+            entry_pin: pin_file(&entry_cert),
+            exit_cert,
+            exit_key,
+            entry_cert,
+            entry_key,
+            serve_crl: Some(clean_crl.clone()),
+            forward_crl: Some(clean_crl.clone()),
+            clean_crl,
+            revoked_crl,
+        }
+    }
+
+    /// What a simulated pair varies: the declared direction (and optionally a *different* direction
+    /// on the forwarding side, to prove the hello's direction is enforced), the flow idle window,
+    /// and whether the two leaves are self-signed or signed by a CA with a CRL to enforce.
+    #[derive(Default)]
+    struct PairOptions<'a> {
+        reverse: bool,
+        /// Deliberately disagree with `reverse` on the forwarding plane.
+        forward_reverse: Option<bool>,
+        flow_idle: Option<Duration>,
+        pki: Option<&'a TestPki>,
+    }
+
     async fn simulated_pair(tag: &str, impairment: Impairment) -> SimulatedPair {
+        simulated_pair_with(tag, impairment, PairOptions::default()).await
+    }
+
+    async fn simulated_pair_with(
+        tag: &str,
+        impairment: Impairment,
+        options: PairOptions<'_>,
+    ) -> SimulatedPair {
         let dir = std::env::temp_dir().join(format!("baft-udp-sim-{tag}-{}", process_id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let exit_cert = self_signed(&dir, "exit");
-        let entry_cert = self_signed(&dir, "entry");
+        // Self-signed leaves are their own trust anchors. A test that needs a CRL supplies a CA that
+        // signs both leaves instead, and then both sides trust that CA.
+        let own = || {
+            let exit = self_signed(&dir, "exit");
+            let entry = self_signed(&dir, "entry");
+            (
+                pin_of(exit.as_ref()),
+                pin_of(entry.as_ref()),
+                dir.join("exit.crt"),
+                dir.join("exit.key"),
+                dir.join("entry.crt"),
+                dir.join("entry.key"),
+                dir.join("entry.crt"),
+                dir.join("exit.crt"),
+                None::<PathBuf>,
+                None::<PathBuf>,
+            )
+        };
+        let (
+            exit_pin,
+            entry_pin,
+            exit_cert,
+            exit_key,
+            entry_cert,
+            entry_key,
+            serve_ca,
+            forward_ca,
+            serve_crl,
+            forward_crl,
+        ) = match options.pki {
+            Some(pki) => (
+                pki.exit_pin.clone(),
+                pki.entry_pin.clone(),
+                pki.exit_cert.clone(),
+                pki.exit_key.clone(),
+                pki.entry_cert.clone(),
+                pki.entry_key.clone(),
+                pki.ca.clone(),
+                pki.ca.clone(),
+                pki.serve_crl.clone(),
+                pki.forward_crl.clone(),
+            ),
+            None => own(),
+        };
+        let forward_reverse = options.forward_reverse.unwrap_or(options.reverse);
+        let flow_idle = options.flow_idle.unwrap_or(FLOW_IDLE);
 
         let target = tokio::net::UdpSocket::bind("127.0.0.1:0")
             .await
@@ -3172,14 +3353,14 @@ mod tests {
                 tunnel_id: "simulated-path".into(),
                 local_id: "exit".into(),
                 peer_id: "entry".into(),
-                reverse: false,
+                reverse: options.reverse,
                 protocol_version: 2,
-                peer_fingerprint: pin_of(entry_cert.as_ref()),
-                cert: dir.join("exit.crt"),
-                key: dir.join("exit.key"),
-                ca: dir.join("entry.crt"),
-                crl: None,
-                flow_idle: FLOW_IDLE,
+                peer_fingerprint: entry_pin,
+                cert: exit_cert,
+                key: exit_key,
+                ca: serve_ca,
+                crl: serve_crl,
+                flow_idle,
                 shutdown: shutdown_rx,
             },
             serve.clone(),
@@ -3191,14 +3372,14 @@ mod tests {
             tunnel_id: "simulated-path".into(),
             peer_id: "exit".into(),
             local_id: "entry".into(),
-            reverse: false,
+            reverse: forward_reverse,
             protocol_version: 2,
-            peer_fingerprint: pin_of(exit_cert.as_ref()),
-            cert: dir.join("entry.crt"),
-            key: dir.join("entry.key"),
-            ca: dir.join("exit.crt"),
-            crl: None,
-            flow_idle: FLOW_IDLE,
+            peer_fingerprint: exit_pin,
+            cert: entry_cert,
+            key: entry_key,
+            ca: forward_ca,
+            crl: forward_crl,
+            flow_idle,
             shutdown: forward_shutdown_rx,
         }));
         let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
@@ -3216,6 +3397,7 @@ mod tests {
         );
         SimulatedPair {
             dir,
+            reverse: options.reverse,
             client,
             path,
             serve,
@@ -3723,6 +3905,272 @@ mod tests {
             "tasks grew from {baseline_tasks} to {tasks} across {CYCLES} outage cycles: the recovery path leaks spawned work"
         );
         pair.stop().await;
+    }
+
+    /// **SIMULATED.** The Reverse topology — the public node serves the session and the service node
+    /// forwards towards it — under loss, jitter and duplicate delivery at once, with a real
+    /// multi-packet workload. What is asserted is the plane's contract on that topology (survivors
+    /// byte-exact and never duplicated, one flow, the loss really reaching the carrier) and that the
+    /// declared direction is the one both sides negotiated; the direction itself is enforced by the
+    /// hello check pinned in `simulated_reverse_direction_mismatch_is_refused`. This is loopback
+    /// simulation of the reverse *topology* — the datagram plane still opens its session from the
+    /// forwarding side, because a reverse-dialed datagram path is not implemented (#244).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_reverse_topology_carries_datagrams_under_loss_jitter_and_duplicates() {
+        const SENT: u32 = 120;
+        const SIZE: usize = 96;
+        let pair = simulated_pair_with(
+            "reverse-adverse",
+            Impairment {
+                drop_every: 4,
+                jitter_millis: 12,
+                duplicate_every: 3,
+                ..Default::default()
+            },
+            PairOptions {
+                reverse: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 6, SIZE, Duration::from_secs(20)).await;
+
+        let (order, seen) = burst_and_collect(&pair, SENT, SIZE, Duration::from_secs(10)).await;
+        println!(
+            "UDP_SIM_REVERSE reverse={} sent={SENT} delivered={} reordered={} path_dropped={} path_duplicated={} peers={}",
+            pair.reverse,
+            seen.len(),
+            order.windows(2).any(|pair| pair[1] < pair[0]),
+            pair.path.dropped(),
+            pair.path.duplicated(),
+            pair.peers.lock().expect("peers").len()
+        );
+        assert!(
+            pair.reverse,
+            "this case must run the reverse topology, not the direct one"
+        );
+        assert!(
+            pair.path.dropped() > 0 && pair.path.duplicated() > 0,
+            "the path neither dropped nor duplicated anything, so the adverse path was not exercised"
+        );
+        assert!(
+            !seen.is_empty(),
+            "reverse topology carried no datagram at all under loss, jitter and duplicates: the session or the flow is not surviving the impaired path"
+        );
+        assert!(
+            seen.len() <= SENT as usize,
+            "{} datagrams arrived for {SENT} sent, each at most once: the reverse path duplicated to the application",
+            seen.len()
+        );
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            1,
+            "a reverse session opened more than one flow towards its target"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** The declared direction is enforced, not decorative: the serving plane is
+    /// configured Reverse and the forwarding plane declares Direct, so the hello disagrees with the
+    /// plan and no session may be authorized. Nothing may reach the serving plane and the target must
+    /// never see a peer — a plane that ignored the direction flag would carry traffic here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_reverse_direction_mismatch_is_refused() {
+        const SIZE: usize = 96;
+        let pair = simulated_pair_with(
+            "reverse-mismatch",
+            Impairment::default(),
+            PairOptions {
+                reverse: true,
+                forward_reverse: Some(false),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let payload = loss_payload(11, SIZE);
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            pair.client.send(&payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(150), pair.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => panic!(
+                    "a {read}-byte datagram was carried although the forwarding plane declared the opposite direction: the hello's direction is not enforced"
+                ),
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+
+        assert_eq!(
+            pair.serve.received.load(Ordering::Relaxed),
+            0,
+            "the serving plane read datagrams from a hello whose direction it must refuse"
+        );
+        assert!(
+            pair.peers.lock().expect("peers").is_empty(),
+            "the target saw a peer behind a direction mismatch: a session was authorized that must have been refused"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** Recovery across the flow idle window: traffic, then silence longer than the
+    /// configured window, then traffic again. The flow must be torn down on both planes and a new one
+    /// opened — the target sees a second peer, which is what proves the expiry path really ran — and
+    /// the session must keep carrying afterwards instead of wedging on a half-closed flow. The window
+    /// is injected (500 ms) rather than any product timeout being widened.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_flow_idle_boundary_tears_down_and_reopens_the_flow() {
+        const IDLE: Duration = Duration::from_millis(500);
+        const SIZE: usize = 96;
+        let pair = simulated_pair_with(
+            "idle-boundary",
+            Impairment::default(),
+            PairOptions {
+                flow_idle: Some(IDLE),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(1, SIZE),
+                20,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "the flow must carry before the idle window is reached"
+        );
+        assert_eq!(
+            pair.peers.lock().expect("peers").len(),
+            1,
+            "one flow must mean one peer before the idle window"
+        );
+
+        tokio::time::sleep(IDLE * 3).await;
+
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(2, SIZE),
+                40,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "traffic after an outage longer than the flow idle window was never carried: the flow expired and nothing re-opened it"
+        );
+        let peers = pair.peers.lock().expect("peers").len();
+        println!(
+            "UDP_SIM_IDLE idle_ms={} peers_after={peers} path_forwarded={}",
+            IDLE.as_millis(),
+            pair.path.forwarded()
+        );
+        assert_eq!(
+            peers, 2,
+            "the target still sees {peers} peer(s) across the idle window: the flow was reused instead of being torn down and re-opened, so expiry was never exercised"
+        );
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(3, SIZE),
+                20,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "the re-opened flow did not stay usable: recovery half-worked"
+        );
+        pair.stop().await;
+    }
+
+    /// **SIMULATED.** A revoked client certificate is refused when the datagram plane builds its
+    /// verifier, and the same CA with a CRL that revokes nothing still carries — so the refusal comes
+    /// from the CRL and not from a broken chain. This is the "re-established session must fail closed"
+    /// case: a plane that is (re)started after a revocation cannot resume on the revoked credential.
+    /// The boundary is real and recorded: this plane reads its CRL when it starts and has no live
+    /// reload, so an already-running session keeps its old verifier until the plane restarts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_revoked_client_certificate_is_refused_by_the_datagram_plane() {
+        const SIZE: usize = 96;
+        let dir = std::env::temp_dir().join(format!("baft-udp-pki-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki root");
+        let mut pki = test_pki(&dir);
+
+        // Control: identical leaves and CA, CRL revoking nothing.
+        let accepted = simulated_pair_with(
+            "pki-clean",
+            Impairment::default(),
+            PairOptions {
+                pki: Some(&pki),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            echo_once(
+                &accepted,
+                &loss_payload(1, SIZE),
+                20,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "a leaf the CRL does not revoke must be carried: the CA wiring itself is wrong"
+        );
+        accepted.stop().await;
+
+        // Only the CRL changes: it now lists the entry leaf's serial.
+        pki.serve_crl = Some(pki.revoked_crl.clone());
+        let refused = simulated_pair_with(
+            "pki-revoked",
+            Impairment::default(),
+            PairOptions {
+                pki: Some(&pki),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let payload = loss_payload(2, SIZE);
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            refused.client.send(&payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(150), refused.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => panic!(
+                    "a {read}-byte datagram was carried for a client certificate the CRL revokes: the plane resumed on stale credentials"
+                ),
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+
+        println!(
+            "UDP_SIM_REVOKED clean_crl={} revoked_crl={} refused_received={}",
+            pki.clean_crl.display(),
+            pki.revoked_crl.display(),
+            refused.serve.received.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            refused.serve.received.load(Ordering::Relaxed),
+            0,
+            "the serving plane read datagrams from a revoked client certificate"
+        );
+        assert!(
+            refused.peers.lock().expect("peers").is_empty(),
+            "the target saw a peer behind a revoked client certificate"
+        );
+        refused.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **SIMULATED.** A path that cannot carry QUIC's 1200-byte minimum at all, from the first packet:
