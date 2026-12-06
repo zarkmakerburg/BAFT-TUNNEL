@@ -5,8 +5,7 @@
 //! /v1/fleet/enroll/confirm {"id","fingerprint"}` signs only after the operator types the CSR
 //! fingerprint; `POST /v1/fleet/enroll/deny {"id"}` cancels. Signing is injected: the key lives
 //! with the root helper (M5), so without a signer `confirm` answers 503 and signs nothing.
-
-#![allow(dead_code)] // routed from agent.rs once the Add-server slice lands
+#![allow(dead_code)] // routed from agent.rs; `confirm` is used by tests only
 
 use serde::Deserialize;
 use serde_json::{Value, json};
