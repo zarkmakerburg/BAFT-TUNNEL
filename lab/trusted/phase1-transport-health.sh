@@ -273,8 +273,41 @@ done
 cleanup_stale_unit() {
   local side="$1" unit="$2"
   echo "TH_STALE_UNIT_CLEANUP side=$side unit=$unit before=$(ssh_host "$side" "ls -la /run/systemd/transient/ 2>/dev/null | grep -i 'baft' || echo '(no baft files)'" 2>/dev/null || echo '(ls failed)')"
-  ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true; systemctl disable '$unit' 2>/dev/null || true; systemctl clean '$unit' 2>/dev/null || true; rm -f '/run/systemd/transient/$unit' 2>/dev/null || true; rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true" || true
+  # Removing the transient unit file and reloading is not sufficient on its own. A transient
+  # instance that is still being stopped keeps its name reserved in systemd, and a systemd-run in
+  # that window fails with "Unit ... already exists" even though no file is left on disk (run
+  # 47709579995: cleanup reported no baft files, then the start failed 34 s later). Re-clean while
+  # waiting, bounded, for systemd to report the name free, and print the real state either way so a
+  # repeat is diagnosable instead of opaque.
+  ssh_host "$side" "set +e
+    systemctl stop '$unit' 2>/dev/null || true
+    systemctl reset-failed '$unit' 2>/dev/null || true
+    systemctl disable '$unit' 2>/dev/null || true
+    systemctl clean '$unit' 2>/dev/null || true
+    rm -f '/run/systemd/transient/$unit' 2>/dev/null || true
+    rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true
+    rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true
+    rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    load=\$(systemctl show -p LoadState --value '$unit' 2>/dev/null)
+    active=\$(systemctl show -p ActiveState --value '$unit' 2>/dev/null)
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      if [ \"\$load\" = not-found ] || [ -z \"\$load\" ]; then break; fi
+      echo \"TH_STALE_UNIT_WAIT unit='$unit' attempt=\$attempt load=\$load active=\$active\"
+      case \"\$active\" in active|activating|deactivating|reloading) systemctl stop '$unit' >/dev/null 2>&1 || true ;; esac
+      systemctl reset-failed '$unit' >/dev/null 2>&1 || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      sleep 1
+      load=\$(systemctl show -p LoadState --value '$unit' 2>/dev/null)
+      active=\$(systemctl show -p ActiveState --value '$unit' 2>/dev/null)
+    done
+    echo \"TH_STALE_UNIT_STATE unit='$unit' load=\$load active=\$active fragment=\$(systemctl show -p FragmentPath --value '$unit' 2>/dev/null)\"
+  " || true
   echo "TH_STALE_UNIT_CLEANUP side=$side unit=$unit after=$(ssh_host "$side" "ls -la /run/systemd/transient/ 2>/dev/null | grep -i 'baft' || echo '(no baft files)'" 2>/dev/null || echo '(ls failed)')"
+}
+log_unit_state() {
+  local side="$1" unit="$2"
+  echo "TH_UNIT_STATE side=$side unit=$unit $(ssh_host "$side" "systemctl show '$unit' -p LoadState -p ActiveState -p FragmentPath -p MainPID --no-pager" 2>/dev/null | tr '\n' ' ')"
 }
 for side in iran abroad; do
   for unit in "$(tunnel_unit_for "$side")" "$(agent_unit_for "$side")"; do
@@ -577,11 +610,13 @@ done
 echo "TH_LAB_START_ECHO_FIXTURE host=abroad unit=$ECHO_UNIT state=$ECHO_STATE"
 ssh_host abroad "systemd-run --quiet --collect --unit='$ECHO_UNIT' --property=User=nobody --property=Group=nogroup --property=UMask=0077 --property=NoNewPrivileges=yes --property=PrivateTmp=yes --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=RestrictRealtime=yes --property=LockPersonality=yes --property=MemoryDenyWriteExecute=yes --property='SystemCallFilter=@system-service' --property=SystemCallArchitectures=native --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RuntimeMaxSec=2400 --property=TimeoutStopSec=3 --property=MemoryMax=96M --property=TasksMax=32 --property=LimitNOFILE=128 --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128' --property='RestrictAddressFamilies=AF_INET' --property='ReadWritePaths=$ECHO_STATE' -- /usr/bin/python3 '$REMOTE_BASE/echo.py' '$ECHO_STATE/stats.json' '$ECHO_PORT'"
 echo "TH_LAB_START_TUNNEL host=abroad unit=$ABROAD_TUNNEL_UNIT"
+log_unit_state abroad "$ABROAD_TUNNEL_UNIT"
 ssh_host abroad "systemd-run --quiet --collect --unit='$ABROAD_TUNNEL_UNIT' --property=User=baft-tunnel --property=Group=baft-tunnel --property=UMask=0077 --property=WorkingDirectory='$(side_dir abroad)' --property='RuntimeDirectory=baft-tunnel/$INSTANCE' --property=RuntimeDirectoryMode=0750 --property='Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/$INSTANCE/control.sock' --property=NoNewPrivileges=yes --property=PrivateTmp=yes --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=RestrictRealtime=yes --property=LockPersonality=yes --property=MemoryDenyWriteExecute=yes --property='SystemCallFilter=@system-service' --property=SystemCallArchitectures=native --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RuntimeMaxSec=2400 --property=TimeoutStopSec=10 --property=MemoryMax=512M --property=TasksMax=256 --property=LimitNOFILE=4096 --property=ProtectProc=invisible --property=ProcSubset=pid --property='InaccessiblePaths=-/etc/baft-tunnel -/var/lib/baft-tunnel -/var/lib/baft-tunnel-agent -/run/baft-tunnel/control' --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128 $IRAN_CIDR' --property='RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -- '$REMOTE_BIN' apply --config '$(side_dir abroad)/$INSTANCE.json' --confirm"
 echo "TH_LAB_START_RELAY host=iran unit=$RELAY_UNIT"
 ssh_host iran "systemd-run --quiet --collect --unit='$RELAY_UNIT' --property=User=nobody --property=Group=nogroup --property=UMask=0077 --property=NoNewPrivileges=yes --property=PrivateTmp=yes --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectControlGroups=yes --property=RestrictSUIDSGID=yes --property=LockPersonality=yes --property=MemoryDenyWriteExecute=yes --property='SystemCallFilter=@system-service' --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RuntimeMaxSec=2400 --property=TimeoutStopSec=3 --property=MemoryMax=96M --property=TasksMax=128 --property=LimitNOFILE=512 --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 $ABROAD_CIDR' --property='RestrictAddressFamilies=AF_INET' -- /usr/bin/python3 '$REMOTE_BASE/relay.py' '$RELAY_PORT' '$LAB_ABROAD_HOST' '$TUNNEL_PORT'"
 echo "TH_LAB_START_TUNNEL host=iran unit=$IRAN_TUNNEL_UNIT"
 start_iran_tunnel() {
+  log_unit_state iran "$IRAN_TUNNEL_UNIT"
   ssh_host iran "systemd-run --quiet --collect --unit='$IRAN_TUNNEL_UNIT' --property=User=baft-tunnel --property=Group=baft-tunnel --property=UMask=0077 --property=WorkingDirectory='$(side_dir iran)' --property='RuntimeDirectory=baft-tunnel/$INSTANCE' --property=RuntimeDirectoryMode=0750 --property='Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/$INSTANCE/control.sock' --property=NoNewPrivileges=yes --property=PrivateTmp=yes --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=RestrictRealtime=yes --property=LockPersonality=yes --property=MemoryDenyWriteExecute=yes --property='SystemCallFilter=@system-service' --property=SystemCallArchitectures=native --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RuntimeMaxSec=2400 --property=TimeoutStopSec=10 --property=MemoryMax=512M --property=TasksMax=256 --property=LimitNOFILE=4096 --property=ProtectProc=invisible --property=ProcSubset=pid --property='InaccessiblePaths=-/etc/baft-tunnel -/var/lib/baft-tunnel -/var/lib/baft-tunnel-agent -/run/baft-tunnel/control' --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128 $ABROAD_CIDR' --property='RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -- '$REMOTE_BIN' apply --config '$(side_dir iran)/$INSTANCE.json' --confirm"
 }
 start_iran_tunnel
