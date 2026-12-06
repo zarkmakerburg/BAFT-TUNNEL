@@ -3,6 +3,7 @@
 import type { Loaded } from './api';
 import type { Lang, Vars } from './i18n';
 import { udpFailure } from './udp-view.mjs';
+import { updateNoticeOutcome } from './update-view.mjs';
 import { agentWarnings } from './warn-view.mjs';
 
 export type Kind = 'ok' | 'warn' | 'bad' | 'unknown' | 'info';
@@ -115,9 +116,9 @@ export function warnings(d: Loaded, lang: Lang, t: TFn): Warning[] {
     if (ls != null && ls < 7 * 86400) out.push({ sev: ls < 3 * 86400 ? 'bad' : 'warn', res: 'CRL', text: t(ls <= 0 ? 'warn.crl.expired' : 'warn.crl'), next: t('warn.crl.next'), href: '#/servers' });
   }
   if (sec.tls && c.peer_certificate_pin_configured === false) out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.pin'), next: t('warn.pin.next'), href: '#/servers' });
-  const up = d.update;
-  if (up && (up.state === 'update_available' || up.state === 'unknown_installed') && up.latest_tag) {
-    out.push({ sev: 'warn', res: t('warn.update.res'), text: t(up.state === 'update_available' ? 'warn.update' : 'warn.update.unknown', { v: up.latest_tag, c: up.installed }), next: t('warn.update.next', { cmd: up.command ?? '' }), href: '#/settings' });
+  const up = updateNoticeOutcome(d.update);
+  if ((up.update_available || up.unknown_installed) && up.latest_tag) {
+    out.push({ sev: 'warn', res: t('warn.update.res'), text: t(up.state === 'update_available' ? 'warn.update' : 'warn.update.unknown', { v: up.latest_tag ?? undefined, c: up.installed ?? undefined }), next: t('warn.update.next', { cmd: up.command ?? '' }), href: '#/settings' });
   }
   for (const a of (d.history?.alerts ?? []) as any[]) {
     const ev = a.evidence ?? {};
