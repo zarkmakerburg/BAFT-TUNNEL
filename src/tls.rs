@@ -39,6 +39,29 @@ pub(crate) fn revocation_lists(path: &Path) -> Result<Vec<CertificateRevocationL
     if items.is_empty() {
         bail!("certificate revocation list file contains no CRLs");
     }
+    // One list per issuer is the only shape the verifiers can honour: they keep a single CRL for
+    // each issuer, so a file carrying two lists from one CA has one of them dropped without a word.
+    // Such a bundle is not hypothetical — concatenating a fresh list with the installed one is how
+    // an operator "adds" a newer CRL — and if the dropped list is the one naming a revoked leaf, the
+    // plane looks like it is enforcing a revocation it never applied. `scripts/pki/apply-crl.sh`
+    // already refuses that shape; the runtime refuses it here rather than letting the verifier pick
+    // whichever list it happens to keep. Lists from *different* issuers stay supported: rotating a CA
+    // leaves one list per CA in the file.
+    let mut issuers: Vec<String> = Vec::with_capacity(items.len());
+    for der in &items {
+        use x509_parser::prelude::FromDer;
+        let (_, list) =
+            x509_parser::revocation_list::CertificateRevocationList::from_der(der.as_ref())
+                .map_err(|error| anyhow::anyhow!("parse CRL: {error}"))?;
+        let issuer = list.issuer().to_string();
+        if issuers.contains(&issuer) {
+            bail!(
+                "certificate revocation list file {} has two CRLs from the same issuer ({issuer}): a verifier keeps one list per issuer, so one of them — and any revocation only it carries — would be silently ignored. Supply one list per issuer, as scripts/pki/apply-crl.sh requires",
+                path.display()
+            );
+        }
+        issuers.push(issuer);
+    }
     Ok(items)
 }
 
@@ -1174,6 +1197,42 @@ pub(crate) mod tests {
             crl_pem,
             issuer,
         }
+    }
+
+    /// The verifier keeps one list per issuer, so a CRL file with two lists from the same CA has one
+    /// of them dropped without a word — a bundle of [unrevoked, revoked] would look enforced while
+    /// the revocation was ignored. `scripts/pki/apply-crl.sh` refuses that shape; the loader refuses
+    /// it too, and keeps accepting one list per issuer, which is what rotating a CA produces.
+    #[test]
+    fn a_crl_file_with_two_lists_from_one_issuer_is_refused() {
+        let dir = std::env::temp_dir().join(format!("baft-crl-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = make_ca(&dir, "one");
+        let second = make_ca(&dir, "two");
+        let first_text = fs::read_to_string(&first.crl_pem).unwrap();
+        let second_text = fs::read_to_string(&second.crl_pem).unwrap();
+
+        let duplicate = dir.join("duplicate.crl");
+        fs::write(&duplicate, format!("{first_text}{first_text}")).unwrap();
+        let error = revocation_lists(&duplicate)
+            .expect_err("a CRL file with two lists from one issuer was accepted");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("two CRLs from the same issuer"),
+            "the refusal does not name the duplicate issuer: {message}"
+        );
+
+        let mixed = dir.join("mixed.crl");
+        fs::write(&mixed, format!("{first_text}{second_text}")).unwrap();
+        assert_eq!(
+            revocation_lists(&mixed)
+                .expect("one list per issuer must still load")
+                .len(),
+            2,
+            "a file with two different issuers was not read as two lists"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     pub(crate) fn leaf(

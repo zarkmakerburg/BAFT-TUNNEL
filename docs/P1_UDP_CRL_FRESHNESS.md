@@ -23,7 +23,7 @@ rather than assumed.
 | The session established before the push | **Still carries byte-exact**, with the same single peer per flow. Live sessions are not re-evaluated, exactly as on the TCP carrier. | same test (`UDP_SIM_REVOKED_LIVE … carried_after_push=1`) |
 | Changed material that does **not** load | New handshakes are refused outright (the endpoint is given no server configuration), never checked against the stale list. | same test (`broken_crl_refused_new_handshake=1`) |
 | A corrected push | New handshakes are accepted again, without a restart. | same test (`restored_crl_carried_new_handshake=1`) |
-| The forwarding half | Re-reads the same files when it dials, so it stops dialing a peer the refreshed list revokes, and refuses to dial at all while its material does not load. | the same reloader; **the dial-refusal path is not exercised by a test** — the broken-material case corrupts only the serving plane's file, and the forwarding plane has its own copy |
+| The forwarding half | Re-reads the same files when it dials, so it stops dialing a peer the refreshed list revokes, and refuses to dial at all while its material does not load. | the same reloader; both of its refusals are now exercised by `simulated_forwarding_half_refuses_to_dial_while_its_crl_does_not_load` and `forward_refuses_to_start_while_its_crl_does_not_load` (second pass, [P1_CRL_ENFORCEMENT_TRUTH.md](P1_CRL_ENFORCEMENT_TRUTH.md)) |
 
 ## 1. What changed
 
@@ -177,12 +177,14 @@ the same for unreadable material; those windows are the assertion, not a wait fo
 - **Loopback only, one host, no LAB.** No real path, no real operator push over SSH, no systemd unit,
   no second host. `transport.udp` stays `Unknown`, the plane stays opt-in and **Preview**, and no tuple
   becomes `measured`.
-- **UNKNOWN, with the reason:** the forwarding plane's refusal to dial while *its own* material does not
-  load is not exercised by a test (the failure branch is the same `Reloader::current()` contract the
-  serving side asserts, but the plane's dial path is not driven with broken material); a push delivered
+- **Closed in the second pass** ([P1_CRL_ENFORCEMENT_TRUTH.md](P1_CRL_ENFORCEMENT_TRUTH.md)): the
+  forwarding plane's two refusals are now driven with broken material and with recovery, and the CRL
+  bundle case is settled — one list per issuer loads, **two lists from one issuer are refused**, because
+  the verifier keeps one per issuer and the other was silently dropped (that was found, fixed and
+  measured at that level).
+- **UNKNOWN, with the reason:** a push delivered
   by `push-crl.sh` over SSH to a node whose unit is managed by systemd (the ordering between `apply-crl.sh --no-restart` and this tick is untested on a
-  real unit); a CA bundle carrying *several* CRLs (the reloader re-reads the whole file, and the parser
-  is the TCP carrier's, but the mixed-set case is not exercised here); encrypted credential mode; the
+  real unit); encrypted credential mode; the
   datagram plane under a live push while flows are heavy (the test pushes with two flows carrying). No
   independent review: the change is unreviewed by anyone other than its author, so P1-R2 is **fixed and
   evidenced locally**, not "reviewed closed".

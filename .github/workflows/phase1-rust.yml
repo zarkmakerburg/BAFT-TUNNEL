@@ -148,6 +148,17 @@ jobs:
           grep -q 'udp_relay::tests::simulated_flow_idle_boundary_tears_down_and_reopens_the_flow ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart ... ok' udp-relay-tests.log
+          # The forwarding half's own fail-closed refusals, and the CRL-bundle shape the verifier
+          # cannot honour (two lists from one issuer): both are named, because a suite that prints
+          # "ok" while they are filtered out would leave the security property unexercised.
+          grep -q 'udp_relay::tests::simulated_forwarding_half_refuses_to_dial_while_its_crl_does_not_load ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::forward_refuses_to_start_while_its_crl_does_not_load ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::a_bundle_with_two_lists_from_one_issuer_is_refused_instead_of_silently_honouring_one ... ok' udp-relay-tests.log
+          grep -q 'UDP_SIM_FORWARD_PKI refused_to_dial=1 received_while_refused=0 peers_while_refused=0 recovered_without_restart=1 peers=' udp-relay-tests.log
+          grep -q 'UDP_SIM_FORWARD_PKI start_refused=1 listener_released=1' udp-relay-tests.log
+          grep -q 'UDP_SIM_CRL_BUNDLE clean-first=refused' udp-relay-tests.log
+          grep -q 'UDP_SIM_CRL_BUNDLE revoked-first=refused' udp-relay-tests.log
+          grep -q 'UDP_SIM_CRL_BUNDLE two_issuers=accepted duplicate_issuer=refused' udp-relay-tests.log
           # That case must also report every property it measures: the flow live through the push
           # still carried (with its peer count unchanged by the push), a fresh handshake with the
           # revoked leaf was refused without a restart, and both fail-closed edges were exercised. A
