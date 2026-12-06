@@ -237,7 +237,20 @@ for side in iran abroad; do
         [ -e "\$entry" ] || [ -L "\$entry" ] || continue
         if [ "\$entry" = '/run/baft-tunnel/control' ]; then
           test -d "\$entry" && test ! -L "\$entry"
-          test \$(stat -c '%U:%G:%a' "\$entry") = root:baft-tunnel:770
+          control_owner=\$(stat -c '%U:%G:%a' "\$entry")
+          if [ "\$control_owner" != 'root:baft-tunnel-agent:770' ] && [ "\$control_owner" != 'root:baft-tunnel:770' ]; then
+            echo 'unsafe /run/baft-tunnel/control ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
+          continue
+        fi
+        if [ "\$entry" = '/run/baft-tunnel/manage' ]; then
+          test -d "\$entry" && test ! -L "\$entry"
+          manage_owner=\$(stat -c '%U:%G:%a' "\$entry")
+          if [ "\$manage_owner" != 'root:root:755' ]; then
+            echo 'unsafe /run/baft-tunnel/manage ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
           continue
         fi
         echo 'existing BAFT-TUNNEL runtime path found; refusing shared-host candidate execution' >&2
