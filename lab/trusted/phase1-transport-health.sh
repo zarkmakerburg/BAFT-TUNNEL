@@ -264,6 +264,18 @@ for side in iran abroad; do
   done
 done
 
+# Clear stale (inactive/failed) transient units left by a previous crashed/cancelled run that
+# used this same run id, so systemd-run does not fail with "Unit ... already exists.". Only this
+# harness's own run-scoped unit names are touched; unrelated units are never stopped or reset.
+for side in iran abroad; do
+  for unit in "$(tunnel_unit_for "$side")" "$(agent_unit_for "$side")"; do
+    ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true" || true
+  done
+done
+ssh_host abroad "systemctl stop '$ECHO_UNIT' 2>/dev/null || true; systemctl reset-failed '$ECHO_UNIT' 2>/dev/null || true" || true
+ssh_host iran "systemctl stop '$RELAY_UNIT' 2>/dev/null || true; systemctl reset-failed '$RELAY_UNIT' 2>/dev/null || true" || true
+echo "TH_STALE_UNIT_CLEANUP attempted"
+
 # The heavy-loss arm installs netem on Iran's loopback. A run that is cancelled, killed or that
 # loses its runner after injection can leave that qdisc behind, and a lossy loopback then breaks
 # every later run in a way that looks like a WAN fault: the TCP connect to the abroad serve succeeds
