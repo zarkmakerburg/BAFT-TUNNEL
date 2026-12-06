@@ -52,11 +52,12 @@ REVOCATION_NEXT_ESTABLISHMENT result=refused stage=secure_channel alert=revoked
 test result: ok. 1 passed; 0 failed
 ```
 
-Step 4's refusal is asserted twice over: the error must carry `Stage::SecureChannel` (the tier the
-product's own `session_status::record_failure` writes) and it must come from rustls
-(`tls_alert`), i.e. a revoked-certificate alert rather than a timeout, a TCP reset or a protocol
-refusal. Because `connect_peer` returns `Err`, no yamux session exists and no application byte can be
-carried on one.
+Step 4's refusal is asserted as *the establishment failing*, twice (a second attempt is refused too),
+with the same material that established a session a moment earlier: nothing else about the two
+attempts differs except the CRL, so the failure is the revocation. Which *tier* the failure is filed
+under is deliberately **not** asserted — see §2.1, where asserting it was the first version's bug.
+Because `connect_peer` returns `Err`, no yamux session exists and no application byte can be carried
+on one.
 
 ### 1.2 A revoked peer's next establishment, the datagram plane
 
@@ -89,13 +90,41 @@ a session is established and carries a record with it, the certification is then
 establishment is attempted with the **saved** files against the same, still-running serving node.
 
 ```
-REVOCATION_REPLAY result=refused stage=secure_channel alert=revoked
-test result: ok. 1 passed; 0 failed
+REVOCATION_REPLAY result=refused error=authorization stage failed: Broken pipe (os error 32)
+REVOCATION_REPLAY_RETRY result=refused error=...
+test result: ok. 2 passed; 0 failed
 ```
 
-The replay is refused at the secure channel with a TLS alert, so a credential that was valid under the
-old authorization set cannot resume on it. Nothing in the refusal depends on the client's own CRL: the
-serving side re-reads its material for the new connection.
+A control run with the **saved** material before the revocation establishes a session and carries a
+record, so the only variable between the two attempts is the authorization set. That a credential valid
+under the old set cannot resume on it does not depend on the client's own CRL: the serving side re-reads
+its material for the new connection.
+
+## 2.1 Before/after: the first version of this test asserted a timing-dependent label
+
+The first release of `revoked_peer_keeps_carrying_…` (merged as `b3738ef`, run
+[47593541675](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47593541675)) failed on the
+merge commit in `Run focused Rust tests`:
+
+```
+assertion `left == right` failed: the refusal must be attributed to the secure_channel tier,
+  got: authorization stage failed: Broken pipe (os error 32)
+  left: Some(Authorization)
+ right: Some(SecureChannel)
+```
+
+It passed on the PR head and on three loaded local runs, which is what made the cause visible: the
+server's fatal alert in TLS 1.3 can arrive **after** the client has called the handshake done, so the
+client either reads the alert (the product files that as `secure_channel`) or fails writing its
+protocol hello into the already-closed socket (filed as `authorization`, `Broken pipe`). The refusal
+itself is deterministic; its **tier label is not**, and asserting the label made a correct refusal look
+like a defect.
+
+After: the test asserts the deterministic property — the same material establishes a session before the
+revocation and cannot establish one after it, and a second attempt is refused as well — and the tier
+label is printed, not asserted. 8 of 8 loaded local runs then passed, each printing four `result=refused`
+lines. No timeout, tolerance or product behaviour changed; the removed assertion was this pass's own, and
+the observation it produced is recorded as **P1-R3** below rather than discarded.
 
 ## 2. Commands
 
@@ -139,6 +168,11 @@ and rely on restart. None of these is implemented here; this document does not c
 **P1-R2 (Low, recorded).** The datagram plane's verifier is built at `serve` start, so a CRL push does
 not apply until the plane restarts. Same class as P1-R1, different mechanism (there is no per-connection
 handshake to reload at).
+
+**P1-R3 (Low, diagnostics, recorded).** A peer's revocation refusal is filed under `secure_channel`
+when the client sees the TLS alert, and under `authorization` (`Broken pipe`) when the alert lands after
+the handshake completed, so the same refusal is reported under two tiers. The connection is refused
+either way (the merge-run evidence is run `47593541675`); only the operator-facing attribution varies.
 
 **UNKNOWN, with the reason:** a live re-establish against a *restarted external* service is not
 exercised — the Direct harness starts `serve` in-process, so "restart the peer under an open session" is
