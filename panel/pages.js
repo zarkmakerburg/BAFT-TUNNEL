@@ -168,6 +168,16 @@
     return card(t('probe.title'), box);
   }
 
+  /* A CRL file the carriers refuse is not an empty cell: the agent publishes the loader's own reason
+     (`crl_error`) and the one remedy that fits it (`crl_next`), so this row repeats those strings
+     instead of re-deriving a lifetime the file does not have. */
+  function crlCell(sec) {
+    if (!sec.crl_error) { return life(sec.crl_seconds_remaining) || '—'; }
+    return h('div', { class: 'crl-refused' }, pill('bad', t('crl.refused')),
+      h('div', { class: 'sub' }, h('span', { 'data-crl-reason': '1' }, BAFT.ltr(sec.crl_error))),
+      h('div', { class: 'sub' }, h('span', { text: t('crl.next') + ': ' }), h('span', { 'data-crl-next': '1' }, BAFT.ltr(sec.crl_next || '—'))));
+  }
+
   /* ---- Servers: this node, plus the configured peer (never observed remotely) ---- */
   BAFT.register({ id: 'servers', icon: 'servers', group: 'operate', order: 3, needs: ['engines', 'host'], render: function (ctx) {
     var d = ctx.data, s = d.status, c = conf(d), sec = d.security || {}, st = stats(d);
@@ -182,7 +192,7 @@
       [t('trust.pin'), flagPill(c.peer_certificate_pin_configured, 'warn')],
       [t('trust.ca'), flagPill(c.ca_file_present, 'bad')],
       [t('trust.certfile'), flagPill(c.certificate_file_present, 'bad')],
-      [t('f.cert'), life(sec.certificate_seconds_remaining) || '—'], [t('f.crl'), life(sec.crl_seconds_remaining) || '—'], [t('f.keysrc'), c.private_key_source]]);
+      [t('f.cert'), life(sec.certificate_seconds_remaining) || '—'], [t('f.crl'), crlCell(sec)], [t('f.keysrc'), c.private_key_source]]);
     var ls = s.tunnel ? tunnelState(s.tunnel) : listenState(s);
     var thisNode = h('section', { class: 'card res' },
       h('div', { class: 'head' }, h('div', null, h('div', { class: 'title' }, BAFT.ltr(c.local_identity)), h('div', { class: 'sub', text: t('servers.this') + ' · ' + roleLabel(c.mode, c.direction) })), pill(ls.k, ls.l)),

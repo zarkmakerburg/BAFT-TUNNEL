@@ -384,6 +384,7 @@ jobs:
           node --check scripts/panel-qa/probe-card.js
           node --check scripts/panel-qa/pki-real-agent.js
           node --check scripts/panel-qa/lab-panel-pairing.js
+          node --check scripts/panel-qa/crl-refused.js
           node scripts/panel-qa/evidence-localization.js
           bash -n lab/real-hosts/panel-pairing-stage.sh
           bash scripts/pki/test-panel-tls-lab-stage.sh
@@ -395,6 +396,13 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/baft-panel-qa/node_modules
         run: node scripts/panel-qa/auto-pairing.js
+      # Renders the real panel markup against the agent's payload for a CRL the carriers refuse
+      # (scripts/panel-qa/fixtures/crl-refused.json, kept honest by the Rust test that rebuilds the
+      # duplicate-issuer bundle). Browser errors fail the script, not just the assertions.
+      - name: Exercise the panel's refused-CRL rendering against the agent's payloads
+        env:
+          NODE_PATH: ${{ runner.temp }}/baft-panel-qa/node_modules
+        run: node scripts/panel-qa/crl-refused.js
       - name: Automated accessibility audit (axe-core; critical/serious violations fail)
         env:
           NODE_PATH: ${{ runner.temp }}/baft-panel-qa/node_modules

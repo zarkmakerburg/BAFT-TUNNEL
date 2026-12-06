@@ -1,0 +1,21 @@
+{
+  "note": "Generated from the agent for a real pair CA built with pair_ca::create: `readable` is the CA's own ca.crl, `refused` is the same file concatenated with itself (two lists from one issuer), which tls::revocation_lists refuses. The CA's temporary directory is replaced by <ca> so the fixture is host-independent. `cargo test the_panel_crl_fixture_is_what_the_agent_publishes_for_a_refused_bundle` rebuilds the bundle and fails if any value here drifts from what GET /v1/security and GET /v1/status publish.",
+  "readable": {
+    "crl_error": null,
+    "crl_next": null,
+    "crl_state": "ok"
+  },
+  "refused": {
+    "crl_error": "certificate revocation list file <ca>/ca.crl has two CRLs from the same issuer (CN=baft panel crl CA): a verifier keeps one list per issuer, so one of them — and any revocation only it carries — would be silently ignored. Supply one list per issuer, as scripts/pki/apply-crl.sh requires",
+    "crl_next": "replace the CRL file with one list per issuer (scripts/pki/apply-crl.sh already rejects a bundle with two lists from one issuer), then confirm with crl-status.sh",
+    "crl_state": "unknown",
+    "warning": {
+      "id": "crl",
+      "next": "replace the CRL file with one list per issuer (scripts/pki/apply-crl.sh already rejects a bundle with two lists from one issuer), then confirm with crl-status.sh",
+      "seconds_remaining": null,
+      "severity": "error",
+      "state": "unknown",
+      "text": "the CRL file cannot be used, so this node refuses every new connection: certificate revocation list file <ca>/ca.crl has two CRLs from the same issuer (CN=baft panel crl CA): a verifier keeps one list per issuer, so one of them — and any revocation only it carries — would be silently ignored. Supply one list per issuer, as scripts/pki/apply-crl.sh requires"
+    }
+  }
+}
