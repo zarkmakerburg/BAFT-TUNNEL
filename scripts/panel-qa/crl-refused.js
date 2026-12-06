@@ -1,0 +1,169 @@
+// Browser acceptance for the panel's CRL path: a CRL the carriers refuse must be shown with the
+// agent's own words (`crl_error` / `crl_next`), not re-derived from a lifetime the file does not have.
+// The payloads come from scripts/panel-qa/fixtures/crl-refused.json, which the Rust test
+// `the_panel_crl_fixture_is_what_the_agent_publishes_for_a_refused_bundle` regenerates from a real
+// pair CA whose ca.crl is concatenated with itself. This proves what a browser renders for that
+// agent payload; it does not run the carriers.
+// Run: NODE_PATH=/path/to/node_modules node scripts/panel-qa/crl-refused.js
+const { chromium } = require('playwright');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '../..');
+const PANEL = path.join(ROOT, 'panel');
+const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'crl-refused.json'), 'utf8'));
+const results = [];
+const ok = (name, pass, detail = '') => results.push({ name, pass: !!pass, detail });
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+
+function serve() {
+  return http.createServer((req, res) => {
+    const urlPath = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname);
+    const name = urlPath === '/' ? 'index.html' : urlPath.replace(/^\//, '');
+    const file = path.resolve(PANEL, name);
+    if (!file.startsWith(PANEL + path.sep) && file !== path.join(PANEL, 'index.html')) {
+      res.writeHead(403).end(); return;
+    }
+    fs.readFile(file, (err, bytes) => {
+      if (err) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
+      res.end(bytes);
+    });
+  });
+}
+
+/* The status and security documents the agent serves, minus the fields this check does not touch.
+   `scenario` is 'readable' or 'refused'; only the CRL values differ, and they are the fixture's. */
+function documents(scenario) {
+  const now = Math.floor(Date.now() / 1000);
+  const crl = FIXTURE[scenario];
+  const warnings = scenario === 'refused' ? [crl.warning] : [];
+  return {
+    status: {
+      version: '0.5.0', engine: 'tcp-tls', instance: 'node1', listener_accepting: true,
+      config: { configuration: {
+        tunnel_id: 'tunnel-1', local_identity: 'node1', peer_identity: 'node2', direction: 'forward',
+        mode: 'service', peer_certificate_pin_configured: true, ca_file_present: true,
+        certificate_file_present: true, private_key_source: '/etc/baft-tunnel/private.key'
+      } },
+      tunnel: { state: 'session_authorized', last_verified_unix: now - 5, last_failure: null, tiers: {
+        unit: { result: 'active' }, listener: { result: 'pass' },
+        authorized_session: { result: 'observed', peer_id: 'node2' },
+        data_path: { result: 'unknown' }, integrity: { result: 'unknown' } } },
+      warnings
+    },
+    security: {
+      engine: 'tcp-tls', tls: true,
+      crl_state: crl.crl_state,
+      crl_seconds_remaining: scenario === 'refused' ? null : 864000,
+      crl_error: crl.crl_error,
+      crl_next: crl.crl_next,
+      certificate_seconds_remaining: 8640000,
+      certificate_state: 'ok'
+    }
+  };
+}
+
+(async () => {
+  const server = serve();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  // --no-sandbox/--disable-dev-shm-usage: unprivileged CI and container hosts have no user namespaces
+  // and a small /dev/shm, which crash Chromium before the page loads.
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROME_BIN || undefined,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+  });
+  try {
+    for (const lang of ['en', 'fa']) {
+      for (const scenario of ['readable', 'refused']) {
+        const docs = documents(scenario);
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const page = await context.newPage();
+        page.setDefaultTimeout(7000);
+        const pageErrors = [];
+        page.on('pageerror', e => pageErrors.push(String(e)));
+        await page.addInitScript(([token, locale]) => {
+          sessionStorage.setItem('token', token);
+          sessionStorage.setItem('lang', locale);
+        }, ['test-token', lang]);
+        await page.route('**/v1/**', route => {
+          const url = new URL(route.request().url());
+          const json = (body, status = 200) => route.fulfill({ status, json: body });
+          if (url.pathname === '/v1/status') return json(docs.status);
+          if (url.pathname === '/v1/security') return json(docs.security);
+          if (url.pathname === '/v1/history') return json({ samples: [], interval_s: 5, capacity: 100, alerts: [] });
+          if (url.pathname === '/v1/traffic') return json({ available: false });
+          if (url.pathname === '/v1/audit') return json({ entries: [] });
+          if (url.pathname === '/v1/engines') return json({ engines: [] });
+          if (url.pathname === '/v1/desired') return json({ revision: 1, desired: null });
+          if (url.pathname === '/v1/host/tunnels') return json({ tunnels: [] });
+          return json({ error: 'unexpected test API route' }, 404);
+        });
+        const tag = lang + '/' + scenario;
+        const mainText = () => page.locator('#main').innerText();
+
+        // Overview: the warnings card is where an operator first sees a refused CRL.
+        await page.goto(base + '/#/');
+        await page.waitForSelector('.shell');
+        await page.waitForSelector('#main .warns, #main .card');
+        await page.waitForTimeout(150);
+        const overview = await mainText();
+        if (scenario === 'refused') {
+          ok(tag + ' overview prints the agent warning text', overview.includes(FIXTURE.refused.warning.text), overview.slice(0, 300));
+          ok(tag + ' overview prints the agent next action', overview.includes(FIXTURE.refused.warning.next), overview.slice(0, 300));
+          ok(tag + ' overview renders the error severity as an error, not sev.undefined',
+            !/sev\.undefined/.test(overview) && (await page.locator('#main li.w-bad').count()) >= 1);
+          ok(tag + ' overview does not fall back to the old CRL lifetime wording',
+            !/The CRL expires in less than 7 days|CRL کمتر از ۷ روز/.test(overview));
+          const badge = await page.locator('.count').first().innerText().catch(() => '');
+          // The badge is localized (۱ in Persian), so accept either numeral rather than a locale guess.
+          ok(tag + ' notifies the operator (badge is not silent)', /^[1۱]$/.test(badge.trim()), badge);
+        } else {
+          ok(tag + ' a loadable CRL raises no CRL warning',
+            !overview.includes('two CRLs from the same issuer') && (await page.locator('#main li.w-bad').count()) === 0,
+            overview.slice(0, 300));
+        }
+
+        // Servers: the CRL row carries the same cause and the same remedy as the endpoint.
+        await page.goto(base + '/#/servers');
+        await page.waitForSelector('.shell');
+        await page.waitForTimeout(250);
+        if (scenario === 'refused') {
+          const reason = page.locator('[data-crl-reason]');
+          const next = page.locator('[data-crl-next]');
+          ok(tag + ' servers renders the agent crl_error', (await reason.count()) === 1, String(await reason.count()));
+          if (await reason.count()) {
+            const shown = (await reason.innerText()).trim();
+            ok(tag + ' rendered cause equals the agent crl_error', shown === FIXTURE.refused.crl_error, shown);
+          }
+          ok(tag + ' servers renders the agent crl_next', (await next.count()) === 1);
+          if (await next.count()) {
+            const shown = (await next.innerText()).trim();
+            ok(tag + ' rendered remedy equals the agent crl_next', shown === FIXTURE.refused.crl_next, shown);
+          }
+          const row = (await page.locator('dd:has([data-crl-reason])').innerText().catch(() => '')) || '';
+          ok(tag + ' the CRL row no longer reads as a merely missing file',
+            row.length > 0 && row.trim() !== '—' && !/^—$/.test(row.trim()), row);
+          // The panel shows the agent's one remedy; the endpoint and the warning must not differ.
+          ok(tag + ' the endpoint and the status warning carry the same remedy',
+            FIXTURE.refused.warning.next === FIXTURE.refused.crl_next);
+        } else {
+          ok(tag + ' servers shows a lifetime instead of a cause',
+            (await page.locator('[data-crl-reason]').count()) === 0);
+          const row = (await page.locator('dd').filter({ hasText: /days|روز/ }).first().innerText().catch(() => '')) || '';
+          ok(tag + ' servers still shows the readable CRL lifetime', /days|روز/.test(row), row);
+        }
+        ok(tag + ' has no browser errors', pageErrors.length === 0, pageErrors.join('; '));
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+    server.close();
+  }
+  for (const r of results) console.log((r.pass ? 'PASS' : 'FAIL') + ' | ' + r.name + (r.detail ? ' | ' + r.detail : ''));
+  process.exitCode = results.some(r => !r.pass) ? 1 : 0;
+})();

@@ -86,8 +86,9 @@ cargo test --locked --bin baft-tunnel -- agent::tests::security_audit_and_engine
 the loader's own reason and a remedy that fits the cause, and the terminal command prints them instead
 of "make the CRL readable"; a readable CRL still reports `ok` with no reason and no warning.
 
-**UNKNOWN, with the reason:** the panel was not rendered against this warning (its renderer is generic
-over `severity`/`text`, but no browser run was made); no real installed node was upgraded and observed
+**UNKNOWN, with the reason:** the panel was not rendered against this warning here — that gap was closed
+by [P1_CRL_PANEL_RENDER.md](P1_CRL_PANEL_RENDER.md), which found the panel was not merely unrendered but
+re-deriving CRL state and would have dropped an `error`-severity entry; no real installed node was upgraded and observed
 failing closed — the certificate and CRL material here is generated per test; nothing was measured on
 the two-host LAB, so this is not LAB evidence and `transport.udp`/`transport.tcp-tls` state is
 unchanged; no independent review. The wording of the two new fields (`crl_error`, `crl_next`) is

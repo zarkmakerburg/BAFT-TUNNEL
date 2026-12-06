@@ -66,17 +66,38 @@
     var k = 'op.' + (e.resource || 'desired_state'), v = t(k);
     return v === k ? BAFT.ltr(e.resource || e.action || '—') : v;
   };
+  /* The agent decides CRL and certificate state and publishes its own warnings in GET /v1/status
+     (severity error | warning | info). Render those as written: a refused CRL has no remaining
+     seconds, so the local derivation below produced no warning at all for the case where every new
+     connection is refused, and its own thresholds could disagree with GET /v1/security. The local
+     derivation stays only for an agent that does not publish a list. */
+  var WARN_SEV = { error: 'bad', bad: 'bad', warning: 'warn', warn: 'warn', info: 'info' };
+  U.agentWarnings = function (d) {
+    var list = (d.status || {}).warnings;
+    if (Object.prototype.toString.call(list) !== '[object Array]') { return null; }
+    return list.map(function (w) {
+      return {
+        sev: WARN_SEV[w.severity] || 'warn',
+        res: w.id === 'crl' ? 'CRL' : t('servers.this'),
+        text: w.text == null ? '' : String(w.text),
+        next: w.next == null ? '' : String(w.next),
+        href: w.id === 'crl' || w.id === 'certificate' ? '#/servers' : null
+      };
+    });
+  };
   /* Warnings come only from real data; each has severity, affected resource, reason and a next step. */
   U.warnings = function (d) {
     if (!d.status || d.status.setup_pending) { return []; }
     var s = d.status, c = U.conf(d), sec = d.security || {}, out = [];
     if (!s.listener_accepting) { out.push({ sev: 'bad', res: c.tunnel_id, text: t('warn.listener', { t: c.tunnel_id || '—' }), next: t('warn.listener.next'), href: '#/tunnels' }); }
-    if (sec.tls) {
+    var decided = U.agentWarnings(d);
+    if (decided) { out.push.apply(out, decided); }
+    else if (sec.tls) {
       var cs = sec.certificate_seconds_remaining, ls = sec.crl_seconds_remaining;
       if (cs != null && cs < 30 * 86400) { out.push({ sev: cs < 7 * 86400 ? 'bad' : 'warn', res: t('servers.this'), text: t('warn.cert'), next: t('warn.cert.next'), href: '#/servers' }); }
       if (ls != null && ls < 7 * 86400) { out.push({ sev: ls < 3 * 86400 ? 'bad' : 'warn', res: 'CRL', text: t(ls <= 0 ? 'warn.crl.expired' : 'warn.crl'), next: t('warn.crl.next'), href: '#/servers' }); }
-      if (c.peer_certificate_pin_configured === false) { out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.pin'), next: t('warn.pin.next'), href: '#/servers' }); }
     }
+    if (sec.tls && c.peer_certificate_pin_configured === false) { out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.pin'), next: t('warn.pin.next'), href: '#/servers' }); }
     var up = d.update;
     if (up && (up.state === 'update_available' || up.state === 'unknown_installed') && up.latest_tag) {
       out.push({ sev: 'warn', res: t('warn.update.res'), text: t(up.state === 'update_available' ? 'warn.update' : 'warn.update.unknown', { v: up.latest_tag, c: up.installed }), next: t('warn.update.next', { cmd: up.command || '' }), href: '#/settings' });

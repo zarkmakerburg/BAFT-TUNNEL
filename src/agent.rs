@@ -7750,6 +7750,105 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The admin panel shows a CRL the carriers refuse with the agent's own words: `crl_error` and
+    /// `crl_next`, plus the `error`-severity warning the agent publishes. The browser check
+    /// (`scripts/panel-qa/crl-refused.js`) renders the real panel against this fixture, so the fixture
+    /// must be exactly what the agent produces for a genuinely refused bundle. This test builds that
+    /// bundle again and fails when the two drift apart.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_panel_crl_fixture_is_what_the_agent_publishes_for_a_refused_bundle() {
+        let dir = state_dir("crl-panel-fixture");
+        let ca_dir = dir.join("pair-ca");
+        crate::pair_ca::create(
+            &ca_dir,
+            "baft panel crl CA",
+            &[
+                crate::pair_ca::Member {
+                    node_id: "node-a".into(),
+                    san: "DNS:node-a.test".into(),
+                },
+                crate::pair_ca::Member {
+                    node_id: "node-b".into(),
+                    san: "DNS:node-b.test".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let crl = ca_dir.join("ca.crl");
+        let cert = ca_dir.join("ca.crt");
+        let config = || {
+            serde_json::from_value::<RuntimeConfig>(json!({
+                "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+                "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+                "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+                "cert": cert, "crl": crl
+            }))
+            .unwrap()
+        };
+        // The fixture is host-independent: the CA lives in a fresh temporary directory per run.
+        let scrub = |text: &str| text.replace(&ca_dir.to_string_lossy().to_string(), "<ca>");
+
+        let readable = security(&config());
+        assert!(status_warnings(&config()).as_array().unwrap().is_empty());
+
+        let one = std::fs::read_to_string(&crl).unwrap();
+        std::fs::write(&crl, format!("{one}{one}")).unwrap();
+        let refused = security(&config());
+        let warning = status_warnings(&config())[0].clone();
+
+        let built = json!({
+            "readable": {
+                "crl_state": readable["crl_state"],
+                "crl_error": readable["crl_error"],
+                "crl_next": readable["crl_next"],
+            },
+            "refused": {
+                "crl_state": refused["crl_state"],
+                "crl_error": scrub(refused["crl_error"].as_str().expect("a refused CRL must publish its reason")),
+                "crl_next": refused["crl_next"],
+                "warning": {
+                    "id": warning["id"],
+                    "state": warning["state"],
+                    "severity": warning["severity"],
+                    "seconds_remaining": warning["seconds_remaining"],
+                    "text": scrub(warning["text"].as_str().unwrap()),
+                    "next": warning["next"],
+                },
+            },
+        });
+        let fixture: Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/panel-qa/fixtures/crl-refused.json"
+            ))
+            .expect("the panel's CRL fixture must exist"),
+        )
+        .unwrap();
+        for section in ["readable", "refused"] {
+            for field in ["crl_state", "crl_error", "crl_next"] {
+                assert_eq!(
+                    built[section][field], fixture[section][field],
+                    "scripts/panel-qa/fixtures/crl-refused.json {section}.{field} is not what the agent publishes"
+                );
+            }
+        }
+        for field in [
+            "id",
+            "state",
+            "severity",
+            "seconds_remaining",
+            "text",
+            "next",
+        ] {
+            assert_eq!(
+                built["refused"]["warning"][field], fixture["refused"]["warning"][field],
+                "the panel fixture's refused warning {field} drifted from /v1/status"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn baft_guided_setup_catalog_requires_a_verified_engine_store() {
         let missing = state_dir("missing-baft-store");
