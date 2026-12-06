@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "title": "CRL failure operator surface",
+  "status": "published",
+  "published": "2026-12-06",
+  "documented_in": "docs/CRL_FAILURE_OPERATOR_CONTRACT.md",
+  "crl_state_values": ["ok", "renew_soon", "renew_now", "expired", "unknown"],
+  "security_fields": {
+    "crl_error": {
+      "emitted_by": ["GET /v1/security"],
+      "type": "string|null",
+      "null_when": "the CRL file loads (crl_state is ok, renew_soon, renew_now or expired)",
+      "non_null_when": ["unknown"],
+      "shape": "single line: the first line of the loader's error chain, naming the file and the cause; never a multi-line chain",
+      "operator_action": "read it as the cause of a refusal; the same text is quoted in warnings[id=crl].text and printed by `baft-tunnel security`"
+    },
+    "crl_next": {
+      "emitted_by": ["GET /v1/security", "GET /v1/status warnings[id=crl].next"],
+      "type": "string|null",
+      "null_when": "the CRL file loads",
+      "non_null_when": ["unknown"],
+      "shape": "exactly one remedies[].text, selected by the first remedy whose when_reason_contains appears in crl_error, else the remedy with when_reason_contains null",
+      "operator_action": "do this; for the duplicate-issuer shape it is not a renewal, so replacing the file with one list per issuer is the only repair"
+    }
+  },
+  "warning": {
+    "id": "crl",
+    "emitted_by": ["GET /v1/status warnings"],
+    "position": "warnings[0] when present",
+    "severity_values": ["error", "warning"],
+    "severity_by_state": {
+      "expired": "error",
+      "renew_now": "error",
+      "renew_soon": "warning",
+      "unknown": "error"
+    },
+    "text_by_state": {
+      "expired": "the CRL has expired; peers refuse every connection until a renewed CRL is installed",
+      "renew_now": "the CRL expires in under 72 hours; push-crl.sh will refuse it, renew it now",
+      "renew_soon": "the CRL expires in under 7 days",
+      "unknown": "the CRL file cannot be used, so this node refuses every new connection: {reason}"
+    }
+  },
+  "remedies": [
+    {
+      "id": "duplicate-issuer-bundle",
+      "when_reason_contains": "two CRLs from the same issuer",
+      "text": "replace the CRL file with one list per issuer (scripts/pki/apply-crl.sh already rejects a bundle with two lists from one issuer), then confirm with crl-status.sh"
+    },
+    {
+      "id": "renew-and-distribute",
+      "when_reason_contains": null,
+      "text": "run baft-pki.sh renew-crl on the offline CA, check it with crl-status.sh, then distribute it with push-crl.sh"
+    }
+  ],
+  "panel": {
+    "severity_map": {
+      "error": "bad",
+      "warning": "warn"
+    },
+    "panel_only_severities": ["bad", "warn", "info"],
+    "severity_labels": {
+      "bad": "sev.error",
+      "warn": "sev.warning",
+      "info": "sev.info"
+    },
+    "invariant": "the panel renders GET /v1/status warnings[] verbatim: the agent's severity through severity_map, its text and next as the agent wrote them. It must not derive CRL state from crl_seconds_remaining and must not substitute its own remedy, so the panel, /v1/status, /v1/security and baft-tunnel security cannot disagree."
+  }
+}

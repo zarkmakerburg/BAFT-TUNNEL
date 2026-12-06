@@ -4213,36 +4213,14 @@ fn status_warnings(config: &RuntimeConfig) -> Value {
 fn crl_warning(crl: &std::path::Path) -> Option<Value> {
     let (remaining, error) = crl_reading(crl);
     let state = crl_state(remaining);
-    // An unreadable CRL is not a hint: the carriers build their verifier from this file, so while it
-    // does not load every new connection is refused. Say that, and say why — "the lifetime could not
-    // be read" left an operator with a warning and no cause, which is exactly the case a refused
-    // bundle puts them in.
-    let (severity, text) = match state {
-        "ok" => return None,
-        "expired" => (
-            "error",
-            "the CRL has expired; peers refuse every connection until a renewed CRL is installed"
-                .to_string(),
-        ),
-        "renew_now" => (
-            "error",
-            "the CRL expires in under 72 hours; push-crl.sh will refuse it, renew it now"
-                .to_string(),
-        ),
-        "renew_soon" => ("warning", "the CRL expires in under 7 days".to_string()),
-        _ => (
-            "error",
-            match &error {
-                Some(reason) => format!(
-                    "the CRL file cannot be used, so this node refuses every new connection: {reason}"
-                ),
-                None => "the CRL file cannot be read, so this node refuses every new connection"
-                    .to_string(),
-            },
-        ),
-    };
+    // Severity, id, text and the remedy all come from `contracts/crl_failure_surface.json`: this
+    // function decides only whether a state raises a warning at all. A state the contract does not
+    // cover gets none rather than an invented severity or sentence, so the published contract is the
+    // one place an operator-facing value can be changed.
+    let severity = crate::crl_contract::severity_for_state(state)?;
+    let text = crate::crl_contract::text_for_state(state, error.as_deref())?;
     Some(json!({
-        "id": "crl",
+        "id": crate::crl_contract::warning_id(),
         "state": state,
         "severity": severity,
         "seconds_remaining": remaining,
@@ -4253,16 +4231,10 @@ fn crl_warning(crl: &std::path::Path) -> Option<Value> {
 
 /// What to do about a CRL the agent could not read. The remedy depends on the cause: a
 /// duplicate-issuer bundle is a shape, not a stale file, and renewing it would reproduce the same
-/// bundle. Published once so the status warning and `GET /v1/security` cannot disagree.
+/// bundle. The text lives in `contracts/crl_failure_surface.json` (`remedies`), and one helper reads
+/// it for both the status warning and `GET /v1/security`, so they cannot disagree.
 fn crl_remedy(error: &Option<String>) -> &'static str {
-    match error {
-        Some(reason) if reason.contains("two CRLs from the same issuer") => {
-            "replace the CRL file with one list per issuer (scripts/pki/apply-crl.sh already rejects a bundle with two lists from one issuer), then confirm with crl-status.sh"
-        }
-        _ => {
-            "run baft-pki.sh renew-crl on the offline CA, check it with crl-status.sh, then distribute it with push-crl.sh"
-        }
-    }
+    crate::crl_contract::remedy_for(error.as_deref())
 }
 
 fn unix_now() -> u64 {
@@ -7746,6 +7718,90 @@ mod tests {
             first["next"].as_str(),
             body["crl_next"].as_str(),
             "the warning and /v1/security must not give different remedies"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The published contract (`contracts/crl_failure_surface.json`) has to describe what the agent
+    /// actually emits for a CRL the carriers refuse. The bundle is built here with the product's own
+    /// pair CA and every emitted value is checked against the contract; a severity or a next action the
+    /// contract does not list is refused, not accepted as a variant.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_refused_crl_matches_the_published_crl_failure_contract() {
+        let dir = state_dir("crl-contract");
+        let ca_dir = dir.join("pair-ca");
+        crate::pair_ca::create(
+            &ca_dir,
+            "baft crl contract CA",
+            &[
+                crate::pair_ca::Member {
+                    node_id: "node-a".into(),
+                    san: "DNS:node-a.test".into(),
+                },
+                crate::pair_ca::Member {
+                    node_id: "node-b".into(),
+                    san: "DNS:node-b.test".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let crl = ca_dir.join("ca.crl");
+        let cert = ca_dir.join("ca.crt");
+        let config = || {
+            serde_json::from_value::<RuntimeConfig>(json!({
+                "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+                "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+                "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+                "cert": cert, "crl": crl
+            }))
+            .unwrap()
+        };
+
+        // A readable CRL is inside the contract too: a state with no reason and no remedy.
+        crate::crl_contract::validate_security(&security(&config()))
+            .expect("a loadable CRL must match the contract");
+        assert!(status_warnings(&config()).as_array().unwrap().is_empty());
+
+        // The shape the loader refuses: two lists from one issuer, concatenated.
+        let one = std::fs::read_to_string(&crl).unwrap();
+        std::fs::write(&crl, format!("{one}{one}")).unwrap();
+
+        let body = security(&config());
+        crate::crl_contract::validate_security(&body)
+            .expect("the refused CRL must match the contract");
+        let warnings = status_warnings(&config());
+        let first = warnings[0].clone();
+        crate::crl_contract::validate_warning(&first)
+            .expect("the CRL warning must match the contract");
+        assert!(
+            first["text"]
+                .as_str()
+                .unwrap()
+                .contains(body["crl_error"].as_str().unwrap()),
+            "the contract's text template must carry the agent's own reason: {first}"
+        );
+        for warning in warnings.as_array().unwrap() {
+            let severity = warning["severity"].as_str().unwrap();
+            assert!(
+                crate::crl_contract::panel_visual(severity).is_some(),
+                "the panel contract must map every emitted severity, got {severity:?}"
+            );
+        }
+
+        // Drift is rejected rather than described: an unpublished severity, an unpublished next
+        // action, and a published severity on the wrong state all fail the validator.
+        let mut drifted = first.clone();
+        drifted["severity"] = json!("fatal");
+        assert!(
+            crate::crl_contract::validate_warning(&drifted).is_err(),
+            "an unpublished severity must fail the contract check"
+        );
+        drifted["severity"] = json!("error");
+        drifted["next"] = json!("restart the tunnel service");
+        assert!(
+            crate::crl_contract::validate_warning(&drifted).is_err(),
+            "a next action the contract does not publish must fail the contract check"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

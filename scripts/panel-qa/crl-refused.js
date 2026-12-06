@@ -1,9 +1,12 @@
-// Browser acceptance for the panel's CRL path: a CRL the carriers refuse must be shown with the
-// agent's own words (`crl_error` / `crl_next`), not re-derived from a lifetime the file does not have.
+// Browser acceptance for the panel's CRL-failure surface, against the published contract.
+//
 // The payloads come from scripts/panel-qa/fixtures/crl-refused.json, which the Rust test
-// `the_panel_crl_fixture_is_what_the_agent_publishes_for_a_refused_bundle` regenerates from a real
-// pair CA whose ca.crl is concatenated with itself. This proves what a browser renders for that
-// agent payload; it does not run the carriers.
+// `agent::tests::the_panel_crl_fixture_is_what_the_agent_publishes_for_a_refused_bundle` regenerates
+// from a real pair CA whose ca.crl is concatenated with itself. This script also reads
+// contracts/crl_failure_surface.json and holds the panel to it: every published severity must render
+// with the visual the contract maps it to, and the cause and remedy on screen must be the agent's
+// values, not a re-derivation. It proves what a browser renders for that agent payload; it does not
+// run the carriers.
 // Run: NODE_PATH=/path/to/node_modules node scripts/panel-qa/crl-refused.js
 const { chromium } = require('playwright');
 const http = require('http');
@@ -13,9 +16,14 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '../..');
 const PANEL = path.join(ROOT, 'panel');
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'crl-refused.json'), 'utf8'));
+const CONTRACT = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts', 'crl_failure_surface.json'), 'utf8'));
 const results = [];
 const ok = (name, pass, detail = '') => results.push({ name, pass: !!pass, detail });
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const remedyText = id => {
+  const remedy = CONTRACT.remedies.find(r => r.id === id);
+  return remedy ? remedy.text : '<contract has no remedy ' + id + '>';
+};
 
 function serve() {
   return http.createServer((req, res) => {
@@ -34,11 +42,15 @@ function serve() {
 }
 
 /* The status and security documents the agent serves, minus the fields this check does not touch.
-   `scenario` is 'readable' or 'refused'; only the CRL values differ, and they are the fixture's. */
-function documents(scenario) {
+   `scenario` is 'readable' or 'refused'; only the CRL values differ, and they are the fixture's.
+   `severity` overrides the refused warning's severity, to drive every contract severity through the
+   real renderer. */
+function documents(scenario, severity) {
   const now = Math.floor(Date.now() / 1000);
   const crl = FIXTURE[scenario];
-  const warnings = scenario === 'refused' ? [crl.warning] : [];
+  const warning = scenario === 'refused'
+    ? [Object.assign({}, crl.warning, severity ? { severity } : {})]
+    : [];
   return {
     status: {
       version: '0.5.0', engine: 'tcp-tls', instance: 'node1', listener_accepting: true,
@@ -51,7 +63,7 @@ function documents(scenario) {
         unit: { result: 'active' }, listener: { result: 'pass' },
         authorized_session: { result: 'observed', peer_id: 'node2' },
         data_path: { result: 'unknown' }, integrity: { result: 'unknown' } } },
-      warnings
+      warnings: warning
     },
     security: {
       engine: 'tcp-tls', tls: true,
@@ -66,6 +78,17 @@ function documents(scenario) {
 }
 
 (async () => {
+  // The fixture and the contract describe the same refusal. If the agent's payload and the published
+  // contract disagree, the panel cannot be expected to satisfy both, so fail here by name.
+  ok('contract: the duplicate-issuer cause has its own remedy',
+    remedyText('duplicate-issuer-bundle').includes('one list per issuer'));
+  ok('fixture: the agent crl_next is the contract remedy for this cause',
+    FIXTURE.refused.crl_next === remedyText('duplicate-issuer-bundle'), FIXTURE.refused.crl_next);
+  ok('fixture: the refused warning severity is the contract severity for unknown',
+    FIXTURE.refused.warning.severity === CONTRACT.warning.severity_by_state.unknown);
+  ok('fixture: crl_error is one line and names the file',
+    FIXTURE.refused.crl_error.split('\n').length === 1 && /ca\.crl/.test(FIXTURE.refused.crl_error));
+
   const server = serve();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -78,8 +101,13 @@ function documents(scenario) {
   });
   try {
     for (const lang of ['en', 'fa']) {
-      for (const scenario of ['readable', 'refused']) {
-        const docs = documents(scenario);
+      const cases = ['readable', 'refused']
+        .concat(CONTRACT.warning.severity_values.map(severity => 'severity:' + severity));
+      for (const scenario of cases) {
+        const severityCase = scenario.startsWith('severity:');
+        const severity = severityCase ? scenario.slice('severity:'.length) : null;
+        const kind = severityCase ? 'refused' : scenario;
+        const docs = documents(kind, severity);
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
         const page = await context.newPage();
         page.setDefaultTimeout(7000);
@@ -111,7 +139,19 @@ function documents(scenario) {
         await page.waitForSelector('#main .warns, #main .card');
         await page.waitForTimeout(150);
         const overview = await mainText();
-        if (scenario === 'refused') {
+        if (severityCase) {
+          // The contract fixes the visual for every severity the agent may emit.
+          const visual = CONTRACT.panel.severity_map[severity];
+          ok(tag + ' the panel maps the published severity to the contract visual',
+            !!visual && (await page.locator('#main li.w-' + visual).count()) >= 1,
+            'expected li.w-' + visual);
+          // The pill must carry a translated label, not the raw i18n key.
+          const pill = await page.locator('#main li.w-' + visual + ' .badge.' + visual).first().innerText().catch(() => '');
+          ok(tag + ' the mapped severity carries a translated label',
+            pill.trim().length > 0 && !/^sev\./.test(pill.trim()), pill);
+          ok(tag + ' the agent warning text is still shown for this severity',
+            overview.includes(FIXTURE.refused.warning.text));
+        } else if (kind === 'refused') {
           ok(tag + ' overview prints the agent warning text', overview.includes(FIXTURE.refused.warning.text), overview.slice(0, 300));
           ok(tag + ' overview prints the agent next action', overview.includes(FIXTURE.refused.warning.next), overview.slice(0, 300));
           ok(tag + ' overview renders the error severity as an error, not sev.undefined',
@@ -128,33 +168,37 @@ function documents(scenario) {
         }
 
         // Servers: the CRL row carries the same cause and the same remedy as the endpoint.
-        await page.goto(base + '/#/servers');
-        await page.waitForSelector('.shell');
-        await page.waitForTimeout(250);
-        if (scenario === 'refused') {
-          const reason = page.locator('[data-crl-reason]');
-          const next = page.locator('[data-crl-next]');
-          ok(tag + ' servers renders the agent crl_error', (await reason.count()) === 1, String(await reason.count()));
-          if (await reason.count()) {
-            const shown = (await reason.innerText()).trim();
-            ok(tag + ' rendered cause equals the agent crl_error', shown === FIXTURE.refused.crl_error, shown);
+        if (!severityCase) {
+          await page.goto(base + '/#/servers');
+          await page.waitForSelector('.shell');
+          await page.waitForTimeout(250);
+          if (kind === 'refused') {
+            const reason = page.locator('[data-crl-reason]');
+            const next = page.locator('[data-crl-next]');
+            ok(tag + ' servers renders the agent crl_error', (await reason.count()) === 1, String(await reason.count()));
+            if (await reason.count()) {
+              const shown = (await reason.innerText()).trim();
+              ok(tag + ' rendered cause equals the agent crl_error', shown === FIXTURE.refused.crl_error, shown);
+            }
+            ok(tag + ' servers renders the agent crl_next', (await next.count()) === 1);
+            if (await next.count()) {
+              const shown = (await next.innerText()).trim();
+              ok(tag + ' rendered remedy equals the agent crl_next', shown === FIXTURE.refused.crl_next, shown);
+              ok(tag + ' rendered remedy equals the published contract remedy',
+                shown === remedyText('duplicate-issuer-bundle'), shown);
+            }
+            const row = (await page.locator('dd:has([data-crl-reason])').innerText().catch(() => '')) || '';
+            ok(tag + ' the CRL row no longer reads as a merely missing file',
+              row.length > 0 && row.trim() !== '—' && !/^—$/.test(row.trim()), row);
+            // The panel shows the agent's one remedy; the endpoint and the warning must not differ.
+            ok(tag + ' the endpoint and the status warning carry the same remedy',
+              FIXTURE.refused.warning.next === FIXTURE.refused.crl_next);
+          } else {
+            ok(tag + ' servers shows a lifetime instead of a cause',
+              (await page.locator('[data-crl-reason]').count()) === 0);
+            const row = (await page.locator('dd').filter({ hasText: /days|روز/ }).first().innerText().catch(() => '')) || '';
+            ok(tag + ' servers still shows the readable CRL lifetime', /days|روز/.test(row), row);
           }
-          ok(tag + ' servers renders the agent crl_next', (await next.count()) === 1);
-          if (await next.count()) {
-            const shown = (await next.innerText()).trim();
-            ok(tag + ' rendered remedy equals the agent crl_next', shown === FIXTURE.refused.crl_next, shown);
-          }
-          const row = (await page.locator('dd:has([data-crl-reason])').innerText().catch(() => '')) || '';
-          ok(tag + ' the CRL row no longer reads as a merely missing file',
-            row.length > 0 && row.trim() !== '—' && !/^—$/.test(row.trim()), row);
-          // The panel shows the agent's one remedy; the endpoint and the warning must not differ.
-          ok(tag + ' the endpoint and the status warning carry the same remedy',
-            FIXTURE.refused.warning.next === FIXTURE.refused.crl_next);
-        } else {
-          ok(tag + ' servers shows a lifetime instead of a cause',
-            (await page.locator('[data-crl-reason]').count()) === 0);
-          const row = (await page.locator('dd').filter({ hasText: /days|روز/ }).first().innerText().catch(() => '')) || '';
-          ok(tag + ' servers still shows the readable CRL lifetime', /days|روز/.test(row), row);
         }
         ok(tag + ' has no browser errors', pageErrors.length === 0, pageErrors.join('; '));
         await context.close();

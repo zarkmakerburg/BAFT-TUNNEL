@@ -4942,15 +4942,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn simulated_nat_rebinding_keeps_the_authenticated_session_and_flow() {
         let pair = simulated_pair("rebind", Impairment::default()).await;
-        assert!(
-            echo_once(&pair, b"before-rebind", 20, Duration::from_millis(250))
-                .await
-                .is_some(),
-            "the flow must be established before the simulated rebind"
-        );
+        // Establishment is observed, not assumed: the 5 s of wall clock this test used to allow was
+        // the one place left in the file where a slow handshake could read as a lost flow, and 35
+        // socket tests on four cores outlive any fixed budget (see
+        // `wait_until_the_plane_is_carrying`). The mid-burst rebind test already waits this way.
+        wait_until_the_plane_is_carrying(&pair, u32::MAX - 11, 96, Duration::from_secs(20)).await;
 
         pair.path.rebind();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The rebind is a condition to observe, not a fixed 50 ms sleep: under load that sleep
+        // stretches, and a stretched idle window is what makes this test read as a lost flow.
+        let rebound = Instant::now() + Duration::from_secs(20);
+        while pair.path.rebinds() == 0 {
+            assert!(
+                Instant::now() < rebound,
+                "the simulated path never rebound within 20 s"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(
             pair.path.rebinds(),
             1,
@@ -4958,7 +4966,7 @@ mod tests {
         );
 
         assert!(
-            echo_once(&pair, b"after-rebind", 40, Duration::from_millis(250))
+            echo_once(&pair, b"after-rebind", 80, Duration::from_millis(250))
                 .await
                 .is_some(),
             "a NAT rebind must not end the authenticated session or its flow: the same client kept sending and never got its echo"
