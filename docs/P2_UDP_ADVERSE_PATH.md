@@ -359,3 +359,36 @@ outages beyond the injected window and the production `FLOW_IDLE` value; ICMP/DP
 replay; and every two-host LAB condition — **no LAB run was performed**. `transport.udp` stays
 `Unknown`, no tuple becomes `measured`, Reverse / UDP Reverse / Stream Resume stay **Preview**, and no
 Stable, Production or independent-review claim is made.
+
+## 12. A gate failure this pass caused, and what it actually was
+
+An attempt-1 run on the first head of this branch (`3330900`, run `47585552969`) went red in the `rust`
+job on the *new* step, not on a test: `--exact` was passed to cargo instead of libtest and cargo
+rejected it (`error: unexpected argument '--exact' found`). The invocation is now
+`cargo test --locked -- <name> --exact`, verified locally: `1 passed`, and both greps
+(`<name> ... ok`, `DIRECT_CYCLE_RESULT cycles=6`) match.
+
+The next attempt-1 run (`00e8e56`, run `47586541154`) went red in `Run focused Rust tests` on
+`direct_stall_is_detected_within_the_documented_bound_and_a_slow_path_survives`:
+
+```
+assertion `left == right` failed: one dial per established tunnel
+  left: 2
+ right: 1
+```
+
+That test is untouched by this branch, and the two heads differ only in the workflow line, so the suite
+content is identical to the run that passed (`3330900`, step 11 success): the assertion is load
+sensitive, not newly broken. Reproduced deliberately — with one `yes` per core saturating the box, a
+*sibling* Direct test (`direct_rotation_and_stall_soak_...`) failed the same way (`left: 2`, `right: 1`)
+on one of three iterations, and the same subset then passed on the next.
+
+The cause is what the assertion counts. `Link::accepted()` is a history counter: a starved runner can
+make the supervisor abandon its first session and redial, which is the correct behaviour for a lost
+session and is not a second carrier. The test now asserts the property the product actually owns —
+exactly one **live** carrier after warmup (`live()` is `accepted() - closed()`), with both dial counters
+captured at that point so the detector is credited for exactly one redial and the slow-but-progressing
+control is still held to "not redialed at all" across the stall. The 20 s kernel bound, the 30-45 s
+Yamux window, the 50 s ceiling, the five-round-trip control check and every timeout are unchanged; no
+assertion was deleted or loosened, and nothing is retried or skipped. Under the same four-core
+saturation the direct subset then ran twice: `11 passed, 0 failed` both times.

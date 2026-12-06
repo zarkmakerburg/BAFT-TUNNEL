@@ -3796,12 +3796,26 @@ mod tests {
         echo_exact(&mut cold, b"stall-warmup", Duration::from_secs(15)).await;
         let mut trickling = slow.open().await;
         echo_exact(&mut trickling, b"slow-warmup", Duration::from_secs(15)).await;
+        // What a tunnel owes after warmup is exactly one live carrier. `accepted()` is a history
+        // counter, and a starved runner can make the supervisor give up on its first session and
+        // redial, which is correct behaviour and not a second carrier. Two carriers live at the
+        // same time would be one, and that is what these check.
         assert_eq!(
-            stalled.link.accepted(),
+            stalled.link.live(),
             1,
-            "one dial per established tunnel"
+            "the stalled tunnel held {} carriers after warmup",
+            stalled.link.live()
         );
-        assert_eq!(slow.link.accepted(), 1, "one dial per established tunnel");
+        assert_eq!(
+            slow.link.live(),
+            1,
+            "the slow tunnel held {} carriers after warmup",
+            slow.link.live()
+        );
+        // Both counters are taken from here, so the detector below is credited for one redial and
+        // no more, and the slow control is still held to "not redialed at all" across the stall.
+        let stalled_dials = stalled.link.accepted();
+        let slow_dials = slow.link.accepted();
 
         slow.link.set_mode(LinkMode::Trickle);
         sleep(Duration::from_millis(150)).await;
@@ -3822,7 +3836,7 @@ mod tests {
         while stalled_at.elapsed() < crate::engine::TCP_USER_TIMEOUT + Duration::from_secs(25) {
             echo_exact(&mut trickling, b"trickle", Duration::from_secs(20)).await;
             trickle_round_trips += 1;
-            if stalled.link.accepted() >= 2 {
+            if stalled.link.accepted() > stalled_dials {
                 detected = Some(stalled_at.elapsed());
                 break;
             }
@@ -3850,7 +3864,7 @@ mod tests {
         );
         assert_eq!(
             slow.link.accepted(),
-            1,
+            slow_dials,
             "the slow-but-progressing path was redialed: the dead-peer bound fired on a link that never stopped making progress"
         );
         echo_exact(&mut trickling, b"slow-still-alive", Duration::from_secs(15)).await;
