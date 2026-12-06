@@ -18,6 +18,8 @@ mod capabilities;
 mod config;
 #[path = "../src/control_socket.rs"]
 mod control_socket;
+#[path = "../src/crl_contract.rs"]
+mod crl_contract;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/engine_store.rs"]

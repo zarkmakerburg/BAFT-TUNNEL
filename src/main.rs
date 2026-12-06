@@ -6,6 +6,7 @@ mod baft_engine;
 mod capabilities;
 mod config;
 mod control_socket;
+mod crl_contract;
 mod doctor;
 mod engine;
 mod engine_store;

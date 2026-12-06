@@ -20,6 +20,8 @@ pub mod capabilities;
 pub mod config;
 #[path = "../../src/control_socket.rs"]
 pub mod control_socket;
+#[path = "../../src/crl_contract.rs"]
+pub mod crl_contract;
 #[path = "../../src/engine.rs"]
 pub mod engine;
 #[path = "../../src/engine_store.rs"]

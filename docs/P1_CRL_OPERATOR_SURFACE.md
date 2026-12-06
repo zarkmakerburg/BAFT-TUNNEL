@@ -91,6 +91,7 @@ by [P1_CRL_PANEL_RENDER.md](P1_CRL_PANEL_RENDER.md), which found the panel was n
 re-deriving CRL state and would have dropped an `error`-severity entry; no real installed node was upgraded and observed
 failing closed — the certificate and CRL material here is generated per test; nothing was measured on
 the two-host LAB, so this is not LAB evidence and `transport.udp`/`transport.tcp-tls` state is
-unchanged; no independent review. The wording of the two new fields (`crl_error`, `crl_next`) is
-additive but not covered by any published contract document, so a consumer that validates
-`/v1/security` strictly against an enumerated field list would have to accept them.
+unchanged; no independent review. The wording of the two new fields (`crl_error`, `crl_next`) was
+additive and, at the time of this pass, not covered by any published contract — that gap is closed by
+[CRL_FAILURE_OPERATOR_CONTRACT.md](CRL_FAILURE_OPERATOR_CONTRACT.md) and
+`contracts/crl_failure_surface.json`, which the agent compiles in.
