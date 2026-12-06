@@ -25,6 +25,15 @@ grep -Fq 'TH_LOSS_PROGRESS' "$harness"
 grep -Fq 'TH_STALE_UNIT_STATE' "$harness"
 grep -Fq 'TH_UNIT_STATE' "$harness"
 grep -Fq 'systemctl show -p LoadState --value' "$harness"
+# The LAB's transient units must NOT live in the product's unit-template namespace: on a host where the
+# product is installed, /etc/systemd/system/baft-tunnel@.service makes every baft-tunnel@<instance>.service
+# look loaded, so systemd-run refuses to create it (run 47713631059).
+grep -Fq "printf 'baft-thlab@%s.service'" "$harness"
+grep -Fq "printf 'baft-thlab-agent@%s.service'" "$harness"
+if grep -Fq "printf 'baft-tunnel@%s.service'" "$harness"; then
+  echo 'the LAB must not use the product unit-template namespace for transient units' >&2
+  exit 1
+fi
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1
