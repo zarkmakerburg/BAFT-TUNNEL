@@ -142,7 +142,7 @@ cleanup() {
       if [[ "$side" == iran ]]; then
         ssh_host "$side" "if tc qdisc show dev lo | grep -q netem; then tc qdisc del dev lo root; fi" || true
       fi
-      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true"; then
+      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; systemctl daemon-reload 2>/dev/null || true"; then
         echo "could not stop LAB units on $side; temporary files were preserved" >&2
         rc=1
         continue
@@ -167,7 +167,7 @@ cleanup() {
         rc=1
         continue
       fi
-      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
+      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; systemctl daemon-reload 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
         echo "LAB cleanup incomplete on $side; temporary files were preserved" >&2
         rc=1
       fi
@@ -267,13 +267,20 @@ done
 # Clear stale (inactive/failed) transient units left by a previous crashed/cancelled run that
 # used this same run id, so systemd-run does not fail with "Unit ... already exists.". Only this
 # harness's own run-scoped unit names are touched; unrelated units are never stopped or reset.
+# systemctl stop+reset-failed is not enough when a transient unit is already inactive (dead): stop
+# becomes a no-op and reset-failed only clears failed state, leaving the transient unit file in
+# /run/systemd/transient/. Remove that file directly (only our own run-scoped names) and reload.
+cleanup_stale_unit() {
+  local side="$1" unit="$2"
+  ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true; rm -f '/run/systemd/transient/$unit' 2>/dev/null || true; rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true" || true
+}
 for side in iran abroad; do
   for unit in "$(tunnel_unit_for "$side")" "$(agent_unit_for "$side")"; do
-    ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true" || true
+    cleanup_stale_unit "$side" "$unit"
   done
 done
-ssh_host abroad "systemctl stop '$ECHO_UNIT' 2>/dev/null || true; systemctl reset-failed '$ECHO_UNIT' 2>/dev/null || true" || true
-ssh_host iran "systemctl stop '$RELAY_UNIT' 2>/dev/null || true; systemctl reset-failed '$RELAY_UNIT' 2>/dev/null || true" || true
+cleanup_stale_unit abroad "$ECHO_UNIT"
+cleanup_stale_unit iran "$RELAY_UNIT"
 echo "TH_STALE_UNIT_CLEANUP attempted"
 
 # The heavy-loss arm installs netem on Iran's loopback. A run that is cancelled, killed or that
