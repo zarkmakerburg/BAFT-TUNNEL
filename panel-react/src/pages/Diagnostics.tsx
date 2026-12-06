@@ -5,6 +5,7 @@ import { newKey } from '../api';
 import { ago, fmtNum, type TFn } from '../derive';
 import { Card, CopyButton, Empty, KV, Ltr, Pill, Table } from '../components/ui';
 import { OpsBody, TierPill } from './parts';
+import { backupIntegrityOutcome, backupIntegritySucceeded } from '../backup-view.mjs';
 
 function tr(t: TFn, key: string | undefined, params: any, fallback: string): string {
   return key && t(key, params ?? {}) !== key ? t(key, params ?? {}) : fallback;
@@ -74,12 +75,12 @@ export function Diagnostics() {
   };
   const verifyView = () => {
     if (!vOut) return null;
-    const v = vOut.body ?? {};
-    const when = v.timestamp ? ago(lang, t, v.timestamp) : t('unknown');
-    if (vOut.status === 200 && v.result === 'pass' && v.sha256_match === true)
-      return <><Pill kind="ok">{t('verify.result.pass')}</Pill> {t('verify.pass.prefix')} <Ltr>{v.bytes == null ? '—' : fmtNum(lang, v.bytes, 0)}</Ltr>{t('verify.pass.bytes')}<Ltr>{v.duration_ms == null ? '—' : fmtNum(lang, v.duration_ms, 0)}</Ltr>{t('verify.pass.duration')}{when}</>;
-    if (vOut.status === 200 && v.result === 'fail') return <><Pill kind="bad">{t('verify.result.fail')}</Pill> {t('verify.fail', { reason: t('verify.reason.' + (v.reason ?? 'invalid_probe_response')), when })}</>;
-    if (vOut.status === 200) return <><Pill kind="unknown">{t('verify.result.unknown')}</Pill> {t('verify.unknown', { reason: t('verify.reason.' + (v.reason ?? 'probe_failed')), when })}</>;
+    const o = backupIntegrityOutcome(vOut);
+    const when = o.timestamp ? ago(lang, t, o.timestamp) : t('unknown');
+    if (backupIntegritySucceeded(vOut))
+      return <><Pill kind="ok">{t('verify.result.pass')}</Pill> {t('verify.pass.prefix')} <Ltr>{o.bytes == null ? '—' : fmtNum(lang, o.bytes, 0)}</Ltr>{t('verify.pass.bytes')}<Ltr>{o.duration_ms == null ? '—' : fmtNum(lang, o.duration_ms, 0)}</Ltr>{t('verify.pass.duration')}{when}</>;
+    if (o.status === 200 && o.result === 'fail') return <><Pill kind="bad">{t('verify.result.fail')}</Pill> {t('verify.fail', { reason: t('verify.reason.' + (o.reason || 'invalid_probe_response')), when })}</>;
+    if (o.status === 200) return <><Pill kind="unknown">{t('verify.result.unknown')}</Pill> {t('verify.unknown', { reason: t('verify.reason.' + (o.reason || 'probe_failed')), when })}</>;
     return <span role="alert">{t('verify.failed')}</span>;
   };
 
