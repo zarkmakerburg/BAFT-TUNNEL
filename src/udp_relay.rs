@@ -4603,6 +4603,229 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **SIMULATED.** The forwarding half's own fail-closed path, which until now was the one
+    /// branch of the reload change that no test had ever executed: a plane whose CRL file changes to
+    /// something that does not load must **not dial** — no session, no peer at the target, nothing
+    /// counted as carried — and must dial again once the file is corrected, without either plane
+    /// restarting. The two planes keep separate CRL files here on purpose (as in the live-push case),
+    /// so a refusal is attributable to the forwarding half and not to the serving plane.
+    /// Loopback simulation on one host; no LAB, no path measurement.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_forwarding_half_refuses_to_dial_while_its_crl_does_not_load() {
+        const SIZE: usize = 96;
+        let dir = std::env::temp_dir().join(format!("baft-udp-forward-pki-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki root");
+        let mut pki = test_pki(&dir);
+        // The forwarding half gets its own copy of the list: the serving plane keeps reading the
+        // file this test is about to corrupt, and must stay healthy throughout.
+        let client_crl = dir.join("client.crl");
+        std::fs::copy(&pki.clean_crl, &client_crl).expect("copy the client CRL");
+        pki.forward_crl = Some(client_crl.clone());
+
+        let pair = simulated_pair_with(
+            "forward-pki",
+            Impairment::default(),
+            PairOptions {
+                pki: Some(&pki),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Break the forwarding half's file before it has ever dialed: the plane starts with material
+        // that loaded, and the change lands before the datagram that would establish its session.
+        std::fs::write(&client_crl, b"not a crl").expect("corrupt the forwarding half's CRL");
+        assert!(
+            datagram_that_came_back(
+                &pair.client,
+                &loss_payload(21, SIZE),
+                Duration::from_secs(3)
+            )
+            .await
+            .is_none(),
+            "the forwarding half dialed with material it could not read: changed PKI that does not load must refuse the dial, not fall back to the list it started with"
+        );
+        assert_eq!(
+            pair.serve.received.load(Ordering::Relaxed),
+            0,
+            "the serving plane read datagrams from a forwarding half whose own CRL did not load"
+        );
+        assert!(
+            pair.peers.lock().expect("peers").is_empty(),
+            "the target saw a peer reached by a forwarding half whose own CRL did not load"
+        );
+
+        // Correct the file, as an operator would: the same process must dial again, with no restart
+        // of either plane. This is the control that makes the refusal above attributable to the
+        // material rather than to a plane that gave up for good.
+        std::fs::copy(&pki.clean_crl, &client_crl).expect("restore the forwarding half's CRL");
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(22, SIZE),
+                60,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "the forwarding half never dialed again after its CRL was corrected: a good file must not need a restart either"
+        );
+        println!(
+            "UDP_SIM_FORWARD_PKI refused_to_dial=1 received_while_refused=0 peers_while_refused=0 recovered_without_restart=1 peers={}",
+            pair.peers.lock().expect("peers").len()
+        );
+        pair.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A forwarding plane whose CRL cannot be read at start must not start at all — the counterpart
+    /// of the dial refusal above, on the same half. It is asserted from outside the process boundary
+    /// the product cares about: `forward` returns an error naming the revocation list, and the
+    /// listener address it bound is free again, so nothing is left half-running on unreadable
+    /// material.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_refuses_to_start_while_its_crl_does_not_load() {
+        let dir = std::env::temp_dir().join(format!("baft-udp-start-pki-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki root");
+        let pki = test_pki(&dir);
+        let broken_crl = dir.join("broken.crl");
+        std::fs::write(&broken_crl, b"not a crl").expect("write an unreadable CRL");
+
+        let listen = free_udp_address();
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let error = forward(ForwardParams {
+            listen,
+            remote: free_udp_address(),
+            server_name: "localhost".into(),
+            tunnel_id: "start-pki".into(),
+            peer_id: "exit".into(),
+            local_id: "entry".into(),
+            reverse: false,
+            protocol_version: 2,
+            peer_fingerprint: pki.exit_pin.clone(),
+            cert: pki.entry_cert.clone(),
+            key: pki.entry_key.clone(),
+            ca: pki.ca.clone(),
+            crl: Some(broken_crl.clone()),
+            flow_idle: FLOW_IDLE,
+            shutdown: shutdown_rx,
+        })
+        .await
+        .expect_err("a forwarding plane started on a CRL that does not load");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("revocation list"),
+            "the refusal does not name the revocation list it could not read: {message}"
+        );
+        tokio::net::UdpSocket::bind(listen)
+            .await
+            .expect("a refused forwarding plane left its listener bound");
+        println!("UDP_SIM_FORWARD_PKI start_refused=1 listener_released=1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CRL file may carry one list per CA (an operator rotating a CA concatenates them), and that
+    /// stays supported. Two lists from the **same** issuer must not be: the verifier keeps one list
+    /// per issuer, so the other is dropped silently, and a bundle of [unrevoked, revoked] would look
+    /// applied while the revocation was ignored. `scripts/pki/apply-crl.sh` already refuses that
+    /// shape; this asserts the runtime does too, at the plane's own boundary, instead of honouring
+    /// whichever list the verifier happened to keep. Loopback simulation; no LAB.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_bundle_with_two_lists_from_one_issuer_is_refused_instead_of_silently_honouring_one()
+    {
+        let dir = std::env::temp_dir().join(format!("baft-udp-bundle-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki root");
+        let pki = test_pki(&dir);
+        let clean = std::fs::read_to_string(&pki.clean_crl).expect("read the clean list");
+        let revoked = std::fs::read_to_string(&pki.revoked_crl).expect("read the revoked list");
+        let bundle = dir.join("bundle.crl");
+
+        // Either order: the refusal may not depend on which list came first, because an operator
+        // appending rather than prepending is exactly the case that used to lose the revocation.
+        for (tag, order) in [
+            ("clean-first", format!("{clean}{revoked}")),
+            ("revoked-first", format!("{revoked}{clean}")),
+        ] {
+            std::fs::write(&bundle, &order).expect("write the bundle");
+            let (_shutdown, shutdown_rx) = watch::channel(false);
+            let listen = free_udp_address();
+            let error = serve(ServeParams {
+                listen,
+                target: free_udp_address(),
+                tunnel_id: "bundle".into(),
+                local_id: "exit".into(),
+                peer_id: "entry".into(),
+                reverse: false,
+                protocol_version: 2,
+                peer_fingerprint: pki.entry_pin.clone(),
+                cert: pki.exit_cert.clone(),
+                key: pki.exit_key.clone(),
+                ca: pki.ca.clone(),
+                crl: Some(bundle.clone()),
+                flow_idle: FLOW_IDLE,
+                shutdown: shutdown_rx,
+            })
+            .await
+            .expect_err(
+                "a plane started on a bundle with two CRLs from one issuer, so one of the lists was silently dropped",
+            );
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("two CRLs from the same issuer")
+                    && message.contains("apply-crl.sh"),
+                "the refusal does not say what is wrong or what to do about it ({tag}): {message}"
+            );
+            tokio::net::UdpSocket::bind(listen)
+                .await
+                .expect("a refused plane left its listener bound");
+            println!("UDP_SIM_CRL_BUNDLE {tag}=refused");
+        }
+
+        // The supported shape: one list per issuer. A second CA's list is not this leaf's issuer, so
+        // it must not be mistaken for a duplicate — an operator rotating a CA keeps exactly this.
+        let second = dir.join("second-ca.crl");
+        {
+            use rcgen::{
+                BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType, IsCa,
+                Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose, SerialNumber,
+            };
+            let mut params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
+            params
+                .distinguished_name
+                .push(DnType::CommonName, "baft-udp-test-ca-two");
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let key = KeyPair::generate().expect("ca key");
+            let issuer = Issuer::new(params, key);
+            let now = rcgen::date_time_ymd(2026, 1, 1);
+            let list = CertificateRevocationListParams {
+                this_update: now,
+                next_update: rcgen::date_time_ymd(2099, 1, 1),
+                crl_number: SerialNumber::from(9u64),
+                issuing_distribution_point: None,
+                revoked_certs: Vec::new(),
+                key_identifier_method: KeyIdMethod::Sha256,
+            }
+            .signed_by(&issuer)
+            .expect("signed second crl");
+            std::fs::write(&second, list.pem().expect("crl pem")).expect("write second crl");
+        }
+        let second_text = std::fs::read_to_string(&second).expect("read the second list");
+        std::fs::write(&bundle, format!("{clean}{second_text}")).expect("write the mixed bundle");
+        assert_eq!(
+            crate::tls::revocation_lists(&bundle)
+                .expect("a bundle with one list per issuer must still load")
+                .len(),
+            2,
+            "a bundle of two different issuers was not read as two lists"
+        );
+        println!("UDP_SIM_CRL_BUNDLE two_issuers=accepted duplicate_issuer=refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **SIMULATED.** A path that cannot carry QUIC's 1200-byte minimum at all, from the first packet:
     /// the plane must fail closed. No session may be established (the target must never see a peer),
     /// no datagram may come back, and the path must show that it discarded the handshake — a plane
