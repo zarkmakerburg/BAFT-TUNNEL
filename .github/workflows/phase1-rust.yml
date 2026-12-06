@@ -147,7 +147,12 @@ jobs:
           grep -q 'udp_relay::tests::simulated_reverse_direction_mismatch_is_refused ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_flow_idle_boundary_tears_down_and_reopens_the_flow ... ok' udp-relay-tests.log
           grep -q 'udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane ... ok' udp-relay-tests.log
-          grep -q 'udp_relay::tests::simulated_revocation_pushed_under_a_live_flow_keeps_carrying_until_the_plane_restarts ... ok' udp-relay-tests.log
+          grep -q 'udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart ... ok' udp-relay-tests.log
+          # That case must also report both halves it measures: the flow live through the push still
+          # carried, and a fresh handshake with the revoked leaf was refused without a restart. A
+          # renamed or skipped measurement line fails here instead of leaving the P1 case unexercised.
+          grep -q 'UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=1' udp-relay-tests.log
+          grep -q 'UDP_SIM_REVOKED_PUSH_LIVE refused_new_handshake=1' udp-relay-tests.log
           grep -q 'test result: ok' udp-relay-tests.log
       # The step above tees its output here. Without uploading it on failure, a red job reports only
       # "exit code 101" and the failing test has to be found by re-running the suite blind.

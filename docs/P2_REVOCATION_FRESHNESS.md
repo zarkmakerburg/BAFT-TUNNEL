@@ -20,7 +20,7 @@ UNKNOWN for that reason.
 | Case | Behaviour | Where the test lives |
 |---|---|---|
 | Revocation mid-session (Direct/TLS) | **The live session is not re-evaluated.** It keeps carrying byte-exact on the credential it presented at handshake, indefinitely; there is no time bound. Every *new* establishment is refused. | `tunnel::tests::revoked_peer_keeps_carrying_on_the_live_direct_session_and_the_next_establishment_is_refused` |
-| Revocation mid-flow (datagram) | **The serving plane has no live CRL reload.** A CRL pushed onto a running plane does not reach its verifier; the established flow keeps carrying, one peer. A plane started after the push refuses the leaf. | `udp_relay::tests::simulated_revocation_pushed_under_a_live_flow_keeps_carrying_until_the_plane_restarts` |
+| Revocation mid-flow (datagram) | The established flow keeps carrying (a live session is not re-evaluated), and a CRL pushed onto a **running** plane applies to the handshakes that start after it, without a restart — fixed after this pass measured the gap; see [P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md). | `udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart` |
 | Revoked peer, fresh establishment | Refused on both planes, with the refusal attributed to the secure channel and no peer/bytes. | the first name above (Direct/TLS) and `udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane` (datagram) |
 | Stale credential replay | A credential saved before the revocation cannot be replayed after it: refused at the secure channel, no session created. | `tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it` |
 
@@ -70,18 +70,22 @@ the serving plane and no peer at the target.
 
 The serving plane is given the clean CRL path, a flow is established and carries, then the *same file*
 is replaced in place with a CRL that lists the entry leaf's serial — what `push-crl.sh` does to a
-running node — and the flow carries again. A plane started on the revoked list then refuses the leaf.
+running node. The flow carries again, and a plane started on the revoked list refuses the leaf.
 
-Observed, 3 of 3 iterations under four-core saturation:
+Observed at the time of this pass, 3 of 3 iterations under four-core saturation:
 
 ```
 UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=1
 UDP_SIM_REVOKED_RESTART refused_received=0
 ```
 
-`peers=1` is asserted: a CRL push must not replace or duplicate the flow's peer, and the restarted
-plane must show `received=0` and an empty peer list. The first assertion is the *documented boundary*
-(fail-open until restart), not a hoped-for live reload: a plane that reloaded would fail it.
+The first line is the boundary that remains true after the fix below: a CRL push must not replace or
+duplicate the flow's peer, and an **established** session is not re-evaluated. What this pass also
+measured, and what the fix closed, is that the still-running plane went on **accepting new handshakes**
+from the revoked leaf until it was restarted — the CRL push never reached its verifier. That is
+[P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md): the plane now follows its files (a 250 ms tick,
+fail closed while changed material does not load), so the same push refuses a fresh handshake with no
+restart while the live flow keeps carrying.
 
 ### 1.4 Stale-credential replay
 
@@ -136,7 +140,7 @@ cargo test --locked -- tunnel::tests::revoked_peer_keeps_carrying_on_the_live_di
 cargo test --locked -- tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it --exact --nocapture
 
 # the datagram cases (feature-gated lane)
-cargo test --locked --features udp-carrier --bin baft-tunnel simulated_revocation_pushed_under_a_live_flow -- --nocapture
+cargo test --locked --features udp-carrier --bin baft-tunnel simulated_crl_pushed_under_a_live_flow -- --nocapture
 cargo test --locked --features udp-carrier --bin baft-tunnel simulated_revoked_client_certificate_is_refused_by_the_datagram_plane -- --nocapture
 
 # the whole shipped suite
@@ -165,9 +169,13 @@ CRL at each new *stream* on a session (fail closed at the next authorization poi
 streams alone), (b) cap session age and force a re-handshake, or (c) keep handshake-only authorization
 and rely on restart. None of these is implemented here; this document does not claim one.
 
-**P1-R2 (Low, recorded).** The datagram plane's verifier is built at `serve` start, so a CRL push does
-not apply until the plane restarts. Same class as P1-R1, different mechanism (there is no per-connection
-handshake to reload at).
+**P1-R2 (Low, fixed and evidenced locally; not reviewed closed).** The datagram plane's verifier was
+built at `serve` start, so a CRL push did not apply until the plane restarted: `--no-restart` reached
+the TCP carrier and silently not this plane. The plane now follows its files (a 250 ms tick rebuilding
+`quinn::ServerConfig`, fail closed while changed material does not load) and its forwarding half
+re-reads them when it dials; an established session is still not re-evaluated, which is P1-R1's
+horizon. Record, measurements and the two mutations that prove the test discriminates:
+[P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md).
 
 **P1-R3 (Low, diagnostics, recorded).** A peer's revocation refusal is filed under `secure_channel`
 when the client sees the TLS alert, and under `authorization` (`Broken pipe`) when the alert lands after
