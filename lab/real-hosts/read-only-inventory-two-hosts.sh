@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Read-only inventory of existing BAFT-TUNNEL LAB hosts.
+# Firewall status remains Unknown per ADR-0030: no firewall rules are collected or published.
+# Route and disk collection below is read-only only.
 # No remote files are created, read for contents, or modified; no service/network changes.
 set -Eeuo pipefail
 umask 077
@@ -118,6 +120,30 @@ if command -v ss >/dev/null 2>&1; then
   ss -lntH 2>/dev/null | awk '{print $4}' | sort -u | head -100 || true
 else
   echo 'ss=missing'
+fi
+
+printf '\n-- READ-ONLY ROUTE SUMMARY --\n'
+if command -v ip >/dev/null 2>&1; then
+  route_count=$(ip -o route show 2>/dev/null | wc -l | tr -d '[:space:]')
+  printf 'ROUTE_COUNT=%s\n' "${route_count:-unknown}"
+  if ip -o route show default 2>/dev/null | grep -q .; then
+    printf 'DEFAULT_ROUTE=present\n'
+    default_device=$(ip -o route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+    default_metric=$(ip -o route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="metric") {print $(i+1); exit}}')
+    printf 'DEFAULT_ROUTE_DEVICE=%s\n' "${default_device:-unknown}"
+    printf 'DEFAULT_ROUTE_METRIC=%s\n' "${default_metric:-none}"
+  else
+    printf 'DEFAULT_ROUTE=absent\n'
+  fi
+else
+  printf 'ip=missing\n'
+fi
+
+printf '\n-- READ-ONLY DISK USAGE --\n'
+if command -v df >/dev/null 2>&1; then
+  df -hT 2>/dev/null || df -h 2>/dev/null || true
+else
+  printf 'df=missing\n'
 fi
 
 printf '\n-- INSTALLED PACKAGE MATCHES --\n'
