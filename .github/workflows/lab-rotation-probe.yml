@@ -68,7 +68,7 @@ jobs:
             echo 'candidate SHA does not contain the merged PR #315 rotation implementation' >&2
             exit 2
           }
-          gh api "repos/$REPOSITORY/commits/$REQUESTED_SHA/check-runs" > "$RUNNER_TEMP/candidate-checks.json"
+          gh api "repos/$REPOSITORY/commits/$REQUESTED_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/candidate-checks.json"
           jq -e '.total_count > 0' "$RUNNER_TEMP/candidate-checks.json" >/dev/null || {
             echo 'candidate SHA has no check runs' >&2
             exit 2
