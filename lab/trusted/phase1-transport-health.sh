@@ -142,7 +142,7 @@ cleanup() {
       if [[ "$side" == iran ]]; then
         ssh_host "$side" "if tc qdisc show dev lo | grep -q netem; then tc qdisc del dev lo root; fi" || true
       fi
-      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; systemctl daemon-reload 2>/dev/null || true"; then
+      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true"; then
         echo "could not stop LAB units on $side; temporary files were preserved" >&2
         rc=1
         continue
@@ -167,7 +167,7 @@ cleanup() {
         rc=1
         continue
       fi
-      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; systemctl daemon-reload 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
+      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
         echo "LAB cleanup incomplete on $side; temporary files were preserved" >&2
         rc=1
       fi
@@ -272,7 +272,9 @@ done
 # /run/systemd/transient/. Remove that file directly (only our own run-scoped names) and reload.
 cleanup_stale_unit() {
   local side="$1" unit="$2"
-  ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true; rm -f '/run/systemd/transient/$unit' 2>/dev/null || true; rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true" || true
+  echo "TH_STALE_UNIT_CLEANUP side=$side unit=$unit before=$(ssh_host "$side" "ls -la /run/systemd/transient/ 2>/dev/null | grep -i 'baft' || echo '(no baft files)'" 2>/dev/null || echo '(ls failed)')"
+  ssh_host "$side" "systemctl stop '$unit' 2>/dev/null || true; systemctl reset-failed '$unit' 2>/dev/null || true; systemctl disable '$unit' 2>/dev/null || true; systemctl clean '$unit' 2>/dev/null || true; rm -f '/run/systemd/transient/$unit' 2>/dev/null || true; rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true" || true
+  echo "TH_STALE_UNIT_CLEANUP side=$side unit=$unit after=$(ssh_host "$side" "ls -la /run/systemd/transient/ 2>/dev/null | grep -i 'baft' || echo '(no baft files)'" 2>/dev/null || echo '(ls failed)')"
 }
 for side in iran abroad; do
   for unit in "$(tunnel_unit_for "$side")" "$(agent_unit_for "$side")"; do
