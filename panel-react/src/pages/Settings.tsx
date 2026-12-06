@@ -4,6 +4,7 @@ import { useData } from '../feed-context';
 import { LANGS, type Lang } from '../i18n';
 import { Card, Confirm, KV, Ltr, Segmented } from '../components/ui';
 import { Icon } from '../components/icons';
+import { updateNoticeOutcome } from '../update-view.mjs';
 
 /** Panel preferences only; nothing here changes the node. Signing out is the one confirmed action. */
 export function Settings() {
@@ -11,6 +12,7 @@ export function Settings() {
   const { data: d } = useData();
   const [ask, setAsk] = useState(false);
   const s = d?.status ?? {};
+  const up = updateNoticeOutcome(d?.update);
   const support = async () => {
     try {
       const r = await call('GET', '/v1/support');
@@ -35,6 +37,7 @@ export function Settings() {
       </Card>
       <Card title={t('settings.about')}>
         <KV rows={[[t('settings.version'), s.version ? <Ltr key="v">{'v' + s.version}</Ltr> : null]]} />
+        {up.latest_tag && <p className="sub">{t(up.update_available ? 'warn.update' : 'warn.update.unknown', { v: up.latest_tag, c: up.installed ?? undefined })}</p>}
         <h3>{t('settings.session')}</h3>
         <p className="sub">{t('settings.sessionhint')}</p>
         <button type="button" onClick={() => setAsk(true)}><Icon name="logout" />{t('logout')}</button>
