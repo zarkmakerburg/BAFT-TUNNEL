@@ -63,7 +63,9 @@ jobs:
           grep -q 'tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it ... ok' revocation.log
           grep -q 'REVOCATION_LIVE_SESSION result=carried' revocation.log
           grep -q 'REVOCATION_NEXT_ESTABLISHMENT result=refused' revocation.log
+          grep -q 'REVOCATION_NEXT_ESTABLISHMENT_RETRY result=refused' revocation.log
           grep -q 'REVOCATION_REPLAY result=refused' revocation.log
+          grep -q 'REVOCATION_REPLAY_RETRY result=refused' revocation.log
       - name: Run Clippy
         run: cargo +1.88.0 clippy --locked --all-targets -- -D warnings
       - name: Build release binary
