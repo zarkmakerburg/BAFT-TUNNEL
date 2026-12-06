@@ -6,6 +6,7 @@ import { ago, fmtNum, type TFn } from '../derive';
 import { Card, CopyButton, Empty, KV, Ltr, Pill, Table } from '../components/ui';
 import { OpsBody, TierPill } from './parts';
 import { backupIntegrityOutcome, backupIntegritySucceeded } from '../backup-view.mjs';
+import { udpFailure } from '../udp-view.mjs';
 
 function tr(t: TFn, key: string | undefined, params: any, fallback: string): string {
   return key && t(key, params ?? {}) !== key ? t(key, params ?? {}) : fallback;
@@ -54,6 +55,7 @@ export function Diagnostics() {
   if (!d?.status) return null;
   const rep = report ?? d.diagnostics;
   const tn = d.status.tunnel;
+  const udpFail = udpFailure(d.status?.udp);
   const unk = <Pill kind="unknown">{t('state.unknown')}</Pill>;
 
   const runDiag = async () => {
@@ -106,6 +108,7 @@ export function Diagnostics() {
             [t('tier.data_path'), tn ? <TierPill key="d" result={tn.tiers?.data_path?.result} /> : unk],
             [t('tier.integrity'), tn ? <TierPill key="i" result={tn.tiers?.integrity?.result} /> : unk],
             [t('ts.lastfail'), tn?.last_failure ? `${t('tier.' + tn.last_failure.stage)} · ${ago(lang, t, tn.last_failure.at_unix)}` : t('ts.nofail')],
+            [t('dash.udp.lastfail'), udpFail ? <><Pill kind="bad">{t('tier.' + udpFail.stage)}</Pill> {udpFail.at_unix == null ? t('unknown') : ago(lang, t, udpFail.at_unix)}</> : t('ts.nofail')],
           ]} />
         </Card>
       </div>
