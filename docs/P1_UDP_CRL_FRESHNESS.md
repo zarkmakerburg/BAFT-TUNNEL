@@ -90,7 +90,26 @@ it means: a CRL push does not replace or duplicate the peers that were already t
 Both files were restored and compared with `cmp` (`RESTORED_IDENTICAL`); the mutations are not in the
 change.
 
-### 2.2 Not broken by the change
+### 2.2 Before/after: the first CI attempt failed on the step's own grep, not on the test
+
+The first push of this change (`948c5af`) failed the `udp-carrier` job at attempt 1, step 7, exit 1 —
+after all **32** relay tests had passed:
+
+```
+test udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart ... ok
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 723 filtered out; finished in 37.79s
+##[error]Process completed with exit code 1.
+```
+
+The failing command was my own `grep -q 'UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=1'`:
+the test prints `peers=2`, because the case now also carries a datagram through the *recovered* plane
+before the push, and the assertion it makes is "unchanged by the push", not "always 1". The gate was
+wrong, not the behaviour — so the grep now matches `peers=` and three more lines were added for the
+properties this pass introduced, rather than the value being pinned back to a constant the test does not
+assert. This is recorded because a green re-run is not the evidence: the evidence is a fresh attempt 1 on
+a new head with a gate that checks what the test actually proves.
+
+### 2.3 Not broken by the change
 
 `simulated_revoked_client_certificate_is_refused_by_the_datagram_plane` (3.48 s),
 `datagrams_forge_end_to_end_over_real_sockets` (1.03 s),
@@ -115,10 +134,11 @@ cargo build --locked
 ```
 
 CI: the `udp-carrier` job of `phase1-rust.yml` already runs the whole `udp_relay` module and tees it to
-`udp-relay-tests.log`; its grep list now names the new test and greps **both** measurement halves
-(`UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=` and
-`UDP_SIM_REVOKED_PUSH_LIVE refused_new_handshake=1` plus `broken_crl_refused_new_handshake=1`), so a
-renamed or skipped case fails the step instead of passing behind `test result: ok`.
+`udp-relay-tests.log`; its grep list now names the new test and greps each property it measures
+(`UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers=`,
+`UDP_SIM_REVOKED_PUSH_LIVE refused_new_handshake=1`, `broken_crl_refused_new_handshake=1` and
+`restored_crl_carried_new_handshake=1`), so a renamed or skipped case fails the step instead of passing
+behind `test result: ok`.
 
 Environment: Linux, loopback only, no `CAP_NET_ADMIN`, no privileged network change, no root, Rust
 1.88.0. The test takes ~30 s because it spends 10 s proving a handshake *never* arrives and 5 s proving
