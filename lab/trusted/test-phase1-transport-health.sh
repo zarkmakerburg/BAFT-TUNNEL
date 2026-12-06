@@ -22,6 +22,9 @@ grep -Fq 'TH_LOOPBACK_QDISC_STALE' "$harness"
 grep -Fq 'TH_DATA_PATH_ATTEMPT' "$harness"
 grep -Fq 'TH_ECHO_STATS' "$harness"
 grep -Fq 'TH_LOSS_PROGRESS' "$harness"
+grep -Fq 'TH_STALE_UNIT_STATE' "$harness"
+grep -Fq 'TH_UNIT_STATE' "$harness"
+grep -Fq 'systemctl show -p LoadState --value' "$harness"
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1
