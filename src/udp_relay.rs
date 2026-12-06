@@ -4173,6 +4173,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **SIMULATED.** A CRL pushed onto a *running* datagram plane does not reach its verifier: the serving
+    /// plane builds it once, at start, so a flow established before the push keeps carrying after the
+    /// entry leaf's serial appears in the CRL file that plane was given. A plane started afterwards
+    /// refuses the same leaf — `simulated_revoked_client_certificate_is_refused_by_the_datagram_plane`
+    /// proves that half — so the horizon here is "the life of the session, then one restart", not
+    /// "immediately", and this test asserts that rather than a live reload that does not exist.
+    /// Loopback simulation on one host; no LAB, no path measurement.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simulated_revocation_pushed_under_a_live_flow_keeps_carrying_until_the_plane_restarts()
+    {
+        const SIZE: usize = 96;
+        let dir = std::env::temp_dir().join(format!("baft-udp-pki-live-{}", process_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pki root");
+        let mut pki = test_pki(&dir);
+        assert_eq!(
+            pki.serve_crl.as_deref(),
+            Some(pki.clean_crl.as_path()),
+            "this test measures the serving plane's configured CRL, not a spare one"
+        );
+
+        let pair = simulated_pair_with(
+            "pki-live",
+            Impairment::default(),
+            PairOptions {
+                pki: Some(&pki),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(11, SIZE),
+                40,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "a leaf the CRL does not revoke must be carried before the push"
+        );
+
+        // What `push-crl.sh` does to a running node: replace the CRL file in place.
+        std::fs::copy(&pki.revoked_crl, &pki.clean_crl).expect("push the revoked CRL");
+        let pushed = std::fs::read_to_string(&pki.clean_crl).expect("read the pushed CRL");
+        assert!(
+            pushed.contains("BEGIN X509 CRL"),
+            "the pushed file is not a CRL"
+        );
+
+        assert!(
+            echo_once(
+                &pair,
+                &loss_payload(12, SIZE),
+                60,
+                Duration::from_millis(250)
+            )
+            .await
+            .is_some(),
+            "the running plane's flow stopped carrying on a CRL push: it has no live reload, so this is the documented boundary, not a failure"
+        );
+        let peers = pair.peers.lock().expect("peers").len();
+        println!("UDP_SIM_REVOKED_LIVE pushed=1 carried_after_push=1 peers={peers}");
+        assert_eq!(
+            peers, 1,
+            "a CRL push replaced the flow's peer instead of leaving the established flow alone"
+        );
+        pair.stop().await;
+
+        // A plane started now enforces the revoked list: no peer, no bytes.
+        pki.serve_crl = Some(pki.revoked_crl.clone());
+        let refused = simulated_pair_with(
+            "pki-live-restart",
+            Impairment::default(),
+            PairOptions {
+                pki: Some(&pki),
+                ..Default::default()
+            },
+        )
+        .await;
+        let payload = loss_payload(13, SIZE);
+        let mut buffer = vec![0_u8; 4096];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            refused.client.send(&payload).await.expect("send");
+            match tokio::time::timeout(Duration::from_millis(150), refused.client.recv(&mut buffer))
+                .await
+            {
+                Ok(Ok(read)) => {
+                    panic!("a restarted plane carried {read} bytes for a leaf its CRL revokes")
+                }
+                Ok(Err(error)) => panic!("client recv failed: {error}"),
+                Err(_) => {}
+            }
+        }
+        println!(
+            "UDP_SIM_REVOKED_RESTART refused_received={}",
+            refused.serve.received.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            refused.serve.received.load(Ordering::Relaxed),
+            0,
+            "the restarted plane read datagrams from a revoked client certificate"
+        );
+        assert!(
+            refused.peers.lock().expect("peers").is_empty(),
+            "the target saw a peer behind a revoked client certificate"
+        );
+        refused.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **SIMULATED.** A path that cannot carry QUIC's 1200-byte minimum at all, from the first packet:
     /// the plane must fail closed. No session may be established (the target must never see a peer),
     /// no datagram may come back, and the path must show that it discarded the handshake — a plane
