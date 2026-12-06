@@ -83,8 +83,14 @@ port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_PORT" || printf '%s' "$ABR
 api_port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_API_PORT" || printf '%s' "$ABROAD_API_PORT"; }
 side_dir() { printf '%s/%s' "$REMOTE_BASE" "$1"; }
 agent_state_dir() { printf '%s/agent-state-%s' "$REMOTE_BASE" "$1"; }
-tunnel_unit_for() { printf 'baft-tunnel@%s.service' "$INSTANCE"; }
-agent_unit_for() { printf 'baft-tunnel-agent@%s.service' "$INSTANCE"; }
+# Namespace the LAB's transient units AWAY from the product's unit template. The registered hosts have
+# the product installed, so /etc/systemd/system/baft-tunnel@.service exists and any name of the form
+# baft-tunnel@<instance>.service always resolves through that template: systemd reports it as loaded
+# and systemd-run refuses to create it (run 47713631059: load=loaded active=inactive
+# fragment=/etc/systemd/system/baft-tunnel@.service, on both hosts, for the whole 15 s wait). A name in
+# this harness's own namespace has no template behind it, so it can be created and released cleanly.
+tunnel_unit_for() { printf 'baft-thlab@%s.service' "$INSTANCE"; }
+agent_unit_for() { printf 'baft-thlab-agent@%s.service' "$INSTANCE"; }
 ABROAD_TUNNEL_UNIT="$(tunnel_unit_for abroad)"
 IRAN_TUNNEL_UNIT="$(tunnel_unit_for iran)"
 
@@ -142,7 +148,7 @@ cleanup() {
       if [[ "$side" == iran ]]; then
         ssh_host "$side" "if tc qdisc show dev lo | grep -q netem; then tc qdisc del dev lo root; fi" || true
       fi
-      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true"; then
+      if ! ssh_host "$side" "systemctl stop $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-thlab@*.service /run/systemd/transient/baft-thlab-agent@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-thlab@*.service.d /run/systemd/transient/baft-thlab-agent@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true"; then
         echo "could not stop LAB units on $side; temporary files were preserved" >&2
         rc=1
         continue
@@ -167,7 +173,7 @@ cleanup() {
         rc=1
         continue
       fi
-      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
+      if ! ssh_host "$side" "systemctl reset-failed $units 2>/dev/null || true; for u in $units; do u=\${u//\'/}; rm -f \"/run/systemd/transient/\$u\" 2>/dev/null || true; done; rm -f /run/systemd/transient/baft-thlab@*.service /run/systemd/transient/baft-thlab-agent@*.service 2>/dev/null || true; rm -rf /run/systemd/transient/baft-thlab@*.service.d /run/systemd/transient/baft-thlab-agent@*.service.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; rm -rf '$REMOTE_BASE'"; then
         echo "LAB cleanup incomplete on $side; temporary files were preserved" >&2
         rc=1
       fi
@@ -286,8 +292,8 @@ cleanup_stale_unit() {
     systemctl clean '$unit' 2>/dev/null || true
     rm -f '/run/systemd/transient/$unit' 2>/dev/null || true
     rmdir '/run/systemd/transient/$unit.d' 2>/dev/null || true
-    rm -f /run/systemd/transient/baft-tunnel@*.service 2>/dev/null || true
-    rm -rf /run/systemd/transient/baft-tunnel@*.service.d 2>/dev/null || true
+    rm -f /run/systemd/transient/baft-thlab@*.service /run/systemd/transient/baft-thlab-agent@*.service 2>/dev/null || true
+    rm -rf /run/systemd/transient/baft-thlab@*.service.d /run/systemd/transient/baft-thlab-agent@*.service.d 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
     load=\$(systemctl show -p LoadState --value '$unit' 2>/dev/null)
     active=\$(systemctl show -p ActiveState --value '$unit' 2>/dev/null)
