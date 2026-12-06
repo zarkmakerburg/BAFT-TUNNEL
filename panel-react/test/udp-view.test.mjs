@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { udpFailure, udpFailureText } from '../src/udp-view.mjs';
+import { udpFailure, udpFailureText, udpCounters, udpCounterNotApplicable, udpLimits } from '../src/udp-view.mjs';
 
 const source = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 
@@ -58,6 +58,45 @@ test('the Overview datagram card renders the Agent field, not a healthy-looking 
   assert.match(card, /t\('tier\.' \+ udpFail\.stage\)/, 'the stage must use the panel vocabulary');
   assert.match(card, /kinds?="bad"|kind="bad"/, 'a recorded failure must not render as a neutral pill');
   assert.match(card, /t\('ts\.nofail'\)/, 'a plane with no failure says so, rather than showing nothing');
+});
+
+test('udpCounters returns all published counters and preserves not_applicable', () => {
+  const c = udpCounters(HEALTHY);
+  assert.equal(c.received, 1);
+  assert.equal(c.replied, 1);
+  assert.equal(c.forwarded, 1);
+  assert.deepEqual(c.not_applicable, null);
+  const fc = udpCounters(FAILED);
+  assert.equal(fc.dropped_no_session, 1);
+  assert.equal(fc.received, 1);
+});
+
+test('udpCounters returns null for an unavailable plane', () => {
+  assert.equal(udpCounters({ available: false, state: 'unknown' }), null);
+  assert.equal(udpCounters(null), null);
+  assert.equal(udpCounters(undefined), null);
+});
+
+test('udpCounterNotApplicable reads the Agent list, never infers from mode', () => {
+  const u = { available: true, not_applicable: ['dropped_rate'] };
+  assert.equal(udpCounterNotApplicable(u, 'dropped_rate'), true);
+  assert.equal(udpCounterNotApplicable(u, 'dropped_malformed'), false);
+  assert.equal(udpCounterNotApplicable({ available: false }, 'dropped_rate'), false);
+});
+
+test('udpLimits returns mode, ceilings and session counts honestly', () => {
+  const l = udpLimits({ available: true, mode: 'forward', max_datagram_bytes: 1200, max_payload_bytes: 1181, sessions_active: 1, sessions_total: 3, last_activity_unix: 100 });
+  assert.equal(l.mode, 'forward');
+  assert.equal(l.max_datagram_bytes, 1200);
+  assert.equal(l.max_payload_bytes, 1181);
+  assert.equal(l.sessions_active, 1);
+  assert.equal(l.sessions_total, 3);
+  assert.equal(l.last_activity_unix, 100);
+});
+
+test('udpLimits returns null for an unavailable plane', () => {
+  assert.equal(udpLimits({ available: false }), null);
+  assert.equal(udpLimits(null), null);
 });
 
 test('the alerts channel repeats a recorded datagram failure', () => {
