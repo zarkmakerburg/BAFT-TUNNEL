@@ -46,7 +46,7 @@ jobs:
       - name: Run the Direct/TLS session cycle soak and prove it ran
         run: |
           set -o pipefail
-          cargo +1.88.0 test --locked --exact tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded -- --nocapture | tee direct-cycle.log
+          cargo +1.88.0 test --locked -- tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded --exact --nocapture | tee direct-cycle.log
           # `--exact` matching nothing still exits 0 in some cargo versions, and a renamed test would
           # otherwise leave the session-cycle resource bounds unexercised.
           grep -q 'tunnel::tests::direct_tls_sessions_repeatedly_established_and_dropped_stay_bounded ... ok' direct-cycle.log
