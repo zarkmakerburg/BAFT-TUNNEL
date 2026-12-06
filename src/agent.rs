@@ -825,6 +825,11 @@ const PANEL_ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../panel/i18n.js"),
     ),
     (
+        "/crl-contract.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../panel/crl-contract.js"),
+    ),
+    (
         "/charts.js",
         "text/javascript; charset=utf-8",
         include_str!("../panel/charts.js"),
@@ -6818,6 +6823,22 @@ mod tests {
             }
         }
         assert_eq!(call(None, "POST", "/", None, "").await.0, 404);
+        // Every local script the classic page loads must be embedded above: a module the agent does
+        // not serve would 404 under `script-src 'self'` and leave the panel half-initialised. This is
+        // how the generated severity module could have shipped "working" in QA and broken in the
+        // agent, where the QA server reads the file from disk and the agent serves PANEL_ASSETS.
+        for tag in include_str!("../panel/index.html")
+            .split("<script src=\"/")
+            .skip(1)
+        {
+            let name = tag.split('"').next().unwrap_or_default();
+            assert!(
+                PANEL_ASSETS
+                    .iter()
+                    .any(|(served, _, _)| *served == format!("/{name}").as_str()),
+                "panel/index.html loads /{name}, which the agent does not serve"
+            );
+        }
         // The React panel is the default at "/" and "/next"; the classic panel is the fallback at "/classic".
         for path in ["/", "/next", "/next/"] {
             let (code, out) = call(None, "GET", path, None, "").await;

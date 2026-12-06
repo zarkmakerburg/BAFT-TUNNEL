@@ -81,6 +81,15 @@ warnings. The mapping the panel must use for the agent's values is:
 renders with the warning glyph and the `sev.warning` label. A severity the mapping does not cover is
 never given a stronger visual than `warn`.
 
+Neither panel restates that mapping or those label keys. `scripts/panel-contract/generate.mjs` writes
+`panel/crl-contract.js` and `panel-react/src/crl-contract.generated.mjs` from this contract, and both
+panels read those generated modules, so changing the contract and regenerating is the only way to
+change what the panel shows. A stale or hand-edited generated module fails
+`node scripts/panel-contract/generate.mjs --check` (the `panel-ui` job) and
+`crl_contract::tests::the_panel_modules_are_generated_from_the_contract`. The generator also refuses a
+label key that `panel/i18n.js` does not translate in both languages, so the pill cannot fall back to a
+raw `sev.*` key.
+
 ## 6. The invariant
 
 **The panel renders the agent's values verbatim.** It shows `warnings[].severity` through the mapping
@@ -99,7 +108,10 @@ path is not a CRL-failure surface.
 | `crl_contract::tests::the_published_document_quotes_the_contract` | this document omitting a field name, a severity, a remedy text or a `severity` → `visual` mapping |
 | `crl_contract::tests::a_severity_or_remedy_the_contract_does_not_publish_is_rejected` | the validator accepting `fatal`, a hand-written next action, or `renew_soon` carrying `error` |
 | `agent::tests::a_refused_crl_matches_the_published_crl_failure_contract` | a real pair CA whose `ca.crl` is concatenated with itself producing a `crl_state`, `crl_error`, `crl_next`, warning id, severity, text or next that the contract does not describe; also drift injected into a copy of the real warning |
-| `scripts/panel-qa/crl-refused.js` (in the `panel-ui` job) | the panel rendering a cause or remedy that differs from the contract, a severity mapped to the wrong visual, or a missing/extra mapping |
+| `scripts/panel-qa/crl-refused.js` (in the `panel-ui` job) | the panel rendering a cause or remedy that differs from the contract, a severity mapped to the wrong visual, a pill label that is not the contract label translated, the page loading a generated module that is not the contract, or a missing/extra mapping |
+| `crl_contract::tests::the_panel_modules_are_generated_from_the_contract` | a generated panel module that no longer carries a published severity, visual mapping or label key |
+| `node scripts/panel-contract/generate.mjs --check` (in the `panel-ui` job) | a stale or hand-edited `panel/crl-contract.js`, `panel-react/src/crl-contract.generated.mjs` or its declarations |
+| `panel-react/test/warn-view.test.mjs` (in the `panel-react` job) | the React panel re-deriving a CRL warning the agent published, rendering a text or next that differs from the contract, or reading a severity map or label that is not the generated one |
 
 The emitter reads the same JSON at compile time, so the values cannot drift by editing Rust alone: the
 agent builds severity, id, text and remedy from the contract, and a state the contract does not cover

@@ -4488,6 +4488,12 @@ mod tests {
             stall_cycles += 1;
         }
 
+        // The last cycle retires a session, and the carrier counts a link as live until its socket
+        // closes, which can land just after the cycle the soak ends on. Measure the settle instead of
+        // one instant (`settled` exists for this), then read the resource counters and hold every
+        // property: a connection that never closes still fails, and so does a real descriptor or task
+        // leak — only the reading that catches sockets mid-close is gone.
+        let live_carriers = settled(|| rotating.link.live(), Duration::from_secs(10)).await;
         let fds = open_fds();
         let tasks = live_tasks();
         let rss = rss_kib();
@@ -4513,10 +4519,8 @@ mod tests {
             );
         }
         assert_eq!(
-            rotating.link.live(),
-            1,
-            "the rotating tunnel ended the soak with {} carrier connections",
-            rotating.link.live()
+            live_carriers, 1,
+            "the rotating tunnel ended the soak with {live_carriers} carrier connections"
         );
 
         rotating.stop().await;

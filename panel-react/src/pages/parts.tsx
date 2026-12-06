@@ -5,21 +5,23 @@ import { ago, fmtBytes, fmtDate, fmtNum, fmtTime, opLabel, tierKind, type Warnin
 import { Card, Empty, KV, Ltr, Pill } from '../components/ui';
 import { LineChart } from '../components/charts';
 import { totalOrNull } from '../series.mjs';
+import { warnLabel } from '../warn-view.mjs';
 
 export const nv = (lang: 'fa' | 'en', v: number | null | undefined): string => (v == null ? '—' : fmtNum(lang, v, 0));
 
 export function WarnList({ ws, onNavigate }: { ws: Warning[]; onNavigate?: () => void }) {
   const { t } = useApp();
   if (!ws.length) return <p className="muted">{t('ov.nowarn')}</p>;
-  const SEV = { bad: 'sev.error', warn: 'sev.warning', info: 'sev.info' } as const;
+  // The pill's label key is published in contracts/crl_failure_surface.json and generated into
+  // crl-contract.generated.mjs, so neither panel restates the severity wording.
   return (
     <ul className="list">
       {ws.map((w, i) => (
         <li key={i} className={`w-${w.sev}`}>
-          <div className="top"><Pill kind={w.sev}>{t(SEV[w.sev])}</Pill>{w.res && <strong><Ltr>{w.res}</Ltr></strong>}</div>
+          <div className="top"><Pill kind={w.sev}>{t(warnLabel(w.sev))}</Pill>{w.res && <strong><Ltr>{w.res}</Ltr></strong>}</div>
           <div>{w.text}</div>
           <div className="sub">{w.next}</div>
-          <a className="more-link" href={w.href} onClick={onNavigate}>{t('ui.details')}</a>
+          {w.href && <a className="more-link" href={w.href} onClick={onNavigate}>{t('ui.details')}</a>}
         </li>
       ))}
     </ul>
