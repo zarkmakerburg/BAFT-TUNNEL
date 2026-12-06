@@ -76,6 +76,9 @@ pub struct Finding {
     pub seconds: Option<i64>,
     pub level: Level,
     pub detail: String,
+    /// The agent's own remedy for an unreadable CRL (`crl_next`), printed instead of this command's
+    /// generic advice when it is published. None for every other state and component.
+    pub published_next: Option<String>,
 }
 
 /// The agent's state string, ranked for presentation. This is the only place the command interprets
@@ -94,13 +97,21 @@ fn component(security: &Value, name: &'static str, field: &'static str) -> Findi
     let state = published.unwrap_or("unknown").to_string();
     let level = level_of(&state);
     let seconds = security[format!("{name}_seconds_remaining")].as_i64();
-    let detail = match published {
-        Some(_) => String::new(),
-        None => format!(
+    // The agent explains a CRL it could not read (`crl_error`/`crl_next`); a state it published as
+    // `unknown` therefore has a cause, and the operator gets it instead of "not reported".
+    let reason = security[format!("{name}_error")].as_str();
+    let detail = match (published, reason) {
+        (Some(_), Some(reason)) => reason.to_string(),
+        (Some(_), None) => String::new(),
+        (None, _) => format!(
             "the agent did not report {field} (an agent older than this command does not publish it); \
              nothing is claimed about this component"
         ),
     };
+    let published_next = (name == "crl")
+        .then(|| security["crl_next"].as_str())
+        .flatten()
+        .map(str::to_string);
     Finding {
         component: name,
         field,
@@ -108,6 +119,7 @@ fn component(security: &Value, name: &'static str, field: &'static str) -> Findi
         seconds,
         level,
         detail,
+        published_next,
     }
 }
 
@@ -138,6 +150,9 @@ fn seconds_text(seconds: Option<i64>) -> String {
 }
 
 fn next_step(f: &Finding) -> Option<String> {
+    if let Some(published) = &f.published_next {
+        return Some(published.clone());
+    }
     match (f.component, f.level) {
         ("certificate", Level::Action) => Some(
             "renew this node's certificate and install it before the next session; an expired one \
@@ -287,6 +302,51 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("crl: ok (2592000 s remaining)"), "{text}");
+    }
+
+    /// A CRL the agent could not read is published as `unknown` **with** the cause and the agent's
+    /// own remedy. Without this the terminal told an operator "make the CRL readable" while the
+    /// tunnel was refusing every connection and the agent already knew why (a bundle with two lists
+    /// from one issuer, for instance). The state and the ranking stay the agent's.
+    #[test]
+    fn a_refused_crl_prints_the_agents_reason_and_remedy_instead_of_a_generic_line() {
+        let security = json!({
+            "engine": "tcp-tls", "tls": true,
+            "certificate_state": "ok", "certificate_seconds_remaining": 7_775_999,
+            "crl_state": "unknown", "crl_seconds_remaining": null,
+            "crl_error": "certificate revocation list file /etc/baft-tunnel/ca.crl has two CRLs \
+                          from the same issuer (CN=baft-ca): a verifier keeps one list per issuer",
+            "crl_next": "replace the CRL file with one list per issuer",
+        });
+        let (level, findings) = verdict(&security);
+        assert_eq!(
+            level,
+            Level::Unknown,
+            "the agent's state is still the agent's"
+        );
+        assert_eq!(level.exit_code(), 2);
+        let crl = findings
+            .iter()
+            .find(|f| f.component == "crl")
+            .expect("a crl finding");
+        assert!(
+            crl.detail.contains("two CRLs from the same issuer"),
+            "the cause must be printed, got {:?}",
+            crl.detail
+        );
+        let text = render(&security, level, &findings);
+        assert!(
+            text.contains("two CRLs from the same issuer"),
+            "the rendered text must carry the reason: {text}"
+        );
+        assert!(
+            text.contains("next: replace the CRL file with one list per issuer"),
+            "the agent's remedy must win over this command's generic advice: {text}"
+        );
+        assert!(
+            !text.contains("make the CRL readable by the agent"),
+            "the generic advice must not stand in when the agent published one: {text}"
+        );
     }
 
     #[test]
