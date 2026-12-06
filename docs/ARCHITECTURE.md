@@ -1,6 +1,6 @@
 # BAFT-TUNNEL Architecture
 
-**Verified implementation snapshot:** 4 December 2026, `main` `0913c1ff8d7a44fef41314e62889932e2d1b89f1` (see [M06_AUDIT_2026-12-03.md](M06_AUDIT_2026-12-03.md) for the per-area audit behind this text). This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work. Latest release is `v0.5.0`; the last release that claims Stable maturity is `v0.3.1`.
+**Verified implementation snapshot:** 6 December 2026, `main` `0f77f0da3e1ab92fbec158dce661bc5e2101168f` (see [M06_AUDIT_2026-12-03.md](M06_AUDIT_2026-12-03.md) for the per-area audit behind this text). This document describes the implemented local product, not the aspirational multi-node architecture. See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and the ADRs for gated future work. Latest release is `v0.5.0`; the last release that claims Stable maturity is `v0.3.1`.
 
 ## Product boundary
 
@@ -26,7 +26,7 @@ Topology selection does not change cryptographic policy. `noise-tcp` Reverse is 
 
 ## Trust and data plane
 
-For `tcp-tls`, both peers use TLS 1.3 mutual authentication. Peer validation binds the certificate chain, issuing-CA CRL, configured SHA-256 peer pin(s), and the expected URI SAN node identity. CRL status fails closed when missing, malformed, expired, or unverifiable. During a controlled CA rollover, the trust bundle may contain multiple CA certificates with one CRL per CA, and the peer may accept up to two distinct pins. The offline CA private key remains outside the nodes; CRL push is an operator-initiated SSH workflow.
+For `tcp-tls`, both peers use TLS 1.3 mutual authentication. Peer validation binds the certificate chain, issuing-CA CRL, configured SHA-256 peer pin(s), and the expected URI SAN node identity. CRL status fails closed when missing, malformed, expired, or unverifiable. A CRL bundle holding two lists from the same issuer is refused (the carriers keep one CRL per issuer; a merged list cannot be produced without the CA key, so refusing is the only sound answer), while a bundle with one list per distinct CA still loads. During a controlled CA rollover, the trust bundle may contain multiple CA certificates with one CRL per CA, and the peer may accept up to two distinct pins. The offline CA private key remains outside the nodes; CRL push is an operator-initiated SSH workflow. Both panels render a refused CRL verbatim from the Agent's `crl_error` and `crl_next` fields (see [CRL_FAILURE_OPERATOR_CONTRACT.md](CRL_FAILURE_OPERATOR_CONTRACT.md)); the severity→visual mapping and pill labels are generated from `contracts/crl_failure_surface.json`.
 
 After TLS authentication, a bounded versioned stream-open authorization frame binds the tunnel ID, direction and allowed capability before the fixed local destination is connected. A remote peer cannot choose an arbitrary destination or cause DNS resolution. TLS 1.3 early data is disabled. No plaintext or legacy-TLS fallback exists.
 

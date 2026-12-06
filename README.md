@@ -33,7 +33,7 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 
 ## Project status
 
-<sub>Updated: 29 November 2026 · source baseline: `main` at the `v0.5.0` tag · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+<sub>Updated: 6 December 2026 · source baseline: `main` at `0f77f0da` (PR #679 squash merge) · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
 
 > **`v0.5.0` released 29 November 2026 (annotated tag on `aa6cb43`, latest, not a prerelease); the datagram
 > plane is Preview and the product is not production-ready.** Its one product change is that the opt-in UDP
