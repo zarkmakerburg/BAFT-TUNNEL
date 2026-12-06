@@ -71,7 +71,18 @@
      seconds, so the local derivation below produced no warning at all for the case where every new
      connection is refused, and its own thresholds could disagree with GET /v1/security. The local
      derivation stays only for an agent that does not publish a list. */
-  var WARN_SEV = { error: 'bad', bad: 'bad', warning: 'warn', warn: 'warn', info: 'info' };
+  /* The agent severity -> panel visual map and the pill label keys are published in
+     contracts/crl_failure_surface.json and generated into panel/crl-contract.js, so this file holds no
+     mapping of its own: changing the contract and regenerating changes the panel, and `--check` fails
+     if the generated module is stale. A missing module is a build error, not a silently blank pill. */
+  var CONTRACT = window.BAFT_CRL_CONTRACT;
+  if (!CONTRACT) { throw new Error('panel/crl-contract.js is missing: run node scripts/panel-contract/generate.mjs'); }
+  var WARN_SEV = (function () {
+    var map = {};
+    CONTRACT.panelOnly.forEach(function (own) { map[own] = own; });
+    CONTRACT.severities.forEach(function (severity) { map[severity] = CONTRACT.severityMap[severity]; });
+    return map;
+  })();
   U.agentWarnings = function (d) {
     var list = (d.status || {}).warnings;
     if (Object.prototype.toString.call(list) !== '[object Array]') { return null; }
@@ -110,11 +121,11 @@
     if (d.meta && d.meta.audit === 'unavailable') { out.push({ sev: 'info', res: 'Agent', text: t('warn.audit'), next: t('warn.audit.next'), href: '#/agent' }); }
     return out;
   };
-  var SEV = { bad: 'sev.error', warn: 'sev.warning', info: 'sev.info' };
+  var SEV = CONTRACT.severityLabels;
   U.warnList = function (ws, onNavigate) {
     if (!ws.length) { return h('p', { class: 'muted', text: t('ov.nowarn') }); }
     return h('ul', { class: 'warns' }, ws.map(function (w) {
-      return h('li', { class: 'w-' + w.sev }, h('div', { class: 'top' }, U.pill(w.sev === 'bad' ? 'bad' : w.sev === 'warn' ? 'warn' : 'info', t(SEV[w.sev])), w.res ? h('strong', null, BAFT.ltr(w.res)) : null),
+      return h('li', { class: 'w-' + w.sev }, h('div', { class: 'top' }, U.pill(w.sev, t(SEV[w.sev])), w.res ? h('strong', null, BAFT.ltr(w.res)) : null),
         h('div', { text: w.text }), h('div', { class: 'sub', text: w.next }),
         w.href ? h('a', { class: 'more-link', href: w.href, onclick: onNavigate || null }, t('ui.details'), BAFT.icon('chevron', 'flip')) : null);
     }));

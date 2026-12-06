@@ -12,11 +12,21 @@ const { chromium } = require('playwright');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const PANEL = path.join(ROOT, 'panel');
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'crl-refused.json'), 'utf8'));
 const CONTRACT = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts', 'crl_failure_surface.json'), 'utf8'));
+// The panel's severity map and pill labels are generated from the contract, not written in the panel.
+// Load the same files the page loads, so a hand-edited or stale generated module fails here by name.
+const loadScript = (file, name) => {
+  const sandbox = { window: {} };
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: name });
+  return sandbox.window;
+};
+const PANEL_CONTRACT = loadScript(path.join(PANEL, 'crl-contract.js'), 'panel/crl-contract.js').BAFT_CRL_CONTRACT;
+const DICT = loadScript(path.join(PANEL, 'i18n.js'), 'panel/i18n.js').BAFT_I18N;
 const results = [];
 const ok = (name, pass, detail = '') => results.push({ name, pass: !!pass, detail });
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -89,6 +99,19 @@ function documents(scenario, severity) {
   ok('fixture: crl_error is one line and names the file',
     FIXTURE.refused.crl_error.split('\n').length === 1 && /ca\.crl/.test(FIXTURE.refused.crl_error));
 
+  // The panel carries no mapping of its own: the module it loads at runtime is the contract's.
+  ok('panel: the generated module carries the contract severity map',
+    JSON.stringify(PANEL_CONTRACT && PANEL_CONTRACT.severityMap) === JSON.stringify(CONTRACT.panel.severity_map),
+    JSON.stringify(PANEL_CONTRACT && PANEL_CONTRACT.severityMap));
+  ok('panel: the generated module carries the contract label keys',
+    JSON.stringify(PANEL_CONTRACT && PANEL_CONTRACT.severityLabels) === JSON.stringify(CONTRACT.panel.severity_labels),
+    JSON.stringify(PANEL_CONTRACT && PANEL_CONTRACT.severityLabels));
+  ok('panel: the generated module lists exactly the contract severities',
+    JSON.stringify(PANEL_CONTRACT && PANEL_CONTRACT.severities) === JSON.stringify(CONTRACT.warning.severity_values));
+  ok('panel: the generated module names the source of truth',
+    !!PANEL_CONTRACT && PANEL_CONTRACT.source === 'contracts/crl_failure_surface.json',
+    PANEL_CONTRACT && PANEL_CONTRACT.source);
+
   const server = serve();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -138,6 +161,12 @@ function documents(scenario, severity) {
         await page.waitForSelector('.shell');
         await page.waitForSelector('#main .warns, #main .card');
         await page.waitForTimeout(150);
+        // What the browser actually loaded: the generated module, not a table in ui.js.
+        const loaded = await page.evaluate(() => window.BAFT_CRL_CONTRACT || null);
+        ok(tag + ' the page loaded the generated contract module',
+          !!loaded && JSON.stringify(loaded.severityMap) === JSON.stringify(CONTRACT.panel.severity_map)
+            && JSON.stringify(loaded.severityLabels) === JSON.stringify(CONTRACT.panel.severity_labels),
+          JSON.stringify(loaded && loaded.severityMap));
         const overview = await mainText();
         if (severityCase) {
           // The contract fixes the visual for every severity the agent may emit.
@@ -149,6 +178,13 @@ function documents(scenario, severity) {
           const pill = await page.locator('#main li.w-' + visual + ' .badge.' + visual).first().innerText().catch(() => '');
           ok(tag + ' the mapped severity carries a translated label',
             pill.trim().length > 0 && !/^sev\./.test(pill.trim()), pill);
+          // And that label is the contract's key, translated — not a string the panel chose.
+          // The badge is the glyph plus the label (the glyph is aria-hidden, so the word is the text).
+          const expectedLabel = DICT[lang] && DICT[lang][CONTRACT.panel.severity_labels[visual]];
+          const word = pill.trim().split(/\s+/).pop();
+          ok(tag + ' the pill text is the contract label for this severity',
+            !!expectedLabel && word === expectedLabel,
+            'expected "' + expectedLabel + '" got "' + pill.trim() + '"');
           ok(tag + ' the agent warning text is still shown for this severity',
             overview.includes(FIXTURE.refused.warning.text));
         } else if (kind === 'refused') {

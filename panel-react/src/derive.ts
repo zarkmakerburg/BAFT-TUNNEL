@@ -3,6 +3,7 @@
 import type { Loaded } from './api';
 import type { Lang, Vars } from './i18n';
 import { udpFailure } from './udp-view.mjs';
+import { agentWarnings } from './warn-view.mjs';
 
 export type Kind = 'ok' | 'warn' | 'bad' | 'unknown' | 'info';
 export type TFn = (key: string, vars?: Vars) => string;
@@ -89,7 +90,7 @@ export function ago(lang: Lang, t: TFn, sec: number | null | undefined): string 
   return d < 60 ? rtf.format(-d, 'second') : d < 3600 ? rtf.format(-Math.round(d / 60), 'minute') : d < 172800 ? rtf.format(-Math.round(d / 3600), 'hour') : rtf.format(-Math.round(d / 86400), 'day');
 }
 
-export interface Warning { sev: 'bad' | 'warn' | 'info'; res?: string; text: string; next: string; href: string }
+export interface Warning { sev: 'bad' | 'warn' | 'info'; res?: string; text: string; next: string; href?: string }
 
 /** Warnings come only from real data; each has severity, affected resource, reason and a next step. */
 export function warnings(d: Loaded, lang: Lang, t: TFn): Warning[] {
@@ -99,13 +100,21 @@ export function warnings(d: Loaded, lang: Lang, t: TFn): Warning[] {
   const sec = d.security ?? {};
   const out: Warning[] = [];
   if (!s.listener_accepting) out.push({ sev: 'bad', res: c.tunnel_id, text: t('warn.listener', { t: c.tunnel_id ?? '—' }), next: t('warn.listener.next'), href: '#/tunnels' });
-  if (sec.tls) {
+  // The agent decides CRL and certificate state and publishes its own warnings in GET /v1/status.
+  // Render those as written: a refused CRL has no remaining seconds, so the local derivation below
+  // produced no warning at all for the case where every new connection is refused, and its own
+  // thresholds could disagree with GET /v1/security. The local derivation stays only for an agent that
+  // publishes no list; the severity map and the pill label keys come from the generated contract.
+  const decided = agentWarnings(s, t);
+  if (decided) {
+    out.push(...decided);
+  } else if (sec.tls) {
     const cs = sec.certificate_seconds_remaining;
     const ls = sec.crl_seconds_remaining;
     if (cs != null && cs < 30 * 86400) out.push({ sev: cs < 7 * 86400 ? 'bad' : 'warn', res: t('servers.this'), text: t('warn.cert'), next: t('warn.cert.next'), href: '#/servers' });
     if (ls != null && ls < 7 * 86400) out.push({ sev: ls < 3 * 86400 ? 'bad' : 'warn', res: 'CRL', text: t(ls <= 0 ? 'warn.crl.expired' : 'warn.crl'), next: t('warn.crl.next'), href: '#/servers' });
-    if (c.peer_certificate_pin_configured === false) out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.pin'), next: t('warn.pin.next'), href: '#/servers' });
   }
+  if (sec.tls && c.peer_certificate_pin_configured === false) out.push({ sev: 'warn', res: c.tunnel_id, text: t('warn.pin'), next: t('warn.pin.next'), href: '#/servers' });
   const up = d.update;
   if (up && (up.state === 'update_available' || up.state === 'unknown_installed') && up.latest_tag) {
     out.push({ sev: 'warn', res: t('warn.update.res'), text: t(up.state === 'update_available' ? 'warn.update' : 'warn.update.unknown', { v: up.latest_tag, c: up.installed }), next: t('warn.update.next', { cmd: up.command ?? '' }), href: '#/settings' });
