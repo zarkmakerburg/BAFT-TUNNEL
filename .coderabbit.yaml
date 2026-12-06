@@ -1,0 +1,107 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# BAFT-TUNNEL project-specific CodeRabbit review policy.
+# Rust core only. CAP_NET_ADMIN, automatic firewall changes, fake/simulated LAB
+# evidence, hidden fallbacks and undocumented behavior are prohibited.
+
+language: en-US
+tone_instructions: >
+  Review as an independent external code reviewer for a Rust tunnel product.
+  Be precise, security-focused and evidence-driven. Prefer concrete findings
+  with file, function, line, severity, reproducibility and required remediation.
+early_access: false
+inheritance: false
+
+reviews:
+  profile: assertive
+  request_changes_workflow: true
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  path_filters:
+    - "!target/**"
+    - "!**/Cargo.lock"
+    - "!**/*.lock"
+    - "!fuzz/corpus/**"
+  path_instructions:
+    - path: "**/*.rs"
+      instructions: |
+        Rust correctness, concurrency, memory safety and error handling:
+        - Check ownership, borrowing, lifetimes, Send/Sync, async cancellation,
+          mutex poisoning, lock ordering and shared-state races.
+        - Reject unwrap/expect/panic on untrusted input, unchecked indexing,
+          integer overflow, unsafe blocks without justification, and ignored
+          Result/JoinHandle values.
+        - Verify error propagation preserves context, no silent fallbacks, no
+          hidden retries/timeouts, and no partial state after failure.
+        - Check TLS 1.3/mTLS certificate validation, hostname verification,
+          certificate revocation/CRL handling, session lifecycle, replay
+          protection, nonce/sequence handling and authenticated encryption.
+        - For UDP datagram plane: Direct only; default disabled; NAT rebinding,
+          MTU/PMTU, fragmentation, loss, jitter, replay window, ordering and
+          backpressure behavior must be explicit and tested.
+        - Ensure no CAP_NET_ADMIN, no firewall rule mutation, no route/sysctl
+          changes, and no production-host or secret-management authority.
+    - path: "src/**"
+      instructions: |
+        Architecture and ADR compliance:
+        - Preserve Rust as the core; Go must not enter the core.
+        - Flag regressions, behavior changes without tests, and public API
+          changes without compatibility notes.
+        - Require acceptance criteria, evidence level and cleanup for LAB-facing
+          changes.
+        - Flag fake, mocked or simulated evidence presented as real LAB results.
+          Real LAB evidence must include PR number, exact head SHA, workflow run
+          and job IDs, UTC timestamps, host inventory, digest comparison and
+          cleanup status.
+    - path: "panel-react/**"
+      instructions: |
+        React/API-to-UI panel:
+        - Check API-to-UI data flow, stale state, error handling, loading and
+          empty states, and no fabricated status values.
+        - Verify loopback restrictions, bearer-token handling, secret redaction,
+          origin checks and no client-side authority over host state.
+        - Ensure diagnostics honestly report Unknown/not applicable instead of
+          inferring success.
+    - path: "scripts/**"
+      instructions: |
+        Installer, signatures, checksums, upgrades, rollback and uninstall:
+        - Verify checksums, signatures, trust roots, offline verification,
+          version pinning, rollback safety and uninstall cleanup.
+        - Flag shell injection, unquoted variables, unsafe temp files, missing
+          set -euo pipefail where appropriate, and destructive commands.
+        - Ubuntu 22.04 compatibility: glibc floor, tool availability and no
+          distribution-specific assumptions beyond supported targets.
+    - path: "lab/**"
+      instructions: |
+        Real-host LAB harness:
+        - Read-only inventory must remain read-only; no state-changing host
+          commands, no firewall/route/sysctl mutation, no reboot.
+        - Require pinned host keys, shared concurrency, guaranteed cleanup and
+          deterministic artifacts.
+        - Distinguish CI, local test, mock, simulation and real two-host LAB
+          evidence; never accept simulation as real LAB proof.
+    - path: "docs/**"
+      instructions: |
+        Documentation and ADRs:
+        - Check consistency with MERGE_POLICY, RELEASE, LAB_AGENT_ACCESS and
+          S5 evidence. Flag unsupported production-ready or Stable claims.
+        - Ensure known issues, residual risks and gate status remain accurate.
+    - path: "**/*"
+      instructions: |
+        General review:
+        - Check regressions, missing tests, insecure defaults, secret leakage,
+          logging of sensitive data and unsafe deserialization.
+        - Verify no bypass of required checks, no dismissal of findings and no
+          auto-merge/release/deploy/tag authority.
+        - Classify every finding by severity, affected component,
+          reproducibility and required remediation.
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+
+chat:
+  auto_reply: true
