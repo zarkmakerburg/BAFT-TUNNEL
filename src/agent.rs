@@ -3506,20 +3506,41 @@ fn history(ctx: &Ctx) -> Value {
 }
 
 /// Certificate and CRL lifetime, when the engine uses them. Values are seconds (negative = expired).
+/// A CRL file the engine will not load (unparseable, expired-list rules, or a bundle with two lists
+/// from one issuer) publishes its reason as `crl_error`, because `crl_state: unknown` alone cannot
+/// tell an operator "no CRL here" from "this file is refused and every new connection is refused".
 fn security(config: &RuntimeConfig) -> Value {
     let Some((crl, cert)) = config.tls_files() else {
         return json!({"engine": config.engine_name(), "tls": false});
     };
-    let crl_remaining = crate::tls::crl_seconds_remaining(crl).ok();
+    let (crl_remaining, crl_error) = crl_reading(crl);
     let cert_remaining = crate::tls::certificate_seconds_remaining(cert).ok();
     json!({
         "engine": config.engine_name(),
         "tls": true,
         "crl_seconds_remaining": crl_remaining,
         "crl_state": crl_state(crl_remaining),
+        "crl_error": crl_error,
+        "crl_next": crl_error.as_ref().map(|_| crl_remedy(&crl_error)),
         "certificate_seconds_remaining": cert_remaining,
         "certificate_state": certificate_state(cert_remaining),
     })
+}
+
+/// The CRL lifetime the agent can read, or the reason it cannot: the same `tls::revocation_lists`
+/// path the carriers use, so a file they refuse is named here with their reason instead of reading
+/// as a bare `unknown`.
+fn crl_reading(crl: &std::path::Path) -> (Option<i64>, Option<String>) {
+    match crate::tls::crl_seconds_remaining(crl) {
+        Ok(remaining) => (Some(remaining), None),
+        Err(error) => {
+            let reason = format!("{error:#}");
+            // A multi-line chain would be unreadable in a status document; the first line names the
+            // file and the cause, which is what the operator needs to act on.
+            let first = reason.lines().next().unwrap_or("").trim().to_string();
+            (None, Some(first))
+        }
+    }
 }
 
 /// `expired`: peers refuse every connection now. `renew_now`: under 72 h, the point where
@@ -4190,20 +4211,35 @@ fn status_warnings(config: &RuntimeConfig) -> Value {
 }
 
 fn crl_warning(crl: &std::path::Path) -> Option<Value> {
-    let remaining = crate::tls::crl_seconds_remaining(crl).ok();
+    let (remaining, error) = crl_reading(crl);
     let state = crl_state(remaining);
+    // An unreadable CRL is not a hint: the carriers build their verifier from this file, so while it
+    // does not load every new connection is refused. Say that, and say why — "the lifetime could not
+    // be read" left an operator with a warning and no cause, which is exactly the case a refused
+    // bundle puts them in.
     let (severity, text) = match state {
         "ok" => return None,
         "expired" => (
             "error",
-            "the CRL has expired; peers refuse every connection until a renewed CRL is installed",
+            "the CRL has expired; peers refuse every connection until a renewed CRL is installed"
+                .to_string(),
         ),
         "renew_now" => (
             "error",
-            "the CRL expires in under 72 hours; push-crl.sh will refuse it, renew it now",
+            "the CRL expires in under 72 hours; push-crl.sh will refuse it, renew it now"
+                .to_string(),
         ),
-        "renew_soon" => ("warning", "the CRL expires in under 7 days"),
-        _ => ("warning", "the CRL lifetime could not be read"),
+        "renew_soon" => ("warning", "the CRL expires in under 7 days".to_string()),
+        _ => (
+            "error",
+            match &error {
+                Some(reason) => format!(
+                    "the CRL file cannot be used, so this node refuses every new connection: {reason}"
+                ),
+                None => "the CRL file cannot be read, so this node refuses every new connection"
+                    .to_string(),
+            },
+        ),
     };
     Some(json!({
         "id": "crl",
@@ -4211,8 +4247,22 @@ fn crl_warning(crl: &std::path::Path) -> Option<Value> {
         "severity": severity,
         "seconds_remaining": remaining,
         "text": text,
-        "next": "run baft-pki.sh renew-crl on the offline CA, check it with crl-status.sh, then distribute it with push-crl.sh",
+        "next": crl_remedy(&error),
     }))
+}
+
+/// What to do about a CRL the agent could not read. The remedy depends on the cause: a
+/// duplicate-issuer bundle is a shape, not a stale file, and renewing it would reproduce the same
+/// bundle. Published once so the status warning and `GET /v1/security` cannot disagree.
+fn crl_remedy(error: &Option<String>) -> &'static str {
+    match error {
+        Some(reason) if reason.contains("two CRLs from the same issuer") => {
+            "replace the CRL file with one list per issuer (scripts/pki/apply-crl.sh already rejects a bundle with two lists from one issuer), then confirm with crl-status.sh"
+        }
+        _ => {
+            "run baft-pki.sh renew-crl on the offline CA, check it with crl-status.sh, then distribute it with push-crl.sh"
+        }
+    }
 }
 
 fn unix_now() -> u64 {
@@ -7606,6 +7656,97 @@ mod tests {
         assert_eq!(get_json(&bare, "/v1/audit").await.0, 404);
         let unauth = route("GET /v1/history HTTP/1.1\r\n\r\n", b"", &bare).await;
         assert_eq!(unauth.0, 401);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A CRL the carriers will not load is not a quiet `unknown`: they build their verifier from that
+    /// file, so every new connection is refused until it is fixed. Both read surfaces must say so and
+    /// name the cause — the duplicate-issuer bundle the loader now refuses is the case that made the
+    /// old "the CRL lifetime could not be read / renew it" text actively misleading, because renewing
+    /// reproduces the same bundle.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_unusable_crl_is_reported_with_its_reason_not_a_bare_unknown() {
+        let dir = state_dir("crl-reason");
+        let ca_dir = dir.join("pair-ca");
+        crate::pair_ca::create(
+            &ca_dir,
+            "baft crl-reason CA",
+            &[
+                crate::pair_ca::Member {
+                    node_id: "node-a".into(),
+                    san: "DNS:node-a.test".into(),
+                },
+                crate::pair_ca::Member {
+                    node_id: "node-b".into(),
+                    san: "DNS:node-b.test".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let crl = ca_dir.join("ca.crl");
+        let cert = ca_dir.join("ca.crt");
+        let config = || {
+            serde_json::from_value::<RuntimeConfig>(json!({
+                "mode": "forward", "listen": "127.0.0.1:1", "remote": "192.0.2.1:8443",
+                "server_name": "x", "local_id": "a", "peer_id": "b", "tunnel_id": "t",
+                "direction": "direct", "peer_fingerprint": "00", "key": "/secret/key.pem",
+                "cert": cert, "crl": crl
+            }))
+            .unwrap()
+        };
+
+        // Control: the same paths with a readable list report a state and no reason at all.
+        let readable = security(&config());
+        assert_eq!(readable["crl_state"], "ok", "{readable}");
+        assert!(readable["crl_error"].is_null(), "{readable}");
+        assert!(readable["crl_next"].is_null(), "{readable}");
+        assert_eq!(
+            status_warnings(&config()).as_array().unwrap().len(),
+            0,
+            "a readable CRL and a valid certificate must not raise a warning"
+        );
+
+        // The shape the loader refuses: two lists from one issuer, concatenated.
+        let one = std::fs::read_to_string(&crl).unwrap();
+        std::fs::write(&crl, format!("{one}{one}")).unwrap();
+
+        let body = security(&config());
+        assert_eq!(body["crl_state"], "unknown", "{body}");
+        assert!(body["crl_seconds_remaining"].is_null(), "{body}");
+        let reason = body["crl_error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a refused CRL must publish its reason, got {body}"));
+        assert!(
+            reason.contains("two CRLs from the same issuer"),
+            "the reason must name the cause: {reason}"
+        );
+        assert!(
+            body["crl_next"]
+                .as_str()
+                .unwrap_or("")
+                .contains("one list per issuer"),
+            "the remedy must fit a bundle, not a renewal: {body}"
+        );
+
+        let warnings = status_warnings(&config());
+        let first = &warnings[0];
+        assert_eq!(first["id"], "crl", "{warnings}");
+        assert_eq!(first["state"], "unknown", "{warnings}");
+        assert_eq!(
+            first["severity"], "error",
+            "a node that refuses every connection cannot report this as a warning: {warnings}"
+        );
+        let text = first["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("refuses every new connection") && text.contains("same issuer"),
+            "the warning must say what is happening and why: {text}"
+        );
+        assert_eq!(
+            first["next"].as_str(),
+            body["crl_next"].as_str(),
+            "the warning and /v1/security must not give different remedies"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
