@@ -585,8 +585,14 @@ RELAY_CUTS="$(printf '%s\n' "$RELAY_LOG" | grep -Ec 'RELAY_CUT number=[0-9]+ con
 (( RELAY_CUTS >= 2 )) || { echo "relay cut evidence insufficient: $RELAY_CUTS cuts with live connections" >&2; exit 1; }
 FWD_LOG="$(ssh_host iran "journalctl --no-pager -u '$IRAN_TUNNEL_UNIT' -o cat 2>/dev/null || true")"
 printf '%s\n' "$FWD_LOG" | grep -E 'session resumed|resume failed|tunnel session lost' || true
-RESUME_EVENTS="$(printf '%s\n' "$FWD_LOG" | grep -Ec '^session resumed: [1-9][0-9]* streams continued' || true)"
+# Every cut must produce a resumed session, but a resume that lands between payload writes legitimately
+# continues 0 streams (chaos run 47728292163: cut 1 -> "0 streams continued", cut 2 -> "1 streams
+# continued"). That is a resume of the authenticated session, not a redial, so count it; require that
+# at least one resume actually carried a stream, and leave byte-exactness to the payload digest above.
+RESUME_EVENTS="$(printf '%s\n' "$FWD_LOG" | grep -Ec '^session resumed: [0-9]+ streams continued' || true)"
+RESUME_STREAMS="$(printf '%s\n' "$FWD_LOG" | sed -nE 's/^session resumed: ([0-9]+) streams continued.*/\1/p' | sort -n | tail -n1 || true)"
 (( RESUME_EVENTS >= 2 )) || { echo "resume evidence insufficient: $RESUME_EVENTS resumed sessions" >&2; exit 1; }
+(( ${RESUME_STREAMS:-0} >= 1 )) || { echo "no resumed session carried a stream: max=$RESUME_STREAMS" >&2; exit 1; }
 
 # No restarts, same PIDs, flat descriptor counts once the transfer is done.
 sleep 5
@@ -600,5 +606,5 @@ IRAN_FD_AFTER="$(fd_count iran "$IRAN_PID_AFTER")"; ABROAD_FD_AFTER="$(fd_count 
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "RES_ACCEPTANCE=PASS sha256_equal=1 cuts=$RELAY_CUTS resumed_sessions=$RESUME_EVENTS restarts=0 fd_iran=$IRAN_FD_BEFORE/$IRAN_FD_AFTER fd_abroad=$ABROAD_FD_BEFORE/$ABROAD_FD_AFTER"
-echo "RES_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 size_mib=$SIZE_MIB payload_sha256=$CHAOS_SHA cuts=$RELAY_CUTS resumed_sessions=$RESUME_EVENTS"
+echo "RES_ACCEPTANCE=PASS sha256_equal=1 cuts=$RELAY_CUTS resumed_sessions=$RESUME_EVENTS resumed_streams=$RESUME_STREAMS restarts=0 fd_iran=$IRAN_FD_BEFORE/$IRAN_FD_AFTER fd_abroad=$ABROAD_FD_BEFORE/$ABROAD_FD_AFTER"
+echo "RES_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 size_mib=$SIZE_MIB payload_sha256=$CHAOS_SHA cuts=$RELAY_CUTS resumed_sessions=$RESUME_EVENTS resumed_streams=$RESUME_STREAMS"

@@ -17,6 +17,10 @@ grep -Fq 'RES_REMOTE_BINARY_VERIFIED' "$harness"
 grep -Fq '"protocol_version": 3' "$harness"
 grep -Fq '(( RELAY_CUTS >= 2 ))' "$harness"
 grep -Fq '(( RESUME_EVENTS >= 2 ))' "$harness"
+# A resume that lands between payload writes continues 0 streams; that is still a resume.
+grep -Fq 'session resumed: [0-9]+ streams continued' "$harness"
+grep -Fq '(( ${RESUME_STREAMS:-0} >= 1 ))' "$harness"
+grep -Fq 'resumed_streams=$RESUME_STREAMS' "$harness"
 grep -Fq 'a tunnel service restarted during the chaos run' "$harness"
 grep -Fq 'RES_ACCEPTANCE=PASS sha256_equal=1' "$harness"
 # Transient unit names must not live in the product's unit-template namespace (see PR #697).
