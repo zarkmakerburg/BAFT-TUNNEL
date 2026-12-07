@@ -25,6 +25,13 @@ if grep -Fq "printf 'baft-tunnel@%s.service'" "$harness"; then
   echo 'the LAB must not use the product unit-template namespace for transient units' >&2
   exit 1
 fi
+# The preflight must accept the product's provisioned runtime layout and refuse loudly, never silently.
+grep -Fq "!= 'root:baft-tunnel-agent:770'" "$harness"
+grep -Fq "'/run/baft-tunnel/manage'" "$harness"
+if grep -Fq "test \$(stat -c '%U:%G:%a' \"\$entry\") = root:baft-tunnel:770" "$harness"; then
+  echo 'the runtime-path preflight must not fail with a bare test (silent exit 1)' >&2
+  exit 1
+fi
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1
