@@ -114,12 +114,12 @@ Do not mark a phase production-ready or publish a production release while any m
 4. Key custody, enrollment, revocation, rotation, and recovery workflows accepted.
 5. Installer, upgrade, rollback, and uninstall tested on supported Linux targets.
 6. Threat model and operational documentation updated.
-7. Independent security review of protocol and control-plane boundaries.
+7. Exact-SHA security tests, protocol/control-plane threat analysis, fuzzing where applicable, and owner disposition of residual risks; independent reviewer sign-off is not required.
 8. Known limitations and unsupported scenarios disclosed.
 
 ## 9. Current Phase 1 known gaps (do not treat as completed)
 
-At the time this policy was added, Phase 1 still requires work on online enrollment/control-plane authorization, encrypted node-key custody or OS keystore integration, automated CRL lifecycle and safe trust rollover, broader replay/framing/resource/concurrency testing, dependency and license audit, protocol fuzzing, independent security review, and longer real-host soak/impairment testing. The installer has staged lifecycle coverage, but actual Linux/systemd host lifecycle evidence is still required.
+At the time this policy was added, Phase 1 still required work on online enrollment/control-plane authorization, encrypted node-key custody or OS keystore integration, automated CRL lifecycle and safe trust rollover, broader replay/framing/resource/concurrency testing, dependency and license audit, protocol fuzzing, and longer real-host soak/impairment testing. The former independent-review item was removed by the owner on 2026-12-07; applicable technical evidence and owner risk disposition remain required. The installer has staged lifecycle coverage, but actual Linux/systemd host lifecycle evidence is still required.
 
 ## 10. Definition of done
 

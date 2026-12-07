@@ -81,13 +81,13 @@ made without an audit, a benchmark or a LAB host, and leaves the rest explicitly
    selects the carrier until the acceptance gates below pass. When it ships it is Preview with its
    own capability entry (constraint 4), not a Policy Pack profile and not a Stable transport.
 9. **Evidence gates, in this order.** (a) dependency/licence review against `deny.toml` and the
-   project's dependency policy; (b) an independent security review of this design and its threat
+   project's dependency policy; (b) documented threat analysis, security negative tests and owner risk disposition for this design and its threat
    model before anything beyond a prototype merges; (c) the fuzz target plus a CI two-process
    loopback test; (d) a per-tuple benchmark against the TCP carrier, labelled by evidence level;
    (e) a real two-host LAB run, one at a time and cleaned up, with Direct first and Reverse
    separately, including loss/jitter and NAT rebinding; (f) documented fail-closed and DoS
    behaviour. Preview is announced only when all six pass. (a), (c) and (d) are repo-only; (b) needs
-   an independent reviewer and (e) the registered LAB hosts, neither of which this repository can
+   an owner decision and (e) the registered LAB hosts, neither of which this repository can
    supply by itself.
 10. **What this acceptance still does not decide** — each needs its own evidence or ADR: QUIC
     congestion-control tuning and whether it is exposed at all (ADR-0031 decision 13: its effect may
@@ -221,9 +221,7 @@ What this does and does not change:
   re-authenticating rather than substituting TCP (12.9).
 - The losses and the delay variation in row 5 are **injected at the echo endpoint** and labelled that way. They prove the
   plane reports loss without retransmitting; they are **not** a measurement of the Iran-to-abroad path's own loss or jitter.
-- Gate (b) is not made independent by this ADR. The owner delegated the review items to this document (decision 12), so
-  (b) is a documented, owner-delegated engineering decision, not a review by someone other than the implementer. Anyone
-  relying on it should read decision 12 as the record of what was decided and what risk was accepted.
+- Gate (b) is an owner-disposition and technical-evidence gate, not an external-review gate. Decision 12 records the delegated engineering assessment and the risk accepted; it does not claim that a third party performed an audit.
 - The release build still does **not** compile the plane: `udp-carrier` stays non-default (decision 8/11), so no release
   note may claim UDP, `transport.udp` stays `Unknown` and `datagram` stays `Unsupported` for released binaries. What
   changed is that the capability is proven and gated, not that it ships by default.
@@ -233,27 +231,26 @@ loss/jitter on the real path rather than injected; persisted session statistics 
 the per-tuple benchmark of the wired plane (`src/udp_relay.rs`) against the TCP carrier, since gate (d) measured the
 prototype; and NAT rebinding / PMTU behaviour on a real path.
 
-### Decision 14 (owner-delegated, 2026-11-29): gate (b) is closed as a documented risk decision, not as an independent review
+### Decision 14 (owner-delegated, 2026-11-29; reaffirmed 2026-12-07): gate (b) is an owner risk decision, not a reviewer-signature gate
 
-**Decision:** the absence of an independent security review does **not** block a release that ships the
+**Decision:** absence of an independent security review or reviewer signature is not an acceptance or release blocker. The datagram plane may ship only within the technical scope and evidence gates recorded here, with its current Preview/off-by-default limits stated truthfully. Do not claim that it was independently reviewed or audited unless such work actually occurred. Default-on or Stable promotion still requires the applicable implementation, negative-test, benchmark, real-path/LAB evidence and explicit owner acceptance; reviewer sign-off is not one of those requirements.
+
+**Historical wording below is superseded by this owner decision.**
+
+**Historical decision text:** the absence of an independent security review does **not** block a release that ships the
 datagram plane **off by default and opt-in**, labelled **Preview**, with no production-readiness claim.
 It **does** block every claim that depends on a reviewer having looked: no "reviewed", "audited",
 "hardened", "production-ready" or equivalent wording for this plane anywhere in a release note, the
 README, the roadmap or the panel, and no promotion of the plane to a default-on path or to `Stable`
 semantics before a review by someone other than the implementer exists.
 
-**Rationale:** gate (e) passed on the real pair (decision 13) and the fail-closed/DoS behaviour is
-written down with its unverified parts named (gate (f)); what is missing is an outside opinion, and the
-owner delegated that judgement to this document rather than to a reviewer who does not exist. Shipping
-the capability off by default is strictly smaller than the alternative the gates originally blocked
-(the plane being unreachable from a released binary), and it is reversible by removing the `udp` block.
+**Rationale:** the owner accepts the documented residual risk based on the available technical evidence and the bounded Preview/off-by-default exposure. Missing external opinion is not a gate. Shipping scope remains limited and reversible by removing the `udp` block.
 
 **Residual risk accepted, named:** no third-party review of the `quinn`/`rustls` integration or of the
 hello authorization; the DoS bounds (accept 8 / 8 pending / 2 per IP / 256 flows / 60 s, token bucket
 4096 per second burst 512) are the implementer's own numbers, measured only for correctness of the
 refusal, never under attack; the payload-protection decision (QUIC/TLS 1.3 AEAD only, no second layer)
-rests on the tunnel's existing identity model being sound, which is the S5 item that is still open
-without a human sign-off.
+rests on the tunnel's existing identity model being sound, which remains a documented S5 technical residual; no human reviewer sign-off is required.
 
 ### Decision 15 (owner-delegated, 2026-11-29): the reverse-ingress gap (#244) is refusal, not silence — and does not block this release
 
@@ -394,7 +391,7 @@ IPv4-looking string anywhere in it, and positive `received`/`forwarded` on the e
 
 | Item | Blocks `v0.4.0`? | Blocks what instead |
 |---|---|---|
-| Independent review (b) | No — decision 14 | Any "reviewed/audited/production-ready" claim; default-on |
+| Independent reviewer/signature | Not required — owner decision 14 and SECURITY_ACCEPTANCE_POLICY.md | Do not claim an audit that did not occur; default-on/Stable still require technical acceptance and owner authorization |
 | Reverse direction for datagrams (#244) | No — decision 15 | Any "UDP works in Reverse" claim |
 | Real-path loss/jitter | No — decision 16 | Reliability/SLA/QoS claims |
 | Wired-plane per-tuple benchmark | No — decision 17 | Any performance claim |
@@ -411,7 +408,7 @@ IPv4-looking string anywhere in it, and positive `received`/`forwarded` on the e
 ## Acceptance (all required before Preview is announced)
 
 These are gates (a)-(f) of the decision above; accepting this ADR does not shorten or waive any of
-them: independent security review; fuzz target for the datagram parser/handshake; CI two-process test
+them: documented threat analysis and owner risk disposition; fuzz target for the datagram parser/handshake; CI two-process test
 (loopback); real two-host LAB run with one-at-a-time rule, isolated and cleaned up; per-tuple
 benchmark against the TCP carrier with an evidence label; documented fail-closed and DoS behaviour.
 LAB is shared and serialized with other work.

@@ -64,7 +64,7 @@
 - Existing resources and traffic proven unchanged where relevant.
 - Failure, rollback, restart and recovery tested when the changed behavior can affect those paths.
 - Docs, schema, installer, API and UI kept consistent.
-- Independent review for security-sensitive changes.
+- Security-sensitive changes require documented threat analysis, exact-SHA negative/regression tests, applicable fuzz/LAB evidence, and explicit owner disposition of residual risks. Independent review may be used voluntarily but is never a mandatory acceptance gate.
 - No merge, release, deployment or phase transition without owner authorization.
 
 ## BAFT historical references

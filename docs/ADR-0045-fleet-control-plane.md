@@ -43,7 +43,7 @@ Fleet page lists nodes with Live/Stale/Never, version, tunnel state, Integrity a
 
 | Slice | Scope | Accept when |
 |---|---|---|
-| F0 | This ADR + independent security review + owner acceptance | Review has no open Critical/High |
+| F0 | This ADR + security test/evidence matrix + owner acceptance | No unresolved Critical/High finding unless explicitly dispositioned by the owner under the security acceptance policy |
 | F1 | `fleet-node` profile, pairing bundle, outbound reports, hub inventory, Fleet page (read-only) | Unauthenticated/wrong-profile/revoked/replayed nodes rejected in tests; no new inbound port on members; staleness tests; two-host LAB read-only |
 | F2 | Desired-state preview/diff per node | Invalid/stale/conflicting state rejected; no side effects |
 | F3 | Typed jobs above | Replay/idempotency/expiry tests, rollback, audit receipts, two-host LAB |
@@ -81,7 +81,7 @@ Fleet adds a role and a channel, not a service and not a CA. The local panel sta
 12. **Display (F-13).** Names and event text from members are escaped and stripped of bidi control characters before display.
 13. **Accepted as written:** reusing the tunnel CA with the profiles above (F-14), member-initiated-only connections with the one-direction case documented (F-15), the hub as a single point of failure because tunnels never depend on it, tested in F5 (F-16).
 
-The review is an independent design review, not a pre-stable external review. F1 stays blocked until the owner accepts this amended ADR.
+The independent design review recorded in the historical report is not a project gate. F1 stays blocked until the owner accepts this amended ADR and the F1-specific implementation, negative tests and two-host LAB criteria pass.
 
 ## Decision log
 

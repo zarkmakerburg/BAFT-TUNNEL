@@ -1,6 +1,6 @@
 # ADR-0051: add and configure another server from the panel
 
-Status: **Proposed** (2026-11-17). Security-sensitive: SSH enrollment (Path B) remains disabled until its implementation, security self-review, negative tests and staged acceptance gates pass. Per the owner's 2026-11-19 decision, independent external review is not a project prerequisite. Builds on ADR-0045 (Fleet, accepted with conditions), ADR-0050 (automatic pairing, Proposed in PR #338), ADR-0023 (control helper), ADR-0033 (panel HTTPS), ADR-0034 (offline signature verification), ADR-0030 (no `CAP_NET_ADMIN`).
+Status: **Proposed** (2026-11-17). Security-sensitive: SSH enrollment (Path B) remains disabled until its threat analysis, negative tests and staged acceptance gates pass with owner acceptance. Per the owner's 2026-11-19 decision, independent external review is not a project prerequisite. Builds on ADR-0045 (Fleet, accepted with conditions), ADR-0050 (automatic pairing, Proposed in PR #338), ADR-0023 (control helper), ADR-0033 (panel HTTPS), ADR-0034 (offline signature verification), ADR-0030 (no `CAP_NET_ADMIN`).
 
 ## Goal
 
@@ -44,7 +44,7 @@ The panel runs the same installation over SSH so the user only types address and
 - **D1. CA.** Reuse the ADR-0050 per-tunnel CA mechanism. A Fleet-local CA is added only if this ADR shows a concrete need that the per-tunnel CA cannot meet (open: Fleet reporting identity for panel-enrolled nodes, ADR-0045 `fleet-node` profile; to be argued in the Fleet transport PR). CA keys never leave the host that owns them.
 - **D2. SSH client.** A pure Rust SSH library, no shelling out to `ssh` and no Go, with strict host-key verification. This replaces the OpenSSH-client plan above: the askpass/`memfd` mechanics are dropped, the secret stays in zeroized memory inside the enrollment unit, and the new dependency goes through `cargo deny`/audit review in the Path B PR. The unit sandbox, host-key confirmation and fixed step list stay as written.
 - **D3. sudo.** No blanket sudo. Only the signed installer is run, through a narrow fixed command; the sudo password lives in memory only and is sent only to that command.
-- **Owner decision (2026-11-19).** Independent external review is not required before Path B or any other project stage. Path B remains disabled until its own implementation-specific security self-review, negative tests and staged acceptance gates pass. The prior PR #341 review findings below remain useful hardening constraints, not an approval prerequisite.
+- **Owner decision (2026-11-19).** Independent external review is not required before Path B or any other project stage. Path B remains disabled until its own threat analysis, negative tests and staged acceptance gates pass with owner acceptance. The prior PR #341 review findings below remain useful hardening constraints, not an approval prerequisite.
 
 ## Staged plan (each a small PR, CI on the exact SHA, local/CI evidence until a LAB slot is granted)
 

@@ -1,5 +1,7 @@
 # Phase 1 implementation status
 
+> **Owner decision — 2026-12-07:** independent/external reviewer sign-off is not a Phase 1, S5, feature, Stable or release gate. Historical mentions of a review being open or waived below describe their original date and are superseded by [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md). Technical tests, real-host evidence where required, and owner disposition of residual risks remain mandatory.
+
 > **Current verified addendum (2026-11-11):** current main is `b2c8ab5020754cad15485371a1f062de4092229f`. D2 panel-managed TCP-TLS PKI is merged in PR #150 and its trusted two-host repeat passed in run 42996224181. U1 CRL renewal and real two-host push passed in run 42656507521 on ancestor SHA `8be74376176442106669f4a81293f0865629ecaf`. Exact scope and limitations are recorded in the dated addendum at the end of this file. Historical branch/status text below describes earlier development and is not the current branch state.
 
 **Authorization:** Owner-approved 2026-11-06.
@@ -93,7 +95,7 @@ Previous branch head `f303bfcbd115b9da95fa9b8f3130850066bfdece` passed all four 
 - Additional trust-anchor/CA lifecycle failure modes beyond current negative coverage. Expired CRLs are already tested to fail closed on both TLS client and server roles; CRLs signed by the wrong issuer are also rejected.
 - Further replay-sensitive operation, framing fuzz, session-isolation, adversarial resource-exhaustion, reconnect/drain, and concurrency testing.
 - Dedicated operator-controlled Linux/systemd host installation, persistent lifecycle, upgrade, rollback, and uninstall evidence. Ephemeral Ubuntu 24.04/systemd 255 CI installation and lifecycle now PASS; the two configured LAB hosts are Ubuntu 22.04/systemd 249 and the ephemeral runner is not a persistent operator-controlled host.
-- Dependency advisory/license audit, protocol-boundary fuzzing, and independent security review.
+- Dependency advisory/license audit, protocol-boundary fuzzing, and focused security negative/regression tests.
 - Longer-duration LAB soak and controlled packet-loss/latency measurements.
 
 ## Later work (not Phase 1 acceptance blockers)
@@ -124,7 +126,7 @@ This evidence is not a security certification. Phase 1 remains Draft and is not 
 - Phase 0 push [42336031483](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42336031483) and PR [42336035064](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42336035064): SUCCESS.
 - Phase 1 passed pinned Rust 1.88.0/cargo-audit 0.22.1, RustSec audit with warnings denied, formatting, 37 Rust tests, Clippy, optimized release build, encrypted systemd credential runtime validation, and installed systemd service lifecycle. Audit scanned 157 dependencies with no vulnerability, unmaintained, unsound, or yanked findings.
 - Local exact-head validation also passed 37/37 Rust tests, rustfmt, Clippy with warnings denied, optimized release build, RustSec audit with warnings denied, and diff checks.
-- This closes exact-head CI only. It does not close online enrollment/control-plane authorization, automated CRL distribution/refresh/rotation, independent security review, persistent operator-host custody/lifecycle/signal-stop verification, or longer real-host soak. No new real-host LAB run is claimed for d901d11.
+- This closes exact-head CI only. It does not close online enrollment/control-plane authorization, automated CRL distribution/refresh/rotation, persistent operator-host custody/lifecycle/signal-stop verification, or longer real-host soak. Independent reviewer sign-off is not a required gate under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md). No new real-host LAB run is claimed for d901d11.
 
 
 ## Historical exact-head verification — 6afaf9a PASS
@@ -134,7 +136,7 @@ This evidence is not a security certification. Phase 1 remains Draft and is not 
 - Phase 0 push [42338027246](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42338027246) and PR [42338030975](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42338030975): PASS.
 - Phase 1 exact-head CI completed pinned Rust 1.88.0 and cargo-audit 0.22.1 installation, RustSec audit with warnings denied, formatting, all 37 Rust tests, Clippy with warnings denied, optimized release build, encrypted systemd credential runtime validation, and installed systemd service lifecycle.
 - Local exact-head validation: 37/37 Rust tests, rustfmt, Clippy, optimized release build, RustSec audit (157 dependencies; no vulnerability, unmaintained, unsound, or yanked findings), and diff check — PASS.
-- This closes exact-head CI only. No new two-host LAB run is claimed for this SHA. Persistent operator-controlled Linux lifecycle, online enrollment/control-plane authorization, automated CRL distribution/refresh/rollover, independent security review, and longer real-host soak remain open.
+- This closes exact-head CI only. No new two-host LAB run is claimed for this SHA. Persistent operator-controlled Linux lifecycle, online enrollment/control-plane authorization, automated CRL distribution/refresh/rollover and longer real-host soak remain open. Independent reviewer sign-off is not required.
 - PR #3 remains Draft/open/unmerged. No release or deployment.
 
 
@@ -169,10 +171,10 @@ This dated addendum supersedes older "latest" snapshots above without deleting h
 
 ### Remaining mandatory Phase 1 acceptance gates
 
-1. **Enrollment decision resolved:** ADR-0014 is accepted for offline operator-controlled enrollment in Phase 1. Online enrollment/control-plane integration is deferred, not a Phase 1 release blocker. No public enrollment endpoint or online CA signer is authorized. Reconsider online enrollment only through a new owner-reviewed decision and independent security review.
+1. **Enrollment decision resolved:** ADR-0014 is accepted for offline operator-controlled enrollment in Phase 1. Online enrollment/control-plane integration is deferred, not a Phase 1 release blocker. No public enrollment endpoint or online CA signer is authorized. Reconsider online enrollment only through a new owner-reviewed decision, threat analysis, focused negative tests and explicit owner acceptance; independent reviewer sign-off is not required.
 2. Dedicated operator-controlled Linux host proof remains open for encrypted credential custody and persistent service start/restart, permissions, upgrade/rollback, uninstall, and signal-stop. Hosted Ubuntu 24.04/systemd 255 transient-unit and disposable install lifecycle CI passed, but is not persistent operator-host evidence. The two current Ubuntu 22.04/systemd 249 LAB hosts cannot exercise `LoadCredentialEncrypted=`.
 3. Automated CRL publication/distribution/refresh and safe CA/pin rollover with an explicit overlap/rollback procedure remain open. Current CRL updates are out-of-band and require peer restart.
-4. Further justified adversarial/replay/resource-exhaustion testing, protocol-boundary fuzzing, dependency/license review, and an independent security review remain open. Avoid redundant test proliferation; prioritize uncovered effect boundaries and evidence gaps.
+4. Further justified adversarial/replay/resource-exhaustion testing, protocol-boundary fuzzing and dependency/license review remain open. Independent reviewer sign-off is not required. Avoid redundant test proliferation; prioritize uncovered effect boundaries and evidence gaps.
 5. Longer-duration real-host soak and controlled latency/loss acceptance remain open. Existing Docker netem evidence is simulation and must not be represented as real-host impairment proof.
 
 The new E2E result closes the missing post-shutdown-change real-host Direct/Reverse/recovery/revocation evidence only. It does not close the gates above or constitute production readiness/security certification. Phase 1 remains in progress and PR #3 remains Draft.
@@ -184,7 +186,7 @@ The new E2E result closes the missing post-shutdown-change real-host Direct/Reve
 - Added `apply-crl.sh apply` for root-only activation of an already-active named `baft-tunnel@INSTANCE.service`: stage in the same directory, atomic replacement, restart and active-state check, restore prior CRL and attempt service recovery on failure. It does not enable/start stopped services, alter firewall/network settings, or contact the other node.
 - Added isolated `scripts/pki/test-apply-crl.sh` covering valid advancement, equal/lower CRL number rejection, different-CA signature rejection, malformed/trailing-data rejection, and expired CRL rejection. Local run: `BAFT_CRL_APPLY_TEST=PASS`; shell syntax and `git diff --check` passed.
 - Phase 0 CI now runs this test with temporary CAs only. No live CA, service, or LAB host was changed. CI for this new head is pending.
-- This improves local CRL update safety only. Remote distribution, two-node orchestration, safe CA/pin rollover, persistent operator-host lifecycle, independent security review, and real-host soak remain open.
+- This improves local CRL update safety only. Remote distribution, two-node orchestration, safe CA/pin rollover, persistent operator-host lifecycle and real-host soak remain open. Independent reviewer sign-off is not required.
 
 - Follow-up hardening: serialized concurrent local applies with a per-CRL `flock`, revalidated the exact staged candidate bytes while holding the lock, and changed the rollback copy to explicit root:root mode 0600 (rather than preserving potentially broad source permissions). Re-ran the CRL regression suite after these changes: PASS.
 - Full local Rust verification on the current source: RustSec audit PASS (157 dependencies), cargo-deny licenses/sources PASS, rustfmt PASS, 37/37 Rust tests PASS, Clippy with warnings denied PASS, release build PASS, CRL regression PASS, offline PKI regression PASS, and `git diff --check` PASS. These local results do not replace exact-head CI or the operator-host proof.
@@ -318,7 +320,7 @@ Added `scripts/pki/push-crl.sh` (stages the CRL on each node over SSH and runs t
 
 - Rollover sequence on the real LAB hosts (run 42447019410 on main, `ROLLOVER_RESULT overlap_ok=1 new_certs_ok=1 old_ca_removed_refused=1`, `PHASE1_TWO_HOST_E2E=PASS`): (1) CA bundle with per-CA CRLs and two pins per side, old certificates still accepted; (2) certificates from the new CA accepted; (3) old CA and old pins removed, an old-CA client refused. Ephemeral CAs, temporary `/tmp` processes only.
 - **P1-004 closure (evidence at main `e4453bc`):** hosted CI green (Ubuntu 24.04 and Ubuntu 22.04 / systemd 249); two-host Direct/Reverse/revocation PASS; 30 min soak with impairment PASS (run 42398701622); real 2% TCP packet loss PASS (42412456810); 3600 s soak PASS (42412781202); `noise-tcp` Direct PASS (42445109749); rollover PASS (42447019410); adversarial handshake tests (PR #13/#14); Ubuntu 22.04 credential path (P1-000).
-- **Documented exceptions, not claimed:** soak longer than one hour (workflow cap is 3600 s); `push-crl.sh` is mock-SSH tested only, not run against real hosts with installed `apply-crl.sh`; independent security review waived by the owner and not performed; Noise Reverse/packet-loss untested; no detectability claim. Production release is NOT claimed.
+- **Documented exceptions, not claimed:** soak longer than one hour (workflow cap is 3600 s); `push-crl.sh` is mock-SSH tested only, not run against real hosts with installed `apply-crl.sh`; independent security review was not performed; the owner later removed reviewer sign-off as a requirement. Noise Reverse/packet-loss remain untested; no detectability claim. Production release is NOT claimed.
 
 ## 2026-11-08 — M0: `noise-tcp` Reverse LAB PASS
 

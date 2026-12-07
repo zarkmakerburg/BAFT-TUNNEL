@@ -10,7 +10,7 @@ source file, version or capability changes with it.
 [ADR-0044](ADR-0044-engine-agnostic-policy-interface.md), [deny.toml](../deny.toml),
 issue [#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244).
 **Evidence level:** local toolchain + published crate data + the project's own policy files. No
-independent security review, no fuzz run, no benchmark and no LAB. Those gates remain open.
+owner security-risk disposition, no fuzz run, no benchmark and no LAB. The technical gates remain open; independent reviewer sign-off is not required.
 
 ## 1. What was reviewed, and how
 
@@ -117,7 +117,7 @@ backend: the product already builds `ring` through `tokio-rustls`.
 `cargo audit` against the recommended lockfile: **0 vulnerabilities, 0 warnings**, 69 crate
 dependencies scanned against 1568 advisories. The `aws-lc-rs` variant (below) also audits clean
 (76 packages). This is a snapshot at the DB commit above; it says nothing about future advisories and
-is not a substitute for the independent review in gate (b).
+is not a substitute for the threat analysis, technical tests and owner risk disposition in gate (b); no independent review is required.
 
 ## 5. Crypto backend: `ring` vs `aws-lc-rs`
 
@@ -190,7 +190,7 @@ build. Nothing here is a runtime or throughput measurement.
 
 ## 9. What this review does not establish
 
-- No independent security review of the design or the dependency tree has happened (gate (b)).
+- No independent security review of the design or dependency tree has happened; this is a historical fact, not a gate. Technical evidence and owner disposition remain required.
 - ~~No fuzz target, no two-process loopback test (gate (c)).~~ **Gate (c) is delivered (2026-11-27):**
   a `udp-carrier`-gated prototype surface (`src/udp_carrier.rs`: bounded datagram frame and hello,
   QUIC endpoint/connection helpers), a fuzz target (`fuzz/fuzz_targets/udp_datagram.rs`), and a

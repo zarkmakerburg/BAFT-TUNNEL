@@ -1,4 +1,6 @@
-# TP-U: gate (b) package — independent security review of the UDP/datagram carrier
+# TP-U: archived security assessment package — UDP/datagram carrier
+
+> **Owner decision 2026-12-07:** this package is retained as optional historical assessment material. Independent/external review and reviewer sign-off are not required gates. The applicable technical tests, threat analysis, LAB evidence and owner risk disposition are defined in [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) and [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md).
 
 **Status:** Prepared 2026-11-29; **resolved by owner delegation the same day** — the open items are
 now explicit decisions in [ADR-0046](ADR-0046-udp-datagram-carrier-design.md) decision 12, the
@@ -103,7 +105,7 @@ included so the reviewer can spend its time on the open ones.
 ## 5. What this package is not
 
 - Not a review, an audit, a penetration test or a sign-off. It is a scope statement plus the
-  implementer's own reading; an independent reviewer must confirm or reject every row in section 3.
+  implementer's own reading; the owner uses the evidence and limitations in section 3 to disposition the remaining risks; external reviewer confirmation is not required.
 - Not a product claim: `transport.udp` stays `Unknown`, `datagram` stays `Unsupported`, the default
   build still contains zero `quinn` packages, and the tunnel carries no datagram (measured
   2026-11-29, ADR-0046 decision 11.5).

@@ -2,7 +2,7 @@
 
 Base: `337901e18f47f1c54a0f17a07704cefd8f273b36` (PR #402 exact-SHA CI green).
 Plan commit: `325e3f91ab77d0c384d3528aeb533a37b5580b7b`.
-Spec: owner-approved ADR-0051 addendum in PR #399. Independent external review is not required by owner; author self-review and CI/LAB acceptance still apply.
+Spec: owner-approved ADR-0051 addendum in PR #399. Independent external review is not required by owner; documented threat analysis, negative tests and CI/LAB acceptance still apply.
 
 ## Pre-flight conflict scan
 

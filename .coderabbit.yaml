@@ -5,8 +5,8 @@
 
 language: en-US
 tone_instructions: >
-  Review as an independent external code reviewer for a Rust tunnel product.
-  Be precise, security-focused and evidence-driven. Prefer concrete findings
+  Analyze changes to a Rust tunnel product for correctness and security.
+  Be precise, evidence-driven and actionable. Prefer concrete findings
   with file, function, line, severity, reproducibility and required remediation.
 early_access: false
 inheritance: false

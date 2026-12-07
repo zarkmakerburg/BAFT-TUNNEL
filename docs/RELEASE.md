@@ -171,7 +171,7 @@ Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../
 ### v0.6.0 (not published)
 
 - **Not a release yet.** No asset, checksum or signature exists; do not cite `v0.6.0` as installable.
-- **S5 independent UDP audit is still OPEN**, and no independent human sign-off exists for the datagram plane.
+- **S5 technical evidence gaps and residual risks remain tracked.** Independent reviewer sign-off is not required under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md); no audit claim is made where no audit occurred.
 - **Reverse UDP / NAT rebinding / PMTU are not accepted** ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244), ADR-0058): design only, nothing implemented or measured, a Reverse tunnel with a `udp` block is still refused at validation.
 - **Fleet Join was left untouched** — its host fingerprint does not match, so it was not run and its secret was not altered; it stays a separate environment outside this release.
 - **Permission conflicts** are documented on [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and held for the owner's decision.
@@ -192,7 +192,7 @@ Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../
   `loss_pct=20.0`, `rtt_stdev_ms=12.32`), not measured on the Iran↔abroad path (decision 16).
 - **No performance claim** for the plane; the only carrier benchmark measured the prototype on loopback and showed
   no benefit (decision 17).
-- S5 and the whole-`main` audit still have no independent human sign-off, as for `v0.3.1`.
+- The historical S5 audit has no independent human sign-off; that absence is not a release gate under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md). Technical evidence gaps and residual risks remain documented.
 
 ### v0.3.1 (Stable, released 26 November 2026)
 
@@ -201,11 +201,11 @@ Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../
   two-host Iran/Turkey LAB remains **suspended by owner order**, so no new two-host LAB acceptance
   is claimed for `v0.3.1`. The N-1 upgrade drill (`v0.3.0` to the current build) runs inside the
   hosted `ubuntu-2204-baseline` job (PR #440) and is not a substitute for two-host evidence.
-- **S5 is still OPEN.** S5-AUD-01 (whitespace between a header field name and the colon) is fixed
+- **S5 technical status:** S5-AUD-01 (whitespace between a header field name and the colon) is fixed
   and merged in PR #446, together with a `read_request` fuzz target and its seed corpus. The
-  whole-`main` S5 audit still has **no independent human sign-off**; the owner directed this
-  release to proceed without the external review for now. That is a recorded residual risk, not a
-  review result, and no document claims S5 is closed.
+  whole-`main` audit remains partial and its documented evidence gaps/residual risks remain tracked.
+  The owner removed independent reviewer sign-off as an acceptance requirement on 2026-12-07;
+  this does not convert unrun tests into PASS or claim that a complete audit occurred.
 - Aged Direct flows without `session_rotate_secs` are unchanged from the v0.3.0 known item; rotation
   stays opt-in and 10 s is the tested setting.
 - Reverse, the BAFT engine and stream resume remain **Preview**; `ready` and ordinary diagnostics
