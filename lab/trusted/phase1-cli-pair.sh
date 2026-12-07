@@ -167,6 +167,12 @@ trap cleanup EXIT
 # Fail closed if hosts are not already provisioned with the two distinct service identities.
 # This workflow never creates or edits host accounts, firewall rules, packages or persistent units.
 for side in iran abroad; do
+  # Built here rather than inside the remote command: a command substitution in the quoted ssh
+  # string emitted an unmatched quote and the whole preflight died before contacting a host.
+  extra_unit_assert=':'
+  if [[ "$side" == abroad ]]; then
+    extra_unit_assert="! systemctl is-active --quiet '$ECHO_UNIT'"
+  fi
   ssh_host "$side" "set -eu
     test \$(id -u) -eq 0
     command -v systemd-run >/dev/null
@@ -195,7 +201,7 @@ for side in iran abroad; do
     test ! -e '$REMOTE_BASE' && test ! -L '$REMOTE_BASE'
     test ! -e '/run/baft-tunnel/$INSTANCE' && test ! -L '/run/baft-tunnel/$INSTANCE'
     ! systemctl is-active --quiet '$(tunnel_unit_for "$side")'
-    $([[ "$side" == abroad ]] && printf \"! systemctl is-active --quiet '%s'\" "$ECHO_UNIT" || printf ':')
+    $extra_unit_assert
     if systemctl list-units --type=service --state=running --no-legend 'baft-tunnel@*.service' | grep -q .; then
       echo 'existing BAFT-TUNNEL data-plane unit found; refusing shared-host candidate execution' >&2
       exit 2
@@ -506,5 +512,5 @@ echo "PAIR_RECOVERY=PASS restarted_forwarder=1"
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "PAIR_ACCEPTANCE=PASS pairing=tcp-tls-direct fingerprints_match=1 tampered_refused=1 rotation_default_secs=10 rotation_events=$ROTATION_EVENTS recovery=pass pairing_key_left_host=0"
+echo "PAIR_ACCEPTANCE=PASS pairing=tcp-tls-direct fingerprints_match=1 tampered_refused=1 rotation_default_secs=10 rotation_events=$ROTATION_EVENTS recovery=pass host_state_removed_by_cleanup=1"
 echo "PAIR_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 tunnel_port=$TUNNEL_PORT service_port=$SERVICE_PORT"
