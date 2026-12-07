@@ -47,7 +47,7 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 > installed the published tarball on both LAB hosts through its own installer before the pass — see
 > [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and [docs/RELEASE.md](docs/RELEASE.md).
 >
-> **What it does not claim:** no independent security review of the datagram plane (ADR-0046 decision 14), no UDP
+> **What it does not claim:** no third-party security review of the datagram plane was performed (ADR-0046 decision 14); this is a disclosed residual risk, not an acceptance gate under [SECURITY_ACCEPTANCE_POLICY.md](docs/SECURITY_ACCEPTANCE_POLICY.md), no UDP
 > in Reverse (15), no real-path loss/jitter (16), no performance claim (17). Full text:
 > [docs/RELEASE_NOTES_0.5.0.md](docs/RELEASE_NOTES_0.5.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
@@ -156,7 +156,7 @@ Security is part of the transport design, not an optional add-on.
 - No forwarded-payload logging.
 - Least-privilege service execution and hardened systemd defaults.
 
-On the Ubuntu 22.04 / systemd 249 baseline, the node key source is a root-only PEM file delivered to the service with `LoadCredential=`; this is service-scoped access, not encryption at rest. `LoadCredentialEncrypted=` is an opt-in path for systemd 250+ and is not required by the baseline. Offline CA issuance, 30-day CRL renewal and operator-initiated SSH push/activation are implemented and have two-host evidence; distribution is not centrally automated. Online enrollment and central control-plane work remain deferred. A P0+P1 security assessment found no Critical or High issue; the full independent pre-stable security review is paused by the owner and has not been performed. This project does not claim to be undetectable or to provide censorship-proof connectivity.
+On the Ubuntu 22.04 / systemd 249 baseline, the node key source is a root-only PEM file delivered to the service with `LoadCredential=`; this is service-scoped access, not encryption at rest. `LoadCredentialEncrypted=` is an opt-in path for systemd 250+ and is not required by the baseline. Offline CA issuance, 30-day CRL renewal and operator-initiated SSH push/activation are implemented and have two-host evidence; distribution is not centrally automated. Online enrollment and central control-plane work remain deferred. A P0+P1 security assessment found no Critical or High issue in its reviewed scope. A full independent pre-stable security review has not been performed and is not required; technical security testing and owner disposition of residual risks remain required under [docs/SECURITY_ACCEPTANCE_POLICY.md](docs/SECURITY_ACCEPTANCE_POLICY.md). This project does not claim to be undetectable or to provide censorship-proof connectivity.
 
 ## Technology
 
