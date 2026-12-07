@@ -47,7 +47,7 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 > installed the published tarball on both LAB hosts through its own installer before the pass — see
 > [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and [docs/RELEASE.md](docs/RELEASE.md).
 >
-> **What it does not claim:** no third-party security review of the datagram plane was performed (ADR-0046 decision 14); this is a disclosed residual risk, not an acceptance gate under [SECURITY_ACCEPTANCE_POLICY.md](docs/SECURITY_ACCEPTANCE_POLICY.md), no UDP
+> **What it does not claim:** the datagram plane has not had a third-party security review (ADR-0046 decision 14); this is a disclosed residual risk, not an acceptance gate under [SECURITY_ACCEPTANCE_POLICY.md](docs/SECURITY_ACCEPTANCE_POLICY.md). UDP
 > in Reverse (15), no real-path loss/jitter (16), no performance claim (17). Full text:
 > [docs/RELEASE_NOTES_0.5.0.md](docs/RELEASE_NOTES_0.5.0.md) and [CHANGELOG.md](CHANGELOG.md).
 
