@@ -69,9 +69,12 @@ FWD_DIR="$REMOTE_BASE/fwd"
 LOCAL_TMP="$(mktemp -d)"
 SSH_KEY="$LOCAL_TMP/id_ed25519"
 KNOWN_HOSTS="$LOCAL_TMP/known_hosts"
-TUNNEL_PORT=18510
-SERVICE_PORT=18190
-IRAN_LOCAL_PORT=18190
+# Same TCP ports as every other trusted arm: 18300 is the inbound port the LAB pair has proven
+# reachable from Iran, and 18080 is the loopback service port. Sharing them is safe because the
+# arms serialize on one concurrency group and the preflight refuses a busy port.
+TUNNEL_PORT=18300
+SERVICE_PORT=18080
+IRAN_LOCAL_PORT=18080
 OFFER_PID_FILE="$LOCAL_TMP/offer.pid"
 ECHO_UNIT="baft-pair-echo-$RUN_ID"
 PREPARED_IRAN=0
@@ -334,8 +337,14 @@ done
 echo "PAIR_CODE_ISSUED code_len=${#OFFER_CODE}"
 
 # Negative control: a tampered code must be refused and must leave no configuration behind.
-TAMPERED="${OFFER_CODE%?}$([[ "${OFFER_CODE: -1}" == A ]] && printf B || printf A)"
-echo "PAIR_NEGATIVE_TAMPERED_CODE attempt=1"
+# Mutate a character in the middle of the payload, not the last one: the trailing base64 bits can
+# be non-canonical, so flipping the final character may decode to the very same bytes.
+TAMPER_AT=$(( ${#OFFER_CODE} / 2 ))
+TAMPER_CHAR="$(printf '%s' "${OFFER_CODE:$TAMPER_AT:1}")"
+[[ "$TAMPER_CHAR" == A ]] && TAMPER_CHAR=B || TAMPER_CHAR=A
+TAMPERED="${OFFER_CODE:0:$TAMPER_AT}${TAMPER_CHAR}${OFFER_CODE:$(( TAMPER_AT + 1 ))}"
+[[ "$TAMPERED" != "$OFFER_CODE" ]] || { echo 'could not build a distinct tampered code' >&2; exit 1; }
+echo "PAIR_NEGATIVE_TAMPERED_CODE attempt=1 mutated_offset=$TAMPER_AT"
 set +e
 ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept '$TAMPERED' --dir '$FWD_DIR' --instance '$INSTANCE' --location iran" > "$LOCAL_TMP/tampered.out" 2>&1
 TAMPERED_RC=$?
@@ -347,8 +356,10 @@ ssh_host iran "test ! -e '$FWD_DIR/$INSTANCE.json' && test ! -e '$FWD_DIR/node.k
 }
 echo "PAIR_NEGATIVE_TAMPERED_CODE refused=1 rc=$TAMPERED_RC leftovers=0"
 
-echo "PAIR_LAB_ACCEPT host=iran"
-ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept '$OFFER_CODE' --dir '$FWD_DIR' --instance '$INSTANCE' --location iran" > "$LOCAL_TMP/accept.out" 2>&1
+# The real code goes over stdin (`accept -`), as the product documents, so it never appears in the
+# host's process list. `accept` succeeding is itself the proof that the code arrived.
+echo "PAIR_LAB_ACCEPT host=iran code_delivery=stdin"
+printf '%s\n' "$OFFER_CODE" | ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept - --dir '$FWD_DIR' --instance '$INSTANCE' --location iran" > "$LOCAL_TMP/accept.out" 2>&1
 cat "$LOCAL_TMP/accept.out"
 ACCEPT_FP="$(grep -oE 'Key fingerprint: [0-9a-f-]{14}' "$LOCAL_TMP/accept.out" | awk '{print $3}' | head -1 || true)"
 
