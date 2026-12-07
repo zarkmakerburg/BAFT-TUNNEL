@@ -131,7 +131,50 @@ release page — not copied from the release metadata — and each one equals th
 
 Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
+## v0.6.0 — NOT PUBLISHED (release gate blocked on human approval)
+
+`v0.6.0` is the release after `v0.5.0`. The product surface is unchanged: `Cargo.toml` was bumped to
+`0.6.0` (PR #709) so a Stable tag can be cut from a reviewed `main` commit, and the M06 mission completed
+the four two-host LAB arms. **Nothing has been published for `v0.6.0`** — no signed artifact, no
+`SHA256SUMS`, no SBOM, no cosign bundle, and no GitHub release. A `v0.6.0` tag exists and points at
+`48255eb`, which is contained in `main` through PR #709, but a tag on its own publishes nothing.
+
+Gate status: **blocked.** Stable publication needs a signed release candidate, two-host LAB evidence
+(present, below) **and the owner's explicit approval to run the release workflow**. The approval has not
+been given, so `v0.5.0` remains the latest published release and the only one to download.
+
+| Item | Record |
+|---|---|
+| Status | **not published** — no artifact, `SHA256SUMS`, SBOM or signature exists |
+| Acceptance (pre-tag, from source) | four arms on `main` `0ed8c53`: pair [47775281267](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47775281267), UDP Direct [47776450120](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47776450120), multilink [47779493924](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47779493924), transport-health [47777926404](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47777926404) |
+| Host state before/after | read-only inventory [47781177863](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47781177863): `TWO-HOST PREFLIGHT COMPLETE`, no remote state changed, both hosts clean, no leftover units |
+| Artifact-level acceptance (from this release) | **none** — it would need a published release; that is the step the gate blocks |
+| Signature | **none** — cosign keyless signing has not run for this version |
+| Local staging | `scripts/stage-release.sh . v0.6.0` completed locally (build with `udp-carrier`, glibc floor, ALPN `baft-udp-datagram/1`, `SHA256SUMS` verified, smoke install). Staging-path evidence only; not acceptance evidence and not a substitute for the signed build |
+| Required checks | `rust`, `ubuntu-2204-baseline`, `lab-config` green on the merged heads `64b1af3` (PR #711) and `9280975` (PR #710), enforced per PR by `release.yml` for a stable tag |
+| Gate decisions | ADR-0046 decisions 14-19 unchanged: no independent review, Direct only, injected loss labelled, no performance claim, plane inside the artifact but inert at runtime |
+
+**Evidence levels stay separate.** CI (the required checks), local staging, and the two-host LAB runs above
+are three different things; no simulated or loopback result is offered as path evidence. Row 5's 20 % loss
+and the transport-health jitter figure are **endpoint-injected** (decision 16) and are not measured
+Iran↔abroad path loss or jitter. There is no independent audit of the datagram plane (decision 14, S5 open).
+
+The three `release.yml` runs recorded for this version (47786756792, 47787065866, 47787329726) all failed
+before any build: the tagged commit was not yet an ancestor of `main` in the first, and a stray branch of
+the same name shadowed the tag ref in the others. Both causes were removed afterwards (PR #709 merged,
+branch deleted), and no release run has been started since, by design — the gate above is what stops it.
+
+Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
+
 ## Known issues (Stable)
+
+### v0.6.0 (not published)
+
+- **Not a release yet.** No asset, checksum or signature exists; do not cite `v0.6.0` as installable.
+- **S5 independent UDP audit is still OPEN**, and no independent human sign-off exists for the datagram plane.
+- **Reverse UDP / NAT rebinding / PMTU are not accepted** ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244), ADR-0058): design only, nothing implemented or measured, a Reverse tunnel with a `udp` block is still refused at validation.
+- **Fleet Join was left untouched** — its host fingerprint does not match, so it was not run and its secret was not altered; it stays a separate environment outside this release.
+- **Permission conflicts** are documented on [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and held for the owner's decision.
 
 ### v0.5.0 (released 29 November 2026)
 
