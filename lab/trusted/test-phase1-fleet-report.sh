@@ -67,7 +67,7 @@ grep -Fq "= '/run/baft-tunnel/manage'" "$harness"
 # The Fleet identity is derived from the ids, not from the hub's address: fleet_run.rs rejects a
 # member config whose hub_name is not fleet_ca::dns_name(hub_id), which is what stopped run 47740499237
 # ("Member TLS identity must be derived from hub_id") before this was fixed.
-grep -F 'subjectAltName=URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid,IP:$LAB_ABROAD_HOST,DNS:$HUB_ID.fleet.baft.invalid' "$harness"
+grep -F 'subjectAltName=DNS:$HUB_ID.fleet.baft.invalid,URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid' "$harness"
 grep -F 'hub_dns = hub_id + ".fleet.baft.invalid"' "$harness"
 grep -F '"hub_name": hub_dns' "$harness"
 if grep -F '"hub_name": abroad' "$harness"; then
@@ -75,5 +75,22 @@ if grep -F '"hub_name": abroad' "$harness"; then
   exit 1
 fi
 grep -F 'DNS:' "$harness"
+
+# fleet_ca::validate_identity_sans accepts exactly one DNS SAN and one URI SAN, both derived from
+# the id, and rejects any other entry. Run 47744698220 died on the IP SAN on the hub leaf and on a
+# member leaf that carried no DNS name.
+grep -F 'subjectAltName=DNS:$HUB_ID.fleet.baft.invalid,URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid' "$harness"
+grep -F 'subjectAltName=DNS:$NODE_ID.fleet.baft.invalid,URI:baft-fleet://$NODE_ID.fleet.baft.invalid' "$harness"
+grep -F 'subjectAltName=DNS:$ROGUE_ID.fleet.baft.invalid,URI:baft-fleet://$ROGUE_ID.fleet.baft.invalid' "$harness"
+if grep -F 'IP:$LAB_ABROAD_HOST' "$harness"; then
+  echo 'the Fleet hub certificate must not carry an IP SAN; it fails Fleet identity validation' >&2
+  exit 1
+fi
+grep -F -- "--connect-to '\$HUB_ID.fleet.baft.invalid:\$FLEET_PORT:\$LAB_ABROAD_HOST:\$FLEET_PORT'" "$harness"
+grep -F 'https://$HUB_ID.fleet.baft.invalid:$FLEET_PORT/v1/fleet/report' "$harness"
+if grep -F 'https://$LAB_ABROAD_HOST:$FLEET_PORT/v1/fleet/report' "$harness"; then
+  echo 'the negative-control request must verify the hub DNS identity, not dial by address' >&2
+  exit 1
+fi
 
 printf '%s\n' 'FLEET_REPORT_HARNESS_CONTRACT=PASS manual_confirmation=1 protected_environment=1 serialized_lab=1 exact_main_orchestration=1 artifact_integrity=1 remote_binary_digest=1 member_live=1 negative_controls=1 stale_after_stop=1 no_firewall_changes=1 verified_tls=1'
