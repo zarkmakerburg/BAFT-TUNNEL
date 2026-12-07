@@ -1,8 +1,7 @@
 # ADR-0055: remove and edit a created tunnel from the Agent API
 
 Status: accepted feature design; security amendment proposed 2026-11-22 in PR #416. Builds on ADR-0023 (control helper),
-ADR-0026 (root setup helper), ADR-0036 (one agent per instance). The amended privileged boundary is not merge-approved
-until independent review and real-systemd verification are complete.
+ADR-0026 (root setup helper), ADR-0036 (one agent per instance). The amended privileged boundary is not accepted until focused negative/regression tests, owner acceptance of residual risks, and real-systemd verification are complete.
 
 ## Context
 
