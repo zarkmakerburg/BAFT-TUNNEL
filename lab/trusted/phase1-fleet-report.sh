@@ -281,14 +281,18 @@ ENTRY_PIN="$(pin "$PKI/entry.crt")"; EXIT_PIN="$(pin "$PKI/exit.crt")"
 EKU_TUNNEL=1.3.6.1.4.1.59999.1.1
 EKU_FLEET_NODE=1.3.6.1.4.1.59999.1.2
 EKU_FLEET_HUB=1.3.6.1.4.1.59999.1.3
+# fleet_ca::validate_identity_sans accepts exactly one DNS SAN and one URI SAN, both derived from the
+# id, and rejects every other entry: an IP SAN on the hub leaf fails validation (run 47744698220).
 mkca "$FPKI" 'BAFT fleet lab fleet-profile ephemeral CA'
 issue "$FPKI" hub "extendedKeyUsage=serverAuth,$EKU_FLEET_HUB
-subjectAltName=URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid,IP:$LAB_ABROAD_HOST,DNS:$HUB_ID.fleet.baft.invalid"
+subjectAltName=DNS:$HUB_ID.fleet.baft.invalid,URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid"
 issue "$FPKI" node "extendedKeyUsage=clientAuth,$EKU_FLEET_NODE
-subjectAltName=URI:baft-fleet://$NODE_ID.fleet.baft.invalid"
-# Negative control: a valid client certificate from the same CA but with the tunnel profile.
+subjectAltName=DNS:$NODE_ID.fleet.baft.invalid,URI:baft-fleet://$NODE_ID.fleet.baft.invalid"
+# Negative control: a valid client certificate from the same CA but with the tunnel profile. It
+# carries the same canonical DNS+URI identity, so the hub refuses it on the EKU profile and not on a
+# SAN mismatch.
 issue "$FPKI" rogue "extendedKeyUsage=clientAuth,$EKU_TUNNEL
-subjectAltName=URI:baft-fleet://$ROGUE_ID.fleet.baft.invalid"
+subjectAltName=DNS:$ROGUE_ID.fleet.baft.invalid,URI:baft-fleet://$ROGUE_ID.fleet.baft.invalid"
 gencrl "$FPKI"
 for f in hub node rogue; do
   [[ -s "$FPKI/$f.crt" && -s "$FPKI/$f.key" ]] || { echo "could not issue the Fleet $f certificate" >&2; exit 1; }
@@ -468,7 +472,9 @@ print("FL_NODE_LIVE node=%s version=%s age_s=%s instance=%s tunnel=%s integrity=
 # 2. Negative controls from the Iran host against the hub listener.
 report_body='{"schema":"node.status.v1","seq":1,"version":"0.0.0","instances":[]}'
 fleet_curl() {  # extra curl args -> prints http code (000 on a failed handshake)
-  ssh_host iran "curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --cacert '$(agent_state_dir iran)/fleet/ca.crt' --tlsv1.3 -X POST -H 'Content-Type: application/json' --data '$report_body' $* https://$LAB_ABROAD_HOST:$FLEET_PORT/v1/fleet/report 2>/dev/null || true"
+  # TLS verifies the hub certificate: the URL carries the derived DNS identity and --connect-to
+  # supplies the LAB address, so no IP SAN is needed on the leaf.
+  ssh_host iran "curl -sS -o /dev/null -w '%{http_code}' --connect-to '$HUB_ID.fleet.baft.invalid:$FLEET_PORT:$LAB_ABROAD_HOST:$FLEET_PORT' --max-time 15 --cacert '$(agent_state_dir iran)/fleet/ca.crt' --tlsv1.3 -X POST -H 'Content-Type: application/json' --data '$report_body' $* https://$HUB_ID.fleet.baft.invalid:$FLEET_PORT/v1/fleet/report 2>/dev/null || true"
 }
 ROGUE_CODE="$(fleet_curl "--cert '$(agent_state_dir iran)/fleet/rogue.crt' --key '$(agent_state_dir iran)/fleet/rogue.key'")"
 echo "FL_NEGATIVE tunnel_profile_client_cert http=$ROGUE_CODE"
