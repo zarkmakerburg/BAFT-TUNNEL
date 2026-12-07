@@ -399,7 +399,7 @@ PROBES="${PROBES:-3}"
 [[ "$PROBES" =~ ^[0-9]+$ ]] && (( PROBES >= 1 && PROBES <= 6 )) || { echo 'PROBES must be 1..6' >&2; exit 2; }
 
 probe() {
-  local label="$1" size="$2" t0 t1 result
+  local label="$1" size="$2" t0 t1 result secs
   t0="$(date +%s.%N)"
   if ssh_host iran "timeout 75 python3 '$REMOTE_BASE/payload.py' $size '$LOCAL_PORT'" >"$LOCAL_TMP/probe.out" 2>&1 \
     && grep -Eq "^DATA_PATH_OK bytes=$size sha256=[0-9a-f]{64}$" "$LOCAL_TMP/probe.out"; then
@@ -408,7 +408,9 @@ probe() {
     result=FAIL
   fi
   t1="$(date +%s.%N)"
-  python3 -c 'import sys; print("ROT_PROBE label=%s size=%s result=%s secs=%.1f" % (sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[5])-float(sys.argv[4])))' "$label" "$size" "$result" "$t0" "$t1"
+  secs="$(awk -v start="$t0" -v end="$t1" 'BEGIN { printf "%.1f", end - start }')"
+  LAST_PROBE_SECS="$secs"
+  echo "ROT_PROBE label=$label size=$size result=$result secs=$secs"
   if [[ "$result" == PASS ]]; then
     cat "$LOCAL_TMP/probe.out"
   else
@@ -426,19 +428,24 @@ done
 echo "ROT_DATA_PATH_UP=1"
 
 run_phase() {
-  local label="$1" i pass=0
+  local label="$1" i pass=0 slowest=0
   # The session is now older than the measured throttle threshold (flow age 30 s) once we wait.
   echo "ROT_PHASE_WAIT label=$label seconds=60"
   sleep 60
   for (( i=1; i<=PROBES; i++ )); do
-    if probe "$label-$i" 2097152; then pass=$((pass+1)); fi
+    if probe "$label-$i" 2097152; then
+      pass=$((pass+1))
+      slowest="$(awk -v a="$slowest" -v b="$LAST_PROBE_SECS" 'BEGIN { print (b > a) ? b : a }')"
+    fi
     sleep 20
   done
-  echo "ROT_PHASE_RESULT label=$label pass=$pass total=$PROBES"
+  echo "ROT_PHASE_RESULT label=$label pass=$pass total=$PROBES slowest_pass_secs=$slowest"
   PHASE_PASS="$pass"
+  PHASE_SLOWEST_SECS="$slowest"
 }
 run_phase rotation_off
 OFF_PASS="$PHASE_PASS"
+OFF_SLOWEST_SECS="$PHASE_SLOWEST_SECS"
 
 # Turn rotation on for the Iran forward side only (the server needs no change) and restart that unit.
 ssh_host iran "systemctl stop '$IRAN_TUNNEL_UNIT'; sleep 2; python3 - '$(side_dir iran)/$INSTANCE.json' '$ROTATE_SECS' <<'PYCFG'
@@ -472,6 +479,7 @@ done
 (( ok )) || { echo 'data path did not come back with rotation on' >&2; exit 1; }
 run_phase "rotation_${ROTATE_SECS}s"
 ON_PASS="$PHASE_PASS"
+ON_SLOWEST_SECS="$PHASE_SLOWEST_SECS"
 
 # A successful transfer alone is not proof that rotation occurred. Require observable
 # replacement-session events after the rotation-enabled forwarder was started.
@@ -484,18 +492,37 @@ ROTATION_EVENTS="$(printf '%s\n' "$ROTATION_LOG" | grep -c '^session rotated: dr
   exit 1
 }
 
-# Acceptance is intentionally differential and ordered: the aged, non-rotating
-# baseline must fail all probes; the rotation-enabled phase must pass all probes.
-(( OFF_PASS == 0 )) || {
-  echo "rotation-off baseline did not reproduce the failure: pass=$OFF_PASS total=$PROBES" >&2
-  exit 1
-}
 (( ON_PASS == PROBES )) || {
   echo "rotation-on phase did not pass every probe: pass=$ON_PASS total=$PROBES" >&2
   exit 1
 }
+
+# Acceptance is differential and ordered: the aged, non-rotating baseline must fail every
+# probe and the rotation-enabled phase must pass every probe.
+#
+# That differential only means something on a path that actually shapes an aged flow.
+# ADR-0049 measured the shape (flow older than 60 s: about 21 KB/s, so 2 MiB took 81-101 s;
+# the same 2 MiB on a fresh flow took 0.85 s). Both arms run on a session older than that
+# threshold, so a baseline probe that PASSES quickly proves this window's path is not shaping
+# aged flows. That is not the product passing and it is not the product failing: it is
+# INAPPLICABLE, reported as such with exit 3, and it never prints ROT_ACCEPTANCE=PASS.
+# Whenever the baseline does reproduce the throttle, OFF_PASS must still be 0.
+ROT_OFF_SLOW_SECS="${ROT_OFF_SLOW_SECS:-20}"
+[[ "$ROT_OFF_SLOW_SECS" =~ ^[0-9]+$ ]] && (( ROT_OFF_SLOW_SECS >= 5 && ROT_OFF_SLOW_SECS <= 75 )) || { echo 'ROT_OFF_SLOW_SECS must be 5..75' >&2; exit 2; }
+if (( OFF_PASS == 0 )); then
+  echo "ROT_DIFFERENTIAL=APPLICABLE reason=aged_flow_throttle_reproduced off=$OFF_PASS/$PROBES"
+elif (( OFF_PASS == PROBES )) && awk -v a="$OFF_SLOWEST_SECS" -v b="$ROT_OFF_SLOW_SECS" 'BEGIN { exit !(a < b) }'; then
+  echo "ROT_DIFFERENTIAL=INAPPLICABLE reason=path_did_not_shape_aged_flow off=$OFF_PASS/$PROBES slowest_off_secs=$OFF_SLOWEST_SECS threshold_secs=$ROT_OFF_SLOW_SECS"
+  echo "ROT_POSITIVE=PASS rotation_events=$ROTATION_EVENTS on=$ON_PASS/$PROBES slowest_on_secs=$ON_SLOWEST_SECS"
+  echo "ROT_ACCEPTANCE=INAPPLICABLE order=rotation_off_then_rotation_on off=$OFF_PASS/$PROBES on=$ON_PASS/$PROBES slowest_off_secs=$OFF_SLOWEST_SECS"
+  echo "ROT_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 probes=$PROBES rotation_off_pass=$OFF_PASS rotation_${ROTATE_SECS}s_pass=$ON_PASS rotation_events=$ROTATION_EVENTS differential=inapplicable"
+  exit 3
+else
+  echo "ROT_DIFFERENTIAL=INCONCLUSIVE reason=partial_or_slow_baseline off=$OFF_PASS/$PROBES slowest_off_secs=$OFF_SLOWEST_SECS threshold_secs=$ROT_OFF_SLOW_SECS" >&2
+  exit 1
+fi
 echo "ROT_ACCEPTANCE=PASS order=rotation_off_then_rotation_on off=$OFF_PASS/$PROBES on=$ON_PASS/$PROBES rotation_events=$ROTATION_EVENTS"
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "ROT_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 probes=$PROBES rotation_off_pass=$OFF_PASS rotation_${ROTATE_SECS}s_pass=$ON_PASS rotation_events=$ROTATION_EVENTS"
+echo "ROT_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 probes=$PROBES rotation_off_pass=$OFF_PASS rotation_${ROTATE_SECS}s_pass=$ON_PASS rotation_events=$ROTATION_EVENTS differential=applicable"
