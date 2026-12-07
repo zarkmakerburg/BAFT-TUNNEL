@@ -77,6 +77,8 @@ jobs:
         run: bash lab/trusted/test-phase1-multilink-failover.sh
       - name: Check the transport health LAB harness contract
         run: bash lab/trusted/test-phase1-transport-health.sh
+      - name: Check the automatic pairing CLI LAB harness contract
+        run: bash lab/trusted/test-phase1-cli-pair.sh
       - name: Check the Fleet report LAB harness contract
         run: bash lab/trusted/test-phase1-fleet-report.sh
       - name: Check the Doctor LAB harness contract
