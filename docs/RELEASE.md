@@ -131,27 +131,28 @@ release page — not copied from the release metadata — and each one equals th
 
 Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
-## v0.6.0 — NOT PUBLISHED (release gate blocked on human approval)
+## v0.6.0 — `v0.6.0-rc.1` prerelease published; Stable `v0.6.0` NOT PUBLISHED
 
 `v0.6.0` is the release after `v0.5.0`. The product surface is unchanged: `Cargo.toml` was bumped to
 `0.6.0` (PR #709) so a Stable tag can be cut from a reviewed `main` commit, and the M06 mission completed
-the four two-host LAB arms. **Nothing has been published for `v0.6.0`** — no signed artifact, no
-`SHA256SUMS`, no SBOM, no cosign bundle, and no GitHub release. A `v0.6.0` tag exists and points at
-`48255eb`, which is contained in `main` through PR #709, but a tag on its own publishes nothing.
+the four two-host LAB arms. **Published:** the signed prerelease **`v0.6.0-rc.1`** — annotated tag `09c95f7c…` dereferencing to
+`dff3effea4c6d3bf4d8c901cf607c9e446b6c110`, `isPrerelease=true`, published 2026-12-07T18:29:40Z, eight
+assets. **Not published:** Stable `v0.6.0`. No Stable artifact, `SHA256SUMS`, SBOM or GitHub release
+exists, and `v0.5.0` remains the latest non-prerelease release.
 
-Gate status: **blocked.** Stable publication needs a signed release candidate, two-host LAB evidence
-(present, below) **and the owner's explicit approval to run the release workflow**. The approval has not
-been given, so `v0.5.0` remains the latest published release and the only one to download.
+Gate status: **Stable blocked; prerelease published.** Stable publication needs the tag ruleset change and
+the owner's explicit approval to run the release workflow (both blockers below). The prerelease was tagged
+and published on 2026-12-07 and is the download to use for testing.
 
 | Item | Record |
 |---|---|
-| Status | **not published** — no artifact, `SHA256SUMS`, SBOM or signature exists |
+| Status | **Stable not published**; prerelease `v0.6.0-rc.1` published and independently verified (below) |
 | Acceptance (pre-tag, from source) | four arms on `main` `0ed8c53`: pair [47775281267](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47775281267), UDP Direct [47776450120](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47776450120), multilink [47779493924](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47779493924), transport-health [47777926404](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47777926404) |
 | Host state before/after | read-only inventory [47781177863](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47781177863): `TWO-HOST PREFLIGHT COMPLETE`, no remote state changed, both hosts clean, no leftover units |
-| Artifact-level acceptance (from this release) | **none** — it would need a published release; that is the step the gate blocks |
-| Signature | **none** — cosign keyless signing has not run for this version |
+| Artifact-level acceptance (from this release) | **not re-run** on the published `v0.6.0-rc.1` bytes; the four two-host M06 arms above are pre-tag evidence |
+| Signature | `v0.6.0-rc.1`: `SHA256SUMS` signed by `release.yml@refs/tags/v0.6.0-rc.1`, independently verified 2026-12-07 (`Verified OK`). Stable `v0.6.0`: none |
 | Local staging | `scripts/stage-release.sh . v0.6.0` completed locally (build with `udp-carrier`, glibc floor, ALPN `baft-udp-datagram/1`, `SHA256SUMS` verified, smoke install). Staging-path evidence only; not acceptance evidence and not a substitute for the signed build |
-| Required checks | `rust`, `ubuntu-2204-baseline`, `lab-config` green on the merged heads `64b1af3` (PR #711) and `9280975` (PR #710), enforced per PR by `release.yml` for a stable tag |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on `dff3eff` (links in the verification table below); `release.yml` enforces the three checks on a Stable tag |
 | Gate decisions | ADR-0046 decisions 14-19 unchanged: no independent review, Direct only, injected loss labelled, no performance claim, plane inside the artifact but inert at runtime |
 
 **Evidence levels stay separate.** CI (the required checks), local staging, and the two-host LAB runs above
@@ -162,18 +163,77 @@ Iran↔abroad path loss or jitter. There is no independent audit of the datagram
 The three `release.yml` runs recorded for this version (47786756792, 47787065866, 47787329726) all failed
 before any build: the tagged commit was not yet an ancestor of `main` in the first, and a stray branch of
 the same name shadowed the tag ref in the others. Both causes were removed afterwards (PR #709 merged,
-branch deleted), and no release run has been started since, by design — the gate above is what stops it.
+branch deleted). This history is superseded for the prerelease: `v0.6.0-rc.1` was tagged on `dff3eff` and
+published successfully on 2026-12-07 (runs 47890460006 and 47890503075). Stable is stopped by the two
+blockers below, not by a failing run.
+
+### Independent verification of `v0.6.0-rc.1` (2026-12-07)
+
+Run outside CI on the downloaded release assets:
+
+```
+TAG=v0.6.0-rc.1
+sha256sum -c SHA256SUMS
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle \
+  --certificate-identity "https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+| Check | Result |
+|---|---|
+| Asset download | all eight assets fetched from the release page; sizes match the release metadata |
+| `sha256sum -c SHA256SUMS` | **all six listed artifacts OK, exit 0**. `SHA256SUMS` is not listed in itself; it is covered by the signature |
+| `cosign verify-blob` | **`Verified OK`, exit 0**, cosign v3.1.6, independent of the release workflow |
+| Certificate | Fulcio leaf issued by `sigstore-intermediate`, validity 2026-12-07T18:29:33Z–18:39:33Z, SAN `URI:https://github.com/zarkmakerburg/BAFT-TUNNEL/.github/workflows/release.yml@refs/tags/v0.6.0-rc.1` |
+| Rekor | transparency log index `4288359870` in the bundle |
+| Recorded digests | `SHA256SUMS` `c96043ec5e494948dc78556f29e6f99b44481ff8d8277bdb45638006d7440a6e`; `SHA256SUMS.cosign.bundle` `45d21211edcf0d62babcd4da97e8f278ff17ce82fbd0d34e6f9d11c989340ee4` |
+| Engine pin | `engine-manifest-v0.6.0-rc.1.json` pins `artifact_sha256 = e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647`, the digest `SHA256SUMS` records for `baft-engine-v0.6.0-rc.1-linux-amd64` |
+| Tag | annotated tag object `09c95f7c6278906eb826d4e8b89ee4baf4045e68` dereferences to commit `dff3eff`; release `target_commitish` is `dff3eff` |
+| Required checks on `dff3eff` | `rust` [job 146870283746](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870283746) and `ubuntu-2204-baseline` [job 146870284375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870284375) in run [47888015015](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015); `lab-config` run [47894427198](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47894427198) |
+
+This confirms provenance of `SHA256SUMS` and integrity of the six listed artifacts. It is **not** a two-host
+acceptance run of the published package and adds no LAB or production evidence. Local staging
+(`scripts/stage-release.sh`, `SHA256SUMS` verified, ALPN `baft-udp-datagram/1` present) remains
+staging-path evidence only. Gate decisions ADR-0046 14–19 are unchanged: no independent security review,
+Direct only, injected loss labelled, no performance claim, plane present in the artifact but inert at runtime.
+
+### Stable `v0.6.0` — blockers
+
+| Blocker | Detail |
+|---|---|
+| Immutable tag | `v0.6.0` is a lightweight tag at `48255eb`. The active `v-tags-immutable` ruleset (`deletion`, `update`, `non_fast_forward`, **no bypass actors**) refuses to delete or move it, so it cannot be re-pointed at `dff3eff` from the agent or by an ordinary push |
+| Fleet Join LAB | Preflight run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) fails in `two-host-preflight` with `REMOTE HOST IDENTIFICATION HAS CHANGED!` for the key pinned in `LAB_SSH_KNOWN_HOSTS` (environment `baft-tunnel-fleet-lab-20261121`); the pinned secret needs an owner refresh and a host-key change review |
+
+No authorization to create a Stable release is recorded. `v0.5.0` remains the latest non-prerelease release.
+
+### Tag promotion steps (owner-gated)
+
+1. Confirm `main` is `dff3effea4c6d3bf4d8c901cf607c9e446b6c110` and the three required checks are green on it (links above).
+2. Change the `v-tags-immutable` ruleset: add a bypass actor for the owner account, or temporarily disable it. Record who changed it; step 6 restores it. Without this, step 3 is refused and nothing else runs.
+3. With tag-push rights, replace the stale tag with an annotated tag on the reviewed commit:
+   ```
+   git fetch origin --tags
+   git tag -d v0.6.0
+   git push origin :refs/tags/v0.6.0
+   git tag -a v0.6.0 dff3effea4c6d3bf4d8c901cf607c9e446b6c110 -m "BAFT-TUNNEL v0.6.0"
+   git push origin refs/tags/v0.6.0
+   ```
+   Then check `git rev-list -n1 v0.6.0` is `dff3eff` and `git merge-base --is-ancestor v0.6.0 origin/main` succeeds (SA-03). Keep the tag name free of any same-named branch: a shadowing branch caused two of the three failed `release.yml` runs recorded earlier for this version.
+4. The tag push starts `release.yml`. To run it manually, use `v0.6.0` as the workflow ref (`gh workflow run release.yml --ref v0.6.0`). It refuses to publish unless the required checks on the tagged SHA are green and the ALPN check passes on both the bare and package-installed binary.
+5. Verify the published bytes exactly as for the prerelease, with `TAG=v0.6.0`, then confirm the release is **not** a prerelease and its tag dereferences to `dff3eff`.
+6. Restore `v-tags-immutable` to its pre-promotion state (no bypass actors) and record the change.
+7. Update this file, [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and Issue #2 with the run ids, tag object, digests and verification output.
 
 Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
 ## Known issues (Stable)
 
-### v0.6.0 (not published)
+### v0.6.0 (Stable not published; `v0.6.0-rc.1` prerelease published)
 
-- **Not a release yet.** No asset, checksum or signature exists; do not cite `v0.6.0` as installable.
+- **Stable not published.** No `v0.6.0` asset, checksum or signature exists; do not cite `v0.6.0` as Stable or installable. The signed prerelease `v0.6.0-rc.1` is downloadable for testing and verified as recorded above.
 - **S5 technical evidence gaps and residual risks remain tracked.** Independent reviewer sign-off is not required under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md); no audit claim is made where no audit occurred.
-- **Reverse UDP / NAT rebinding / PMTU are not accepted** ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244), ADR-0058): design only, nothing implemented or measured, a Reverse tunnel with a `udp` block is still refused at validation.
-- **Fleet Join was left untouched** — its host fingerprint does not match, so it was not run and its secret was not altered; it stays a separate environment outside this release.
+- **Reverse UDP / NAT rebinding / PMTU are not accepted** ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244), ADR-0058): the design is still Proposed (PR #650 draft); config validation and loopback reverse-topology tests exist, but the two-host LAB gate and the real-path NAT rebinding and PMTU measurements are open.
+- **Fleet Join was left untouched** — the two-host preflight fails on an SSH host-key mismatch against the pinned `LAB_SSH_KNOWN_HOSTS`, so it did not run and no secret was altered; it stays a separate environment outside this release.
 - **Permission conflicts** are documented on [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and held for the owner's decision.
 
 ### v0.5.0 (released 29 November 2026)

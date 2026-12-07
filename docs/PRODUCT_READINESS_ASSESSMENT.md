@@ -41,7 +41,7 @@ Every row is a separate evidence level; a green row in one does not upgrade anot
 | `lab-config` on `dff3eff` | **PASS (hosted CI)** | run [47894427198](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47894427198) |
 | `rust` / `ubuntu-2204-baseline` on `dff3eff` | **PASS (hosted CI)** | `rust` job [146870283746](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870283746) and `ubuntu-2204-baseline` job [146870284375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870284375), both `success`, in run [47888015015](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015). The local suite listed above is additional evidence, not a substitute |
 | Prerelease `v0.6.0-rc.1` | **Published (prerelease)** | Tag on `dff3eff`; `tag-prerelease.yml` run [47890460006](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47890460006); `release.yml` run [47890503075](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47890503075), eight assets, `isPrerelease=true` |
-| Independent signature verification of published assets | **NOT TESTED** | cosign is not installed in the mission VM; only the release workflow's own cosign step ran |
+| Independent signature verification of published assets | **PASS** | `cosign verify-blob` on the published `SHA256SUMS` → `Verified OK`, exit 0, identity `release.yml@refs/tags/v0.6.0-rc.1`, issuer `token.actions.githubusercontent.com`; `sha256sum -c SHA256SUMS` → all six artifacts OK. Recorded in `docs/RELEASE.md` |
 | Stable `v0.6.0` | **BLOCKED — not published** | The existing lightweight `v0.6.0` tag at `48255ebb06565baaeabb5a1bfc08dbd53b5898c0` cannot be moved: the `v-tags-immutable` ruleset is active with no bypass actors |
 | Fleet Join two-host LAB | **BLOCKED** | Preflight run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) failed on SSH host-key mismatch (`LAB_SSH_KNOWN_HOSTS` in environment `baft-tunnel-fleet-lab-20261121`) |
 | ADR-0058 Reverse UDP | **(b), (c), (d), (f) code/loopback; (a), (e), (g), (h) open** | See §5 |
@@ -398,6 +398,7 @@ This is an ordered, evidence-based path. No dates are fabricated. Each step depe
 - PR #716, #717, #718 and #719: merged before this revision; no other PR was merged by this mission
 - Local verification on `dff3eff`: `cargo test --all-targets` 711 passed / 0 failed / 8 ignored; `udp_carrier` 7 and `udp_relay` 35 passed with `--features udp-carrier`; fmt and clippy clean; release build with `udp-carrier` OK; panel-react 126 tests, typecheck, build and `dist` check pass; `stage-release.sh` verified `SHA256SUMS`
 - All three required checks are green on `dff3eff`: `rust` and `ubuntu-2204-baseline` in run 47888015015 (jobs 146870283746 and 146870284375), `lab-config` in run 47894427198
+- The published `v0.6.0-rc.1` assets were downloaded and independently verified on 2026-12-07: `sha256sum -c SHA256SUMS` OK for all six listed artifacts, `cosign verify-blob` → `Verified OK` with the tag-scoped workflow identity
 - Prerelease `v0.6.0-rc.1` published (eight assets, `isPrerelease=true`) via runs 47890460006 and 47890503075
 - Stable `v0.6.0` not published: the `v-tags-immutable` ruleset blocks moving the tag at `48255eb`
 - Fleet Join preflight failed on an SSH host-key mismatch (run 47891671062)
