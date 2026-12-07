@@ -98,6 +98,13 @@ grep -Fq "rm -rf '\$REMOTE_BASE'" "$harness"
 grep -Fq "test ! -e '\$REMOTE_BASE'" "$harness"
 grep -Fq 'PAIR_REMOTE_BINARY_VERIFIED' "$harness"
 grep -Fq 'PAIR_FINGERPRINTS_MATCH' "$harness"
+# Both fingerprints must be read with a value-only pattern: the offer side prints the value
+# mid-sentence, so a fixed field index reads the wrong word (run 47770851748).
+grep -Fq '[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}' "$harness"
+if grep -nE 'fingerprint.*awk|awk.*fingerprint' "$harness"; then
+  echo 'fingerprints are parsed by field index' >&2
+  exit 1
+fi
 grep -Fq 'PAIR_CONFIG_SHAPE_OK' "$harness"
 grep -Fq 'PAIR_NEGATIVE_TAMPERED_CODE' "$harness"
 grep -Fq 'PAIR_ROTATION_EVENTS' "$harness"
