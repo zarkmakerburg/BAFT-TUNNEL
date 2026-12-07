@@ -57,8 +57,7 @@ removing the previous 54-character truncation collision.
 (`phase1-rust` run 45246317643, head `4eda1d0`): all 80 cross-instance connections were denied by kernel socket
 permissions before helper activation, and B's helper invocation ID, config and backup state were unchanged. Source/unit
 tests alone still do not prove the privileged boundary; this run does. Hosted-runner systemd is not the two-host LAB: no
-LAB, production host, install on real hardware, release or deploy operation was performed. No external review was performed (reviewer sign-off is not required under the owner policy);
-approved this remediation yet.
+LAB, production host, install on real hardware, release or deploy operation was performed. No external review was performed; reviewer sign-off is not required under the owner policy.
 
 The inherited shared-account assumptions for the other file-based helpers are explicitly scoped in ADR-0023 and
 ADR-0026; this amendment does not claim to authenticate those older helper verbs.
