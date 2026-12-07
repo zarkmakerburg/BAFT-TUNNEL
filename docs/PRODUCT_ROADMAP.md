@@ -1,10 +1,71 @@
 # BAFT-TUNNEL — Product Roadmap and Verified Delivery Queue
 
-**Status snapshot:** 2026-12-07 — **`v0.5.0` is the latest release** (annotated tag `v0.5.0` on `aa6cb43`, marked latest, not a prerelease; its datagram-plane surface is Preview). **`v0.3.1` remains the latest release that claims Stable maturity**. The dated block in §9 is the current table; older text below is historical. The owner has removed independent reviewer sign-off as an acceptance gate; S5 technical findings and evidence gaps remain tracked under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md).
+**Status snapshot:** 2026-12-07 — `main` is verified at `dff3effea4c6d3bf4d8c901cf607c9e446b6c110`. The published `v0.6.0-rc.1` prerelease is tagged at this SHA; `Cargo.toml` is `0.6.0`. The stable `v0.6.0` promotion is **not complete**: ADR-0058's eight gates and real two-host LAB evidence remain unverified/blocked, and production deployment was not attempted. `v0.5.0` remains the latest non-prerelease release; `v0.3.1` remains the latest release claiming Stable maturity. The dated block in §9 is the current table; older text below is historical. The owner has removed independent reviewer sign-off as an acceptance gate; S5 technical findings and evidence gaps remain tracked under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md).
 **Source baseline:** live `main` checkpoint `9118d98fc79560bc72029ecc39e57b0856fae9a7` (doc reconciliation after #445 merge; 672 tests passed, 0 failed, 8 ignored). All 4 draft security PRs (#598 docs, #599 connection saturation, #600 CRL replay, #602 systemd resolver) now reconciled onto current main via merge (branches updated, not merged to main; draft status preserved). PR #602 adds `src/systemd_units.rs` (fail-closed systemd unit resolver, 686 tests on branch). Older baselines below are historical snapshots. This SHA is the value when the file was written; `main` moves, so verify with `git rev-parse origin/main`. Evidence level for the release itself: signed Stable tag `v0.2.0` on `76c12cb` (= rc.12 binary, sha256 `4c922d02…9136`); post-release PRs #255/#257/#258 are merged to `main` and are **not** in any release yet. Earlier baselines (`b61765f`, `82d77b3`, U7 pinned to `1219f547`) are historical.
 **Gate status:** P0-1..P0-5 remain closed. D2 panel-managed `tcp-tls` CSR/certificate lifecycle is implemented and merged in [PR #150](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/150) (merge `e5a7451f259be7df14187a58db5fe1c29c51a81b`); exact-head CI/two-host evidence is recorded in that PR, and a trusted repeat on the immutable RC.7 candidate passed in [LAB run 42996224181](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42996224181). U1 CRL renewal and real two-host push are proven by [LAB run 42656507521](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/42656507521) on ancestor code SHA `8be74376176442106669f4a81293f0865629ecaf`: CRL number `0x1002→0x1003`, 30-day validity, both nodes report `crl_state=ok`, 2 MiB tunnel recovery, short/replayed CRLs refused. The repeat D2 LAB reported `host_drift=none`; the earlier unrelated nftables delta was not reproduced, but its source remains unattributed (S10).
 **Release:** `v0.5.0` is the latest release (latest flag, not a prerelease) and the current download; it ships the opt-in datagram plane and its operator-visible status surface. `v0.3.1` is the latest release whose *maturity* claim is Stable, cut from reviewed `main` after the signed `v0.3.1-rc.2` with hosted-CI-only evidence. Both are recorded in [RELEASE.md](RELEASE.md); earlier Stable `v0.3.0` and `v0.2.0` evidence stays in [STABLE_0.2.0_EVIDENCE.md](STABLE_0.2.0_EVIDENCE.md) and the release notes. Reverse and BAFT ship as **Preview**; `ready` stays Unknown by design. Production deploy is not claimed.
 **Product status:** latest released version: **`v0.5.0`** (datagram plane Preview, opt-in). Maturity: **Active Development** (Reverse, BAFT and stream resume are Preview). Production readiness: **not verified**; `ready` remains Unknown unless independently verified under the readiness contract. Main is protected; all code changes continue through PRs and exact-SHA CI. Next release target: **`v0.6.0`**, scoped in §9 and in the Issue #2 checkpoint.
+
+
+ 
+## 9.17 Owner-approved post-`v0.6.0` product direction (2026-12-07)
+
+**Decision status: APPROVED FOR ROADMAP; IMPLEMENTATION DEFERRED.** The owner approved this direction on 2026-12-07. No implementation of these items is to begin until the stable `v0.6.0` release has been published and its post-release state is confirmed. The current `v0.6.0-rc.1` prerelease does not satisfy this prerequisite. The in-flight worker mission and the remaining `v0.6.0` acceptance/release work take precedence and must not be disrupted by this future roadmap.
+
+### Product positioning and architecture
+
+BAFT-TUNNEL is to evolve as a **modular, multi-engine server-connectivity platform** (Secure Server Connectivity Infrastructure), not as a product tied to one transport implementation.
+
+- The platform/control plane owns API, Agent, Dashboard, CLI, Fleet operations, identity/PKI, installation, policy, lifecycle and observability contracts.
+- **Native Rust Engine** is an independently usable engine.
+- **BAFT Engine** is an optional, independently installed external engine; it is one engine among several, not the platform core and not a mandatory dependency.
+- Future third-party or first-party engines may be added through the same versioned contract without rewriting or reinstalling the platform core.
+- Engine-specific data planes, schedulers, carriers, recovery semantics and protocols remain free to differ; the common contract must not flatten them into an artificial lowest common denominator.
+- A missing, stopped or removed optional engine must not break other engines or the platform. Go remains outside the Rust core; BAFT remains a separate process boundary.
+- Engine selection is available per Tunnel only where the selected engine actually supports the requested topology and capabilities. Switching engines must not claim session continuity unless a separately specified and tested migration contract proves it.
+
+### Post-stabilization work packages
+
+The following sequence is the planned roadmap after stable `v0.6.0`; sequencing may be refined after the initial audit, but the release prerequisite is binding.
+
+| Work package | Scope | Exit evidence |
+|---|---|---|
+| **P0 — Installed Capability & Engine Inventory** | Audit every engine and capability already present in code, packages, manifests, installers, Agent, API and UI. Identify hidden, disabled, Preview, Experimental, partially wired and unsupported states. | Versioned inventory with exact install/runtime/UI/API evidence; no capability promoted based on code presence alone. |
+| **M0 — Existing Architecture Audit** | Map current Engine Host, adapters, manifests, pins, lifecycle, capability declarations and operational gaps. Reconcile with existing ADRs before proposing new abstractions. | Architecture gap report and compatibility matrix; no duplicate contract introduced without rationale. |
+| **M1 — Engine Contract & Registry** | Complete a versioned Engine Manifest (identity, version, digest, signature, dependencies, OS/architecture support), capability registry, schema validation, compatibility negotiation and health/metrics/security interfaces. | Contract tests, invalid-manifest rejection, signature/digest verification and version-negotiation tests. |
+| **M2 — Engine Lifecycle Management** | Independently install, enable, start, stop, upgrade, rollback and remove engines using safe, atomic and recoverable operations. | End-to-end lifecycle tests, rollback/failure injection, signed artifact verification and isolation tests. |
+| **M3 — First-class Multi-Engine Support** | Operate Native Rust and BAFT as separate implementations under the same platform contracts; neither is mandatory for the other. | Both engines independently installable/selectable and demonstrably operational; absence/failure of either does not break the other. |
+| **M4 — Extensible Engine Ecosystem** | Define the integration path for additional engines; assess candidates only after contract stability. No specific new engine is pre-approved by this roadmap. | A documented SDK/adapter onboarding path and conformance suite; candidate selection requires a separate owner decision. |
+| **M5 — Dashboard, API & CLI Operations** | Expose engine discovery, install/enable/disable, lifecycle, per-Tunnel engine selection, supported capabilities, compatibility and truthful status. | UI/API/CLI end-to-end tests with role authorization and accurate state transitions. |
+| **M6 — Comparative Benchmarking** | Benchmark engines under controlled equivalent workloads and disclose differences in supported topology/features. | Reproducible per-engine results for throughput, RTT percentiles, jitter, loss, CPU/RSS, concurrency, recovery and soak; no unsupported superiority claims. |
+| **M7 — Fleet-wide Multi-Engine Operations** | Inventory, policy, rollout, health, drift, upgrade and rollback across nodes and engines. | Multi-node conformance, staged rollout/rollback and fleet observability evidence. |
+
+### Mandatory operationalization of already-installed capabilities
+
+The roadmap also requires existing installed engines and capabilities to move beyond hidden, disabled or Preview-only presentation **where technically and securely eligible**. This is a first-class workstream, not a side effect of M3.
+
+1. Discover every installed or bundled engine and every implemented capability, including items currently hidden from the Dashboard, Agent or API.
+2. Trace each capability end to end: artifact/package → installer/store → runtime host/adapter → Agent/API → Dashboard/CLI → health and metrics.
+3. Repair incomplete wiring and expose eligible capabilities through the supported interfaces; remove accidental UI/API hiding only after backend authorization and safety conditions are satisfied.
+4. Provide accurate per-engine/per-capability states, at minimum: `installed`, `available`, `enabled`, `operational`, `preview`, `experimental`, `unsupported`, `blocked` and `unknown`. Do not collapse these into a generic “available” badge.
+5. Promote Preview/Experimental capabilities to Stable only after their own security, compatibility, reliability, performance and real-path acceptance criteria pass. A UI toggle, successful compilation, unit test or installed binary alone is insufficient proof.
+6. Where a capability cannot safely be promoted, expose its actual limitation and reason rather than silently hiding it or falsely marking it operational.
+7. Provide lifecycle controls only for operations supported by the backend, with authorization, preview/consequence, verification receipt and rollback where applicable.
+
+### Cross-cutting acceptance requirements
+
+- Engine manifests and updates are authenticated; digests/signatures and dependencies are verified before activation.
+- Engine isolation, least privilege, resource limits and failure containment are explicit.
+- Capability declarations are versioned and truthful; unsupported combinations are rejected before applying configuration.
+- Health and metrics distinguish process-alive from service-ready and real data-path operation; stale/missing evidence is `unknown`.
+- Lifecycle operations are auditable, atomic where possible, and recover safely after interruption.
+- UI progressively discloses advanced engine detail while preserving the binding simple/task-first UX decision D-008.
+- No new engine candidate, host, production deployment, privileged networking capability or change to existing security boundaries is implicitly authorized by this roadmap.
+
+### Release and execution gate
+
+**Do not start P0/M0 or any implementation in this section before stable `v0.6.0` is published and verified.** First close the currently outstanding `v0.6.0` gates (including ADR-0058 and the required real two-host LAB evidence), then verify the stable tag/artifacts and update the roadmap's release snapshot. Only then should a new worker mission be issued for the installed-capability inventory and Multi-Engine architecture. The current worker's task must finish independently; this roadmap entry does not redirect, interrupt or expand that mission.
+
 
 **Update 2026-12-03 (latest) — the transport-health LAB is green end to end on the real hosts (LAB).** Run [47068530739](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47068530739) on `main` `27aa66e` (candidate checks `rust`, `ubuntu-2204-baseline`, `lab-config` all green) concluded **success**: `TH_LOOPBACK_QDISC` reported `noqueue` on both hosts, `DATA_PATH_OK bytes=31457280 sha256=861aaa7f…`, `TH_LOSS_VERDICT offset=16s state=unavailable reason=probe-loss`, `TH_LOSS_ARM state=unavailable probe_loss=0.5 reasons=["probe loss 50% at or above 50%"] observed_probe_verdict=1`, `DATA_PATH_OK bytes=134217728 sha256=04f12b83… secs=64.3` under that loss, `TH_AFTER_CUT attempt=1 state=unavailable`, and `TH_ACCEPTANCE=PASS … heavy_loss=unavailable after_cut=unavailable`. The earlier `data path never came up` failure was a stale `netem … loss 60% delay 50ms` on Iran's loopback poisoning the tunnel's own TLS handshake, not a product defect. Five harness defects were fixed to get here (#629 `9033533`, #630 `8b2615`, #631 `572a4a1`, #632 `393b234`, #633 `54f2465`, #634 `a15975e`, #635 `a647ced`, #636 `27aa66e`); the `0.5` threshold, `min_probes=10`, the `unavailable` state and the `probe loss` reason were never relaxed, and `src/transport_health.rs` did not change. This closes #617's real-path limit. Still open for `v0.6.0`: UDP reverse path, NAT rebinding/PMTU, the per-tuple benchmark, and the applicable technical S5 evidence gaps. Independent reviewer sign-off is not a gate. No tag, release or deployment.
 
