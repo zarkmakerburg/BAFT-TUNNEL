@@ -40,6 +40,39 @@ if grep -Fq 'TAMPERED="${OFFER_CODE%?}' "$harness"; then
 fi
 grep -Fq 'TUNNEL_PORT=18300' "$harness"
 grep -Fq 'SERVICE_PORT=18080' "$harness"
+# Regression: a command substitution that returned quoted text inside an already quoted remote
+# command made the remote script arrive with an unmatched quote; the preflight died at
+# "unexpected EOF" before it contacted a host (run 47764250133). This renders the preflight exactly
+# as the harness builds it and syntax-checks what a host would receive.
+grep -Fq "extra_unit_assert=\"! systemctl is-active --quiet '\$ECHO_UNIT'\"" "$harness"
+python3 - "$harness" <<'PYQUOTE'
+import subprocess, sys, tempfile, os
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+start = next(i for i, l in enumerate(lines) if 'ssh_host "$side" "set -eu' in l)
+end = next(i for i in range(start + 1, len(lines)) if lines[i] == '  "')
+call = "\n".join(lines[start:end + 1])
+prelude = '''
+set -Eeuo pipefail
+side=abroad
+REMOTE_BASE=/opt/baft-pair-lab-1
+INSTANCE=pairlab-1
+ECHO_UNIT=echo-1
+extra_unit_assert="! systemctl is-active --quiet 'echo-1'"
+tunnel_unit_for() { printf 'baft-thlab@%s.service' "$1"; }
+ssh_host() { printf '%s\\n' "$2" > "$REMOTE_TEXT"; }
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    out = os.path.join(tmp, "remote.txt")
+    script = os.path.join(tmp, "preflight.sh")
+    open(script, "w", encoding="utf-8").write(prelude + call + "\n")
+    subprocess.run(
+        ["bash", script], check=True, env={**os.environ, "REMOTE_TEXT": out}, cwd=os.path.dirname(os.path.abspath(sys.argv[1]))
+    )
+    remote = open(out, encoding="utf-8").read()
+    check = subprocess.run(["bash", "-n"], input=remote, text=True, capture_output=True)
+    assert check.returncode == 0, ("the rendered preflight script does not parse:", check.stderr, remote[:400])
+print("PAIR_PREFLIGHT_REMOTE_SYNTAX_OK")
+PYQUOTE
 grep -Fq 'unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS' "$harness"
 grep -Fq 'StrictHostKeyChecking=yes' "$harness"
 if grep -Fq 'StrictHostKeyChecking=no' "$harness"; then

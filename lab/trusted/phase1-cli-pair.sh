@@ -167,6 +167,12 @@ trap cleanup EXIT
 # Fail closed if hosts are not already provisioned with the two distinct service identities.
 # This workflow never creates or edits host accounts, firewall rules, packages or persistent units.
 for side in iran abroad; do
+  # Built here rather than inside the remote command: a command substitution in the quoted ssh
+  # string emitted an unmatched quote and the whole preflight died before contacting a host.
+  extra_unit_assert=':'
+  if [[ "$side" == abroad ]]; then
+    extra_unit_assert="! systemctl is-active --quiet '$ECHO_UNIT'"
+  fi
   ssh_host "$side" "set -eu
     test \$(id -u) -eq 0
     command -v systemd-run >/dev/null
@@ -195,7 +201,7 @@ for side in iran abroad; do
     test ! -e '$REMOTE_BASE' && test ! -L '$REMOTE_BASE'
     test ! -e '/run/baft-tunnel/$INSTANCE' && test ! -L '/run/baft-tunnel/$INSTANCE'
     ! systemctl is-active --quiet '$(tunnel_unit_for "$side")'
-    $([[ "$side" == abroad ]] && printf \"! systemctl is-active --quiet '%s'\" "$ECHO_UNIT" || printf ':')
+    $extra_unit_assert
     if systemctl list-units --type=service --state=running --no-legend 'baft-tunnel@*.service' | grep -q .; then
       echo 'existing BAFT-TUNNEL data-plane unit found; refusing shared-host candidate execution' >&2
       exit 2
@@ -325,7 +331,7 @@ ssh_host abroad "systemd-run --quiet --collect --unit='$ECHO_UNIT' --property=Us
 
 # ---------------------------------------------------------------- the documented pairing path
 echo "PAIR_LAB_OFFER host=abroad name=$TUNNEL_NAME tunnel_port=$TUNNEL_PORT service_port=$SERVICE_PORT"
-ssh_host abroad "setsid runuser -u baft-tunnel -- '$REMOTE_BIN' pair offer --name '$TUNNEL_NAME' --service-port '$SERVICE_PORT' --tunnel-port '$TUNNEL_PORT' --host '$LAB_ABROAD_HOST' --dir '$SERVE_DIR' --instance '$INSTANCE' --yes > '$REMOTE_BASE/offer.log' 2>&1 < /dev/null & echo \$! > '$REMOTE_BASE/offer.pid'"
+ssh_host abroad "setsid runuser -u baft-tunnel -- '$REMOTE_BIN' pair offer --name '$TUNNEL_NAME' --service-port '$SERVICE_PORT' --tunnel-port '$TUNNEL_PORT' --host '$LAB_ABROAD_HOST' --dir '$SERVE_DIR' --yes > '$REMOTE_BASE/offer.log' 2>&1 < /dev/null & echo \$! > '$REMOTE_BASE/offer.pid'"
 ssh_host abroad "cat '$REMOTE_BASE/offer.pid'" > "$OFFER_PID_FILE"
 OFFER_CODE=""
 for _ in $(seq 1 30); do
@@ -346,12 +352,12 @@ TAMPERED="${OFFER_CODE:0:$TAMPER_AT}${TAMPER_CHAR}${OFFER_CODE:$(( TAMPER_AT + 1
 [[ "$TAMPERED" != "$OFFER_CODE" ]] || { echo 'could not build a distinct tampered code' >&2; exit 1; }
 echo "PAIR_NEGATIVE_TAMPERED_CODE attempt=1 mutated_offset=$TAMPER_AT"
 set +e
-ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept '$TAMPERED' --dir '$FWD_DIR' --instance '$INSTANCE' --location iran" > "$LOCAL_TMP/tampered.out" 2>&1
+ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept '$TAMPERED' --dir '$FWD_DIR' --location iran" > "$LOCAL_TMP/tampered.out" 2>&1
 TAMPERED_RC=$?
 set -e
 tail -n 5 "$LOCAL_TMP/tampered.out" || true
 (( TAMPERED_RC != 0 )) || { echo 'a tampered pairing code was accepted' >&2; exit 1; }
-ssh_host iran "test ! -e '$FWD_DIR/$INSTANCE.json' && test ! -e '$FWD_DIR/node.key'" || {
+ssh_host iran "test ! -e '$FWD_DIR/config.json' && test ! -e '$FWD_DIR/node.key'" || {
   echo 'a refused pairing left configuration or keys behind' >&2; exit 1;
 }
 echo "PAIR_NEGATIVE_TAMPERED_CODE refused=1 rc=$TAMPERED_RC leftovers=0"
@@ -359,18 +365,18 @@ echo "PAIR_NEGATIVE_TAMPERED_CODE refused=1 rc=$TAMPERED_RC leftovers=0"
 # The real code goes over stdin (`accept -`), as the product documents, so it never appears in the
 # host's process list. `accept` succeeding is itself the proof that the code arrived.
 echo "PAIR_LAB_ACCEPT host=iran code_delivery=stdin"
-printf '%s\n' "$OFFER_CODE" | ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept - --dir '$FWD_DIR' --instance '$INSTANCE' --location iran" > "$LOCAL_TMP/accept.out" 2>&1
+printf '%s\n' "$OFFER_CODE" | ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept - --dir '$FWD_DIR' --location iran" > "$LOCAL_TMP/accept.out" 2>&1
 cat "$LOCAL_TMP/accept.out"
 ACCEPT_FP="$(grep -oE 'Key fingerprint: [0-9a-f-]{14}' "$LOCAL_TMP/accept.out" | awk '{print $3}' | head -1 || true)"
 
 for _ in $(seq 1 30); do
-  ssh_host abroad "grep -q 'Configuration written' '$REMOTE_BASE/offer.log' && test -e '$SERVE_DIR/$INSTANCE.json'" && break
+  ssh_host abroad "grep -q 'Configuration written' '$REMOTE_BASE/offer.log' && test -e '$SERVE_DIR/config.json'" && break
   sleep 1
 done
-ssh_host abroad "test -e '$SERVE_DIR/$INSTANCE.json' && test -e '$SERVE_DIR/node.key'" || {
+ssh_host abroad "test -e '$SERVE_DIR/config.json' && test -e '$SERVE_DIR/node.key'" || {
   echo 'pair offer did not write the serving configuration' >&2; exit 1;
 }
-ssh_host iran "test -e '$FWD_DIR/$INSTANCE.json' && test -e '$FWD_DIR/node.key'" || {
+ssh_host iran "test -e '$FWD_DIR/config.json' && test -e '$FWD_DIR/node.key'" || {
   echo 'pair accept did not write the forwarding configuration' >&2; exit 1;
 }
 OFFER_FP="$(ssh_host abroad "grep -oE 'key fingerprint: [0-9a-f-]{14}' '$REMOTE_BASE/offer.log' | awk '{print \$2}' | head -1" || true)"
@@ -381,8 +387,8 @@ OFFER_FP="$(ssh_host abroad "grep -oE 'key fingerprint: [0-9a-f-]{14}' '$REMOTE_
 echo "PAIR_FINGERPRINTS_MATCH value=$OFFER_FP"
 
 # Fetch the two written configurations for the shape check (they contain no private key material).
-ssh_host abroad "cat '$SERVE_DIR/$INSTANCE.json'" > "$LOCAL_TMP/serve.json"
-ssh_host iran "cat '$FWD_DIR/$INSTANCE.json'" > "$LOCAL_TMP/fwd.json"
+ssh_host abroad "cat '$SERVE_DIR/config.json'" > "$LOCAL_TMP/serve.json"
+ssh_host iran "cat '$FWD_DIR/config.json'" > "$LOCAL_TMP/fwd.json"
 python3 - "$LOCAL_TMP" "$INSTANCE" "$LAB_ABROAD_HOST" "$SERVICE_PORT" "$TUNNEL_PORT" <<'PYCFG'
 import json, sys
 tmp, inst, abroad, service_port, tunnel_port = sys.argv[1:6]
@@ -404,8 +410,13 @@ assert serve["target"].endswith(":" + service_port), serve["target"]
 assert fwd["listen"].startswith("127.0.0.1:"), fwd["listen"]
 assert fwd["listen"].endswith(":" + service_port), fwd["listen"]
 assert fwd["remote"] == f"{abroad}:{tunnel_port}", fwd["remote"]
-assert fwd["server_name"] == f"IP:{abroad}", fwd["server_name"]
-print("PAIR_CONFIG_SHAPE_OK engine=tcp-tls direction=direct listen_and_target_ported=1 peer_ids_linked=1 rotation_default_secs=10")
+# The forwarder's server name comes from the serving certificate's SAN, so it is the bare peer
+# address for an IP pairing (setup::join takes it from the peer bundle).
+assert fwd["server_name"] in (abroad, f"IP:{abroad}"), fwd["server_name"]
+print(
+    "PAIR_CONFIG_SHAPE_OK engine=tcp-tls direction=direct listen_and_target_ported=1 "
+    f"peer_ids_linked=1 rotation_default_secs=10 server_name={fwd['server_name']}"
+)
 PYCFG
 
 # ---------------------------------------------------------------- run the pair it just wrote
@@ -427,14 +438,14 @@ ssh_host abroad "systemd-run --quiet --collect --unit='$ABROAD_TUNNEL_UNIT' $ser
   --property=RuntimeDirectoryMode=0750 --property='Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/$INSTANCE/control.sock' \
   --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128 $IRAN_CIDR' \
   --property='RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' \
-  -- '$REMOTE_BIN' apply --config '$SERVE_DIR/$INSTANCE.json' --confirm"
+  -- '$REMOTE_BIN' apply --config '$SERVE_DIR/config.json' --confirm"
 echo "PAIR_LAB_START_TUNNEL host=iran unit=$IRAN_TUNNEL_UNIT"
 ssh_host iran "systemd-run --quiet --collect --unit='$IRAN_TUNNEL_UNIT' $service_unit_props \
   --property=WorkingDirectory='$FWD_DIR' --property='RuntimeDirectory=baft-tunnel/$INSTANCE' \
   --property=RuntimeDirectoryMode=0750 --property='Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/$INSTANCE/control.sock' \
   --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128 $ABROAD_CIDR' \
   --property='RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' \
-  -- '$REMOTE_BIN' apply --config '$FWD_DIR/$INSTANCE.json' --confirm"
+  -- '$REMOTE_BIN' apply --config '$FWD_DIR/config.json' --confirm"
 
 wait_listener() {
   local side="$1" port="$2" attempt
@@ -492,7 +503,7 @@ ssh_host iran "systemd-run --quiet --collect --unit='$IRAN_TUNNEL_UNIT' $service
   --property=RuntimeDirectoryMode=0750 --property='Environment=BAFT_TUNNEL_CONTROL_SOCKET=/run/baft-tunnel/$INSTANCE/control.sock' \
   --property=IPAddressDeny=any --property='IPAddressAllow=127.0.0.0/8 ::1/128 $ABROAD_CIDR' \
   --property='RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' \
-  -- '$REMOTE_BIN' apply --config '$FWD_DIR/$INSTANCE.json' --confirm"
+  -- '$REMOTE_BIN' apply --config '$FWD_DIR/config.json' --confirm"
 wait_listener iran "$IRAN_LOCAL_PORT"
 ok=0
 for _ in $(seq 1 30); do
@@ -506,5 +517,5 @@ echo "PAIR_RECOVERY=PASS restarted_forwarder=1"
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "PAIR_ACCEPTANCE=PASS pairing=tcp-tls-direct fingerprints_match=1 tampered_refused=1 rotation_default_secs=10 rotation_events=$ROTATION_EVENTS recovery=pass pairing_key_left_host=0"
+echo "PAIR_ACCEPTANCE=PASS pairing=tcp-tls-direct fingerprints_match=1 tampered_refused=1 rotation_default_secs=10 rotation_events=$ROTATION_EVENTS recovery=pass host_state_removed_by_cleanup=1"
 echo "PAIR_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 tunnel_port=$TUNNEL_PORT service_port=$SERVICE_PORT"
