@@ -13,13 +13,19 @@ Two roles:
          and TCP listener. It prints one ``UDP_LAB_ROW<k> {json}`` line per row, so the stage script
          can copy the numbers verbatim into the evidence without parsing prose.
 
-Rows: 1 send/receive, 2 reply path, 3 concurrent TCP+UDP, 4 oversize refusal, 5 loss and jitter,
-7 post-cut recovery (row 6, "no UDP outside the tunnel", is socket evidence gathered by the stage).
+  real-path  runs a real-path loss and jitter measurement (M3): sends normal (non-injected)
+         datagrams through the tunnel and measures actual path RTT, loss and jitter. No endpoint
+         injection is used; every loss or delay is attributable to the Iran↔abroad path.
+
+Rows: 1 send/receive, 2 reply path, 3 concurrent TCP+UDP, 4 oversize refusal, 5 loss and jitter
+(endpoint-injected, labelled), 6 no UDP outside tunnel, 7 post-cut recovery, 8 status file,
+M3 real-path loss and jitter (not injected).
 """
 
 import argparse
 import hashlib
 import json
+import math
 import random
 import socket
 import struct
@@ -170,6 +176,80 @@ def loss_jitter(entry, count, size=512):
     }
 
 
+def real_path_measurement(entry, count, size=512, timeout=2.0):
+    """M3: measure real path loss and jitter (NOT endpoint-injected).
+
+    Sends ``count`` normal (non-DROP) datagrams of ``size`` bytes through the tunnel
+    and records per-datagram RTT.  No loss or jitter is injected at either endpoint;
+    every timeout or delay is attributable to the Iran↔abroad path (and the tunnel's
+    own QUIC/TCP carrier behaviour).
+
+    Returns a dict with:
+      - sent, received, lost, loss_pct
+      - rtt_min_ms, rtt_max_ms, rtt_mean_ms, rtt_stdev_ms (jitter)
+      - rtts_ms: list of per-datagram RTTs (only received ones)
+      - mode: "real-path-no-injection"
+      - evidence_level: "LAB"
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    warmed = warm_up(sock, entry)
+
+    sent = 0
+    received = 0
+    exact = 0
+    rtts = []
+    for tag in range(count):
+        expected = payload(size, tag)
+        started = time.monotonic()
+        sock.sendto(expected, entry)
+        sent += 1
+        try:
+            reply, _ = sock.recvfrom(65536)
+        except socket.timeout:
+            continue
+        rtt_ms = (time.monotonic() - started) * 1000.0
+        received += 1
+        rtts.append(rtt_ms)
+        if reply == expected:
+            exact += 1
+
+    sock.close()
+
+    lost = sent - received
+    loss_pct = round(100.0 * lost / sent, 2) if sent else 0.0
+
+    if rtts:
+        mean = sum(rtts) / len(rtts)
+        variance = sum((v - mean) ** 2 for v in rtts) / len(rtts)
+        stdev = math.sqrt(variance)
+        rtt_min = min(rtts)
+        rtt_max = max(rtts)
+    else:
+        mean = 0.0
+        stdev = 0.0
+        rtt_min = 0.0
+        rtt_max = 0.0
+
+    return {
+        "mode": "real-path-no-injection",
+        "evidence_level": "LAB",
+        "injection": "none",
+        "warmed_up": warmed,
+        "sent": sent,
+        "received": received,
+        "lost": lost,
+        "loss_pct": loss_pct,
+        "byte_exact": exact,
+        "rtt_min_ms": round(rtt_min, 2),
+        "rtt_max_ms": round(rtt_max, 2),
+        "rtt_mean_ms": round(mean, 2),
+        "rtt_stdev_ms": round(stdev, 2),
+        "jitter_ms": round(stdev, 2),
+        "rtt_samples": len(rtts),
+    }
+
+
 def tcp_bulk(entry, mib):
     """Send a deterministic stream through the tunnel's TCP carrier and verify the echo."""
     total = mib << 20
@@ -229,6 +309,12 @@ def main():
     cut.add_argument("--sizes", default="512")
     cut.add_argument("--count", type=int, default=20)
 
+    rp = sub.add_parser("real-path")
+    rp.add_argument("--udp-entry", required=True)
+    rp.add_argument("--count", type=int, default=200)
+    rp.add_argument("--size", type=int, default=512)
+    rp.add_argument("--timeout", type=float, default=2.0)
+
     args = parser.parse_args()
     if args.role == "echo":
         echo_server(args.udp_port, args.tcp_port)
@@ -241,6 +327,12 @@ def main():
         sizes = [int(value) for value in args.sizes.split(",")]
         warmed, results = udp_round_trips(udp_entry, sizes, args.count)
         emit(7, {"warmed_up": warmed, "after_restart": results})
+        return
+
+    if args.role == "real-path":
+        result = real_path_measurement(udp_entry, args.count, args.size, args.timeout)
+        print("UDP_LAB_ROW_M3 " + json.dumps(result, sort_keys=True), flush=True)
+        print("UDP_LAB_REAL_PATH " + json.dumps(result, sort_keys=True), flush=True)
         return
 
     sizes = [int(value) for value in args.sizes.split(",")]

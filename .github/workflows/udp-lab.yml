@@ -204,10 +204,11 @@ jobs:
             fi
             echo ""
             echo '```'
-            grep -E 'UDP_LAB_|UDP_CARRIER_SESSION' "$f" || true
+            grep -E 'UDP_LAB_|UDP_CARRIER_SESSION|M3_REAL_PATH' "$f" || true
             echo '```'
             echo ""
             echo "LAB evidence for this path and window only. Row 5's loss and jitter are injected at the echo endpoint (labelled in the row), not on the path; no host setting was changed."
+            echo "M3 real-path measurement (if present) is NOT endpoint-injected: it measures actual Iran↔abroad path loss and jitter through the live tunnel."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2

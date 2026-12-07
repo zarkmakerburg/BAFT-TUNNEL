@@ -525,6 +525,17 @@ iran_long "cd '$DIR' && python3 udp-lab-probe.py after-cut --udp-entry 127.0.0.1
 cat "$WORK/cut.txt"
 grep -q '^UDP_LAB_ROW7 ' "$WORK/cut.txt" && row 7
 
+# --- M3: real-path loss and jitter (NOT endpoint-injected) ---
+# Measure actual path loss and jitter through the live tunnel. No injection, no host change.
+# The tunnel is still running from rows 1-5; we reuse it.
+phase m3-real-path
+sleep 2
+iran_long "cd '$DIR' && python3 '$DIR/udp-lab-probe.py' real-path --udp-entry 127.0.0.1:$UDP_ENTRY --count 200 --size 512 --timeout 2.0" >"$WORK/realpath.txt"
+cat "$WORK/realpath.txt"
+grep -q 'UDP_LAB_REAL_PATH ' "$WORK/realpath.txt" && echo "UDP_LAB_ROW_M3 recorded"
+M3_RESULT="$(grep 'UDP_LAB_REAL_PATH ' "$WORK/realpath.txt" | head -n 1)"
+echo "M3_REAL_PATH_LINE: ${M3_RESULT}"
+
 # Row 1/2/3/4/5/6/7 are recorded above; the summary states what the numbers were, and a failing row
 # is reported as such instead of being softened.
 set +e
