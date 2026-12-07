@@ -1,5 +1,7 @@
 # Phase 1 implementation status
 
+> **Owner decision — 2026-12-07:** independent/external reviewer sign-off is not a Phase 1, S5, feature, Stable or release gate. Historical mentions of a review being open or waived below describe their original date and are superseded by [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md). Technical tests, real-host evidence where required, and owner disposition of residual risks remain mandatory.
+
 > **Current verified addendum (2026-11-11):** current main is `b2c8ab5020754cad15485371a1f062de4092229f`. D2 panel-managed TCP-TLS PKI is merged in PR #150 and its trusted two-host repeat passed in run 42996224181. U1 CRL renewal and real two-host push passed in run 42656507521 on ancestor SHA `8be74376176442106669f4a81293f0865629ecaf`. Exact scope and limitations are recorded in the dated addendum at the end of this file. Historical branch/status text below describes earlier development and is not the current branch state.
 
 **Authorization:** Owner-approved 2026-11-06.
