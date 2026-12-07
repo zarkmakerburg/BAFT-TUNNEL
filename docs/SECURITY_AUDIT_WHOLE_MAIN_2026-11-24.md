@@ -1,5 +1,7 @@
 # S5 whole-`main` security audit — 2026-11-24
 
+> **Historical audit — owner decision 2026-12-07:** the status and reviewer-signature requirement recorded below describe the position on 2026-11-24. Independent reviewer sign-off is no longer an acceptance gate. This report remains a partial technical source review; its findings, scope limits and evidence gaps remain historical evidence and must not be overstated. See [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md).
+
 **Status: S5 remains OPEN.** This is an internal technical source review, not an independent
 human security review. It does not close S5 and must not be presented as one. Closure still
 requires a reviewer outside the authors and implementers of the reviewed changes.
