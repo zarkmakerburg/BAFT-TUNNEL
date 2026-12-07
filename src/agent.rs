@@ -4531,28 +4531,28 @@ fn metrics_text(ctx: &Ctx) -> String {
     if let Some(v) = c["bytes_from_peer"].as_u64() {
         out.push_str("# HELP baft_tunnel_bytes_from_peer Total bytes received from peer\n");
         out.push_str("# TYPE baft_tunnel_bytes_from_peer counter\n");
-        out.push_str(&format!("baft_tunnel_bytes_from_peer {}\n", v));
+        out.push_str(&format!("baft_tunnel_bytes_from_peer {v}\n"));
     }
     if let Some(v) = c["bytes_to_peer"].as_u64() {
         out.push_str("# HELP baft_tunnel_bytes_to_peer Total bytes sent to peer\n");
         out.push_str("# TYPE baft_tunnel_bytes_to_peer counter\n");
-        out.push_str(&format!("baft_tunnel_bytes_to_peer {}\n", v));
+        out.push_str(&format!("baft_tunnel_bytes_to_peer {v}\n"));
     }
     if let Some(v) = c["streams_total"].as_u64() {
         out.push_str("# HELP baft_tunnel_streams_total Total streams\n");
         out.push_str("# TYPE baft_tunnel_streams_total counter\n");
-        out.push_str(&format!("baft_tunnel_streams_total {}\n", v));
+        out.push_str(&format!("baft_tunnel_streams_total {v}\n"));
     }
     if let Some(v) = c["sessions_total"].as_u64() {
         out.push_str("# HELP baft_tunnel_sessions_total Total sessions\n");
         out.push_str("# TYPE baft_tunnel_sessions_total counter\n");
-        out.push_str(&format!("baft_tunnel_sessions_total {}\n", v));
+        out.push_str(&format!("baft_tunnel_sessions_total {v}\n"));
     }
     let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
     let age = now.saturating_sub(sampled);
     out.push_str("# HELP baft_tunnel_traffic_age_seconds Age of last traffic sample in seconds\n");
     out.push_str("# TYPE baft_tunnel_traffic_age_seconds gauge\n");
-    out.push_str(&format!("baft_tunnel_traffic_age_seconds {}\n", age));
+    out.push_str(&format!("baft_tunnel_traffic_age_seconds {age}\n"));
     out.push_str("# HELP baft_tunnel_up Agent is up\n");
     out.push_str("# TYPE baft_tunnel_up gauge\n");
     out.push_str("baft_tunnel_up 1\n");
