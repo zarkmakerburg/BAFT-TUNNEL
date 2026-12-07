@@ -64,4 +64,16 @@ fi
 grep -Fq 'root:baft-tunnel-agent:770' "$harness"
 grep -Fq "= '/run/baft-tunnel/manage'" "$harness"
 
+# The Fleet identity is derived from the ids, not from the hub's address: fleet_run.rs rejects a
+# member config whose hub_name is not fleet_ca::dns_name(hub_id), which is what stopped run 47740499237
+# ("Member TLS identity must be derived from hub_id") before this was fixed.
+grep -F 'subjectAltName=URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid,IP:$LAB_ABROAD_HOST,DNS:$HUB_ID.fleet.baft.invalid' "$harness"
+grep -F 'hub_dns = hub_id + ".fleet.baft.invalid"' "$harness"
+grep -F '"hub_name": hub_dns' "$harness"
+if grep -F '"hub_name": abroad' "$harness"; then
+  echo 'the member hub_name must be the hub id DNS name, not the hub address' >&2
+  exit 1
+fi
+grep -F 'DNS:' "$harness"
+
 printf '%s\n' 'FLEET_REPORT_HARNESS_CONTRACT=PASS manual_confirmation=1 protected_environment=1 serialized_lab=1 exact_main_orchestration=1 artifact_integrity=1 remote_binary_digest=1 member_live=1 negative_controls=1 stale_after_stop=1 no_firewall_changes=1 verified_tls=1'

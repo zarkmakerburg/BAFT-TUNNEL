@@ -283,7 +283,7 @@ EKU_FLEET_NODE=1.3.6.1.4.1.59999.1.2
 EKU_FLEET_HUB=1.3.6.1.4.1.59999.1.3
 mkca "$FPKI" 'BAFT fleet lab fleet-profile ephemeral CA'
 issue "$FPKI" hub "extendedKeyUsage=serverAuth,$EKU_FLEET_HUB
-subjectAltName=URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid,IP:$LAB_ABROAD_HOST"
+subjectAltName=URI:baft-fleet-hub://$HUB_ID.fleet.baft.invalid,IP:$LAB_ABROAD_HOST,DNS:$HUB_ID.fleet.baft.invalid"
 issue "$FPKI" node "extendedKeyUsage=clientAuth,$EKU_FLEET_NODE
 subjectAltName=URI:baft-fleet://$NODE_ID.fleet.baft.invalid"
 # Negative control: a valid client certificate from the same CA but with the tunnel profile.
@@ -319,9 +319,13 @@ PYCFG
 python3 - "$LOCAL_TMP" "$(agent_state_dir abroad)" "$(agent_state_dir iran)" "$FLEET_PORT" "$LAB_ABROAD_HOST" "$HUB_ID" <<'PYFLEET'
 import json, sys
 tmp, astate, istate, port, abroad, hub_id = sys.argv[1:]
+# fleet_run.rs requires member.hub_name == fleet_ca::dns_name(hub_id) (hub_id.fleet.baft.invalid);
+# the address the member dials stays in hub_addr, and the hub certificate carries both the IP SAN
+# and this DNS SAN.
+hub_dns = hub_id + ".fleet.baft.invalid"
 hub = {"hub": {"listen": f"0.0.0.0:{port}", "ca": f"{astate}/fleet/ca.crt", "crl": f"{astate}/fleet/ca.crl",
                "cert": f"{astate}/fleet/hub.crt", "key": f"{astate}/fleet/hub.key"}}
-member = {"member": {"hub_addr": f"{abroad}:{port}", "hub_name": abroad, "hub_id": hub_id,
+member = {"member": {"hub_addr": f"{abroad}:{port}", "hub_name": hub_dns, "hub_id": hub_id,
                      "ca": f"{istate}/fleet/ca.crt", "crl": f"{istate}/fleet/ca.crl",
                      "cert": f"{istate}/fleet/node.crt", "key": f"{istate}/fleet/node.key"}}
 json.dump(hub, open(f"{tmp}/fleet-hub.json", "w")); json.dump(member, open(f"{tmp}/fleet-member.json", "w"))
