@@ -28,8 +28,18 @@ test "$(grep -c 'secrets\.' "$workflow")" = 4
 # The harness runs the documented commands, not a parallel path, and refuses host verification
 # weakening, host-account creation, firewall/route/sysctl changes and persistent units.
 grep -Fq "pair offer --name" "$harness"
-grep -Fq "pair accept '\$OFFER_CODE'" "$harness"
+grep -Fq "pair accept - " "$harness"
+grep -Fq "code_delivery=stdin" "$harness"
 grep -Fq -- "--location iran" "$harness"
+# The tampered code must mutate the payload middle, not the last base64 character (non-canonical
+# trailing bits can decode to the same bytes and make the negative control a no-op).
+grep -Fq 'TAMPER_AT=$(( ${#OFFER_CODE} / 2 ))' "$harness"
+if grep -Fq 'TAMPERED="${OFFER_CODE%?}' "$harness"; then
+  echo 'negative control tampers with the last base64 character' >&2
+  exit 1
+fi
+grep -Fq 'TUNNEL_PORT=18300' "$harness"
+grep -Fq 'SERVICE_PORT=18080' "$harness"
 grep -Fq 'unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS' "$harness"
 grep -Fq 'StrictHostKeyChecking=yes' "$harness"
 if grep -Fq 'StrictHostKeyChecking=no' "$harness"; then
@@ -67,7 +77,7 @@ python3 - "$harness" <<'PYORDER'
 import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 tampered = next(i for i, l in enumerate(lines) if "PAIR_NEGATIVE_TAMPERED_CODE refused=1" in l)
-real_accept = next(i for i, l in enumerate(lines) if 'pair accept \'$OFFER_CODE\'' in l or "PAIR_LAB_ACCEPT" in l)
+real_accept = next(i for i, l in enumerate(lines) if "PAIR_LAB_ACCEPT" in l)
 shape = next(i for i, l in enumerate(lines) if "PAIR_CONFIG_SHAPE_OK" in l)
 rotation = next(i for i, l in enumerate(lines) if "PAIR_ROTATION_EVENTS=" in l)
 recovery = next(i for i, l in enumerate(lines) if "PAIR_RECOVERY=PASS" in l)
