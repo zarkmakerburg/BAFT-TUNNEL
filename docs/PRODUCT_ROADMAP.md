@@ -192,7 +192,7 @@ The P0 gates proved the runtime; they did not make the product usable by a non-e
 | done | B4 | BAFT guided setup, Direct only (ADR-0019 phase F): `setup plan/init/join`, Engine Store in `install.sh`, Apply start/stop, selectable Wizard | [PR #201](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/201) merged (`86ba404`); REAL-LAB via Wizard/agent API [43644908151](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/43644908151) with signed rc.7 engine. BAFT stays Preview, Direct only; status/traffic Unknown | — |
 | next | B3 | Read-only firewall visibility. **Constraint:** the owner rejects a `CAP_NET_ADMIN`-based design; firewall stays `Unknown` until a safe design is accepted (draft ADR [#174](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/174); capability probe [#196](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/196)) | CI probe, then read-only LAB | — |
 | next | B5, B6 | B5 history/alerts; B6 accessibility audit + phone check | as listed | O3 for B6 |
-| Phase 6 | S1–S10 | Stable hardening; no soak longer than 1 hour is planned. Keep external nftables attribution as a separate open environmental item (S10) | ≤60 min where soak is needed | owner review re-authorized 2026-11-24 (S5 active) |
+| Phase 6 | S1–S10 | Stable hardening; no soak longer than 1 hour is planned. Keep external nftables attribution as a separate open environmental item (S10) | ≤60 min where soak is needed | historical S5 re-authorization (2026-11-24), superseded by owner decision 2026-12-07 removing reviewer sign-off as a gate |
 
 Not before the MVP queue is done: P1-1 enrollment and P2 Fleet/Jobs (Tier L in the plan).
 
