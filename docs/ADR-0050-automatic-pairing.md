@@ -1,7 +1,6 @@
 # ADR-0050: automatic pairing and per-tunnel CA (one code, no file transfer)
 
-Status: Proposed (2026-11-17). Needs the independent security review required for new trust flows before the
-pairing listener is enabled by default. Supersedes nothing; adds an *auto* mode beside ADR-0012/0014 offline mode.
+Status: Proposed (2026-11-17). The pairing listener remains disabled by default until its implementation-specific security self-review, negative tests and staged acceptance gates pass; no independent/external reviewer is required. Supersedes nothing; adds an *auto* mode beside ADR-0012/0014 offline mode.
 
 ## Problem
 
