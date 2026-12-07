@@ -90,8 +90,14 @@ user_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_USER" || printf '%s' "$ABR
 port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_PORT" || printf '%s' "$ABROAD_PORT"; }
 side_dir() { printf '%s/%s' "$REMOTE_BASE" "$1"; }
 agent_state_dir() { printf '%s/agent-state-%s' "$REMOTE_BASE" "$1"; }
-tunnel_unit_for() { printf 'baft-tunnel@%s.service' "$INSTANCE"; }
-agent_unit_for() { printf 'baft-tunnel-agent@%s.service' "$INSTANCE"; }
+# LAB transient units use the harness-only baft-thlab@ namespace: a unit named
+# baft-tunnel@<instance>.service resolves through the product's installed
+# /etc/systemd/system/baft-tunnel@.service template (run 47713631059 showed
+# load=loaded fragment=/etc/systemd/system/baft-tunnel@.service) and systemd-run
+# refuses to create it. Same fix as PR #697/#698; cleanup below is scoped to
+# baft-thlab@ only and never touches a product unit.
+tunnel_unit_for() { printf 'baft-thlab@%s.service' "$INSTANCE"; }
+agent_unit_for() { printf 'baft-thlab-agent@%s.service' "$INSTANCE"; }
 
 ssh_host() {
   local side="$1" command="$2" host
@@ -197,7 +203,18 @@ for side in iran abroad; do
         [ -e \"\$entry\" ] || [ -L \"\$entry\" ] || continue
         if [ \"\$entry\" = '/run/baft-tunnel/control' ]; then
           test -d \"\$entry\" && test ! -L \"\$entry\"
-          test \$(stat -c '%U:%G:%a' \"\$entry\") = root:baft-tunnel:770
+          case \$(stat -c '%U:%G:%a' \"\$entry\") in
+            root:baft-tunnel-agent:770|root:baft-tunnel:770) ;;
+            *) echo 'unsafe /run/baft-tunnel/control ownership; refusing shared-host candidate execution' >&2; exit 2 ;;
+          esac
+          continue
+        fi
+        if [ \"\$entry\" = '/run/baft-tunnel/manage' ]; then
+          test -d \"\$entry\" && test ! -L \"\$entry\"
+          case \$(stat -c '%U:%G:%a' \"\$entry\") in
+            root:root:755) ;;
+            *) echo 'unsafe /run/baft-tunnel/manage ownership; refusing shared-host candidate execution' >&2; exit 2 ;;
+          esac
           continue
         fi
         echo 'existing BAFT-TUNNEL runtime path found; refusing shared-host candidate execution' >&2

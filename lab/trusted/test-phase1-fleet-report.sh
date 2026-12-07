@@ -52,4 +52,16 @@ case "$preflight" in
     ;;
 esac
 
+# LAB transient units must stay in the harness-only baft-thlab@ namespace: naming them
+# baft-tunnel@<instance>.service resolves through the product's installed template and
+# systemd-run refuses to create it (PR #697/#698). Cleanup must stay scoped there too.
+grep -Fq "printf 'baft-thlab@%s.service'" "$harness"
+grep -Fq "printf 'baft-thlab-agent@%s.service'" "$harness"
+if grep -Fq "printf 'baft-tunnel@%s.service'" "$harness" || grep -Fq "printf 'baft-tunnel-agent@%s.service'" "$harness"; then
+  echo 'LAB units must use baft-thlab@, not the product baft-tunnel@ template namespace' >&2
+  exit 1
+fi
+grep -Fq 'root:baft-tunnel-agent:770' "$harness"
+grep -Fq "= '/run/baft-tunnel/manage'" "$harness"
+
 printf '%s\n' 'FLEET_REPORT_HARNESS_CONTRACT=PASS manual_confirmation=1 protected_environment=1 serialized_lab=1 exact_main_orchestration=1 artifact_integrity=1 remote_binary_digest=1 member_live=1 negative_controls=1 stale_after_stop=1 no_firewall_changes=1 verified_tls=1'

@@ -166,4 +166,15 @@ if awk '/^  build-candidate:/{inside=1} /^  two-host-b2-lab:/{inside=0} inside &
   echo 'B2 candidate build job has access to LAB secrets' >&2; exit 1
 fi
 test "$(grep -c 'secrets\.' "$workflow")" = 4
+# LAB transient units must stay in the harness-only baft-thlab@ namespace: naming them
+# baft-tunnel@<instance>.service resolves through the product's installed template and
+# systemd-run refuses to create it (PR #697/#698). Cleanup must stay scoped there too.
+grep -F "printf 'baft-thlab@%s.service'" "$harness" >/dev/null
+grep -F "printf 'baft-thlab-agent@%s.service'" "$harness" >/dev/null
+if grep -F "printf 'baft-tunnel@%s.service'" "$harness" >/dev/null || grep -F "printf 'baft-tunnel-agent@%s.service'" "$harness" >/dev/null; then
+  echo 'LAB units must use baft-thlab@, not the product baft-tunnel@ template namespace' >&2; exit 1
+fi
+grep -F 'root:baft-tunnel-agent:770' "$harness" >/dev/null
+grep -F "= '/run/baft-tunnel/manage'" "$harness" >/dev/null
+
 echo 'Trusted B2 LAB workflow boundary tests: PASS (idempotent verify request contract; static checks only; no hosts contacted)'
