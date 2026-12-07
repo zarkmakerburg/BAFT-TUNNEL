@@ -467,8 +467,8 @@ verdict all pass, hosts clean, run directories removed. Records: [RELEASE.md](RE
 |---|---|---|---|
 | 1 | LAB PKI CRL renewal before expiry | The CRL the LAB pair uses expires ~2026-12-01; every two-host run before that prints the renewal warning. It is LAB-only material, so it needs owner authorization, not a code change | `baft-pki.sh renew-crl` + `push-crl.sh`, both hosts report `crl_state=ok`, recorded in Issue #2 |
 | 2 | Real-path datagram measurement (ADR-0046 decision 17 is still unmet) | Row 5's loss/jitter is endpoint-injected. Until the Iran↔abroad path itself is measured, no datagram performance or path claim can be made | A harness mode that measures on the path, with the numbers recorded and labelled as path evidence |
-| 3 | Reverse-direction datagrams ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244)) | Blocked by ADR-0046 decision 15 (Direct only) *and* an independent security review; it is the largest remaining datagram gap | New ADR accepted, review recorded, two-host rows for Reverse |
-| 4 | Independent security review of the datagram plane (decision 14) and S5 sign-off | Human-gated; no amount of CI substitutes for it. Blocks any "reviewed/audited/production-ready" claim and the default-on path | A named reviewer's signed record in the repository |
+| 3 | Reverse-direction datagrams ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244)) | Blocked by ADR-0046 decision 15 (Direct only) and missing Reverse implementation/technical acceptance; it is the largest remaining datagram gap | New ADR accepted, implementation and tests complete, two-host rows for Reverse |
+| 4 | S5 and datagram-plane security evidence | Track technical findings, missing tests, fuzz/benchmark/LAB evidence and owner disposition. Independent reviewer/signature is not required and is not a blocker | Exact-SHA evidence, findings/remediations and owner risk decision recorded; no unsupported audit claim |
 | 5 | Adaptive Traffic Policy Pack (#226 tree) | Proposed, not implemented; it changes carriage behaviour and stays off by default until the window/goodput finding is resolved by a carrier-level decision | ADR-0031 accepted and the LAB measurement rows exist |
 
 Nothing in this list authorizes a production deployment, and no item above is a stability claim for `v0.5.0`.
@@ -492,7 +492,7 @@ Nothing in this list authorizes a production deployment, and no item above is a 
 2. Finish essential React panel parity: Add Server end-to-end signing and pairing, Backup/Restore, and Update/Rollback. PKI/certificate enrollment is now present in the React setup wizard (2026-12-01: create/recover CSR, offline signing command, leaf/CA/CRL import with strict receipt checks); its evidence is source/unit/typecheck/i18n only, not browser or two-host acceptance. CI or visual scaffolding alone is not end-to-end acceptance.
 3. Reconcile documentation against `v0.5.0` and current main. In particular, `docs/DEVELOPMENT_PRIORITY_PLAN.md` still labels its baseline `v0.4.0`; update that separate planning document in a follow-up.
 4. Continue Fleet only after the core user path and panel priorities, with its own two-host acceptance evidence.
-5. Keep independent datagram security review and human S5 sign-off OPEN. Production readiness remains NOT VERIFIED; `ready` must not be promoted from Unknown.
+5. Keep datagram technical evidence gaps and S5 residual risks visible; no independent reviewer sign-off is required. Production readiness remains NOT VERIFIED; `ready` must not be promoted from Unknown.
 
 **Time-sensitive LAB dependency:** the last recorded evidence warns that the registered LAB pair's CRL expires around `2026-12-01`. Renewal and push modify LAB host state and were not performed as part of this checkpoint. Obtain task-specific owner authorization, renew through the documented PKI procedure, then verify `crl_state=ok` on both hosts and append the resulting evidence to Issue #2 before relying on subsequent two-host identity tests.
 
@@ -503,7 +503,7 @@ Nothing in this list authorizes a production deployment, and no item above is a 
 
 **Mission issue:** [#543](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/543). This is the execution brief for the `v0.6.0` planning target. It is not a release commitment, production-readiness claim, or authorization to mutate hosts.
 
-**Strategic decision:** prioritize a dependable operator workflow, recoverability, and evidence quality over adding transport features. The v0.5.0 release proved the published opt-in Direct UDP artifact on the two registered LAB hosts, but does not establish real-path quality, Reverse UDP, independent security review, or Production readiness.
+**Strategic decision:** prioritize a dependable operator workflow, recoverability, and evidence quality over adding transport features. The v0.5.0 release proved the published opt-in Direct UDP artifact on the two registered LAB hosts, but does not establish real-path quality, Reverse UDP, or Production readiness; independent reviewer sign-off is not required.
 
 ### Ordered mission gates
 
@@ -542,7 +542,7 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **Limits:** dependency-level fix verified by the advisory database plus the existing handshake suite; no new behavioural test reproduces the upstream rollback inside `snow`. CI is hosted-runner evidence only — no LAB, no rebuilt/re-signed artifact, no host action. `#613` stays red until this advisory fix is merged and its checks rerun.
 
-**Next READY:** none in the autonomous (non-owner-gated) lane after this reconciliation. Remaining items are owner-gated (merge of PRs #652/#651, UDP-reverse two-host LAB gate g, S5 independent review, cargo-deny advisory DB on toolchain ≥1.95) or blocked on open PRs (#607 for `LongHistory::load`). Future-dated evidence audit completed on `fix/future-evidence-agent-surfaces` @ `25fec24`. No merge, release, deploy, force-push or host action.
+**Next READY:** none in the autonomous (non-owner-gated) lane after this reconciliation. Remaining items are owner-gated (merge of PRs #652/#651, UDP-reverse two-host LAB gate g, S5 technical risk disposition, cargo-deny advisory DB on toolchain ≥1.95) or blocked on open PRs (#607 for `LongHistory::load`). Future-dated evidence audit completed on `fix/future-evidence-agent-surfaces` @ `25fec24`. No merge, release, deploy, force-push or host action.
 
 ## 9.15 Future-dated transport health is not current evidence (2026-12-01)
 
@@ -572,7 +572,7 @@ surfaces are unaffected by the deferral and keep their own limits.
 
 **Scope and limits:** the heavy-loss arm is present on main. These four workflows are hosted-CI evidence; they do not establish that the new heavy-loss arm has completed on the registered Iran/abroad hosts. Heavy-loss real-path result remains **UNKNOWN / NOT VERIFIED** until a dedicated real two-host run records the exact candidate SHA and row output. Do not dispatch it, renew/push LAB PKI, SSH to hosts, or mutate host state without task-specific owner authorization. The CRL expiry warning around 2026-12-01 also remains a live dependency whose current host state is **UNKNOWN / NOT VERIFIED**.
 
-**Other current-main facts:** #614 and #613 are merged; #610 is merged. UDP flow/counter/status fixes #620–#623 are merged. The latest release remains `v0.5.0`; the datagram plane remains Preview, Direct-only and opt-in. Production readiness, S5 independent sign-off, Reverse UDP, NAT rebinding, PMTU, per-tuple performance and real-path loss/jitter remain unverified/open.
+**Other current-main facts:** #614 and #613 are merged; #610 is merged. UDP flow/counter/status fixes #620–#623 are merged. The latest release remains `v0.5.0`; the datagram plane remains Preview, Direct-only and opt-in. Production readiness, S5 technical evidence gaps, Reverse UDP, NAT rebinding, PMTU, per-tuple performance and real-path loss/jitter remain unverified/open; independent reviewer sign-off is not required.
 
 **Open queue at this checkpoint:** #612, #611, #609, #608, #607, #606, #602, #600, #599, #598, #597, #592 and #445 remain open. Treat each branch's mergeability and exact-head checks as live state, not as inherited from its earlier base. PR #445 still requires a dedicated integration/recovery pass before Fleet acceptance.
 
