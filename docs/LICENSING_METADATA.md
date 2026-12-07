@@ -1,8 +1,10 @@
-# Licence metadata: root versus `panel-react` (tracked, unresolved)
+# Licence metadata: root versus `panel-react` (resolved — Option A)
 
-Status: **OPEN — owner decision required.** Nothing is relicensed by this document and no distributed file changes
-because of it. It records a verified inconsistency in the repository's own metadata so it is tracked before
-distribution rather than discovered afterwards.
+Status: **RESOLVED 2026-12-07 — owner chose Option A.** `panel-react/package.json` now declares
+`LicenseRef-Proprietary`, matching `Cargo.toml` and the README. The panel is the owner's own work
+(ADR-0054) and no third-party AGPL source was copied into it. Third-party dependency licences
+(React 19.2.9, react-dom 19.2.9 — both MIT; devDependencies Vite, TypeScript, etc. — all permissive)
+are preserved and unaffected.
 
 Baseline of the facts below: `main` `dbdd453d40e1a6010b2106365f5fd903a5e94349`, 2026-11-29. Re-check with the
 commands at the end; this page does not restate anything it did not read from the tree.
@@ -14,7 +16,7 @@ commands at the end; this page does not restate anything it did not read from th
 | `Cargo.toml` (the product crate) | `license = "LicenseRef-Proprietary"` | with `publish = false` |
 | Repository root | **no `LICENSE` file** | the metadata is the only statement |
 | `README.md` (licence section) | "no open-source license is granted: **all rights are reserved**" | explicitly forbids redistribution/reuse without written permission |
-| `panel-react/package.json` | `"license": "AGPL-3.0-only"` | with `"private": true`; that package is the operator panel |
+| `panel-react/package.json` | `"license": "LicenseRef-Proprietary"` | with `"private": true`; resolved 2026-12-07 (Option A) |
 
 `panel-react` is not a side artefact: its built output is committed (`panel-react/dist/assets/app.js`,
 `app.css`) and compiled into the product binary — `src/agent.rs` serves them through `include_str!`. A published
@@ -49,21 +51,21 @@ Recommendation for the owner's decision (advisory only): **A**, because the pane
 README already states all rights reserved; it is the smallest change and removes the contradiction. B is the choice
 if the panel is meant to be free software; C only if the panel must stay AGPL while the core stays proprietary.
 
-## Until the owner decides
+## Resolution (2026-12-07)
 
-- No release notes, README or quickstart may describe the product as a single-licence distribution without naming
-  this open item.
-- Distribution of a build that embeds `panel-react/dist` carries this issue with it; it is recorded here and on
-  Issue #2 rather than resolved silently.
-- No file's `license` field is edited by an agent without the owner's recorded choice, because both directions change
-  users' rights.
+Owner chose **Option A**: `panel-react/package.json` licence set to `LicenseRef-Proprietary`, matching
+`Cargo.toml` and the README. The panel is the owner's own work (ADR-0054) and no third-party AGPL source was
+copied into it. The inconsistency is closed; a single licence statement now describes the whole product.
+
+Third-party dependency licences are preserved: React 19.2.9 and react-dom 19.2.9 (MIT); devDependencies
+(Vite 7.3.8, TypeScript 5.9.2, etc.) are all permissive. No AGPL code enters the proprietary core.
 
 ## Re-check (read-only)
 
 ```bash
 grep -n '^license' Cargo.toml                     # LicenseRef-Proprietary
 ls LICENSE* 2>/dev/null                           # currently nothing at the root
-node -p "require('./panel-react/package.json').license"   # AGPL-3.0-only
+node -p "require('./panel-react/package.json').license"   # LicenseRef-Proprietary (resolved 2026-12-07)
 grep -n 'include_str!.*panel-react' src/agent.rs  # the panel is embedded in the binary
 grep -n 'all rights are reserved' README.md
 ```
