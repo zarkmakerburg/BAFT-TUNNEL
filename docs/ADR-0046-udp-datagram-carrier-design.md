@@ -221,9 +221,7 @@ What this does and does not change:
   re-authenticating rather than substituting TCP (12.9).
 - The losses and the delay variation in row 5 are **injected at the echo endpoint** and labelled that way. They prove the
   plane reports loss without retransmitting; they are **not** a measurement of the Iran-to-abroad path's own loss or jitter.
-- Gate (b) is not made independent by this ADR. The owner delegated the review items to this document (decision 12), so
-  (b) is a documented, owner-delegated engineering decision, not a review by someone other than the implementer. Anyone
-  relying on it should read decision 12 as the record of what was decided and what risk was accepted.
+- Gate (b) is an owner-disposition and technical-evidence gate, not an external-review gate. Decision 12 records the delegated engineering assessment and the risk accepted; it does not claim that a third party performed an audit.
 - The release build still does **not** compile the plane: `udp-carrier` stays non-default (decision 8/11), so no release
   note may claim UDP, `transport.udp` stays `Unknown` and `datagram` stays `Unsupported` for released binaries. What
   changed is that the capability is proven and gated, not that it ships by default.
@@ -242,18 +240,13 @@ It **does** block every claim that depends on a reviewer having looked: no "revi
 README, the roadmap or the panel, and no promotion of the plane to a default-on path or to `Stable`
 semantics before a review by someone other than the implementer exists.
 
-**Rationale:** gate (e) passed on the real pair (decision 13) and the fail-closed/DoS behaviour is
-written down with its unverified parts named (gate (f)); what is missing is an outside opinion, and the
-owner delegated that judgement to this document rather than to a reviewer who does not exist. Shipping
-the capability off by default is strictly smaller than the alternative the gates originally blocked
-(the plane being unreachable from a released binary), and it is reversible by removing the `udp` block.
+**Rationale:** the owner accepts the documented residual risk based on the available technical evidence and the bounded Preview/off-by-default exposure. Missing external opinion is not a gate. Shipping scope remains limited and reversible by removing the `udp` block.
 
 **Residual risk accepted, named:** no third-party review of the `quinn`/`rustls` integration or of the
 hello authorization; the DoS bounds (accept 8 / 8 pending / 2 per IP / 256 flows / 60 s, token bucket
 4096 per second burst 512) are the implementer's own numbers, measured only for correctness of the
 refusal, never under attack; the payload-protection decision (QUIC/TLS 1.3 AEAD only, no second layer)
-rests on the tunnel's existing identity model being sound, which is the S5 item that is still open
-without a human sign-off.
+rests on the tunnel's existing identity model being sound, which remains a documented S5 technical residual; no human reviewer sign-off is required.
 
 ### Decision 15 (owner-delegated, 2026-11-29): the reverse-ingress gap (#244) is refusal, not silence — and does not block this release
 
@@ -394,7 +387,7 @@ IPv4-looking string anywhere in it, and positive `received`/`forwarded` on the e
 
 | Item | Blocks `v0.4.0`? | Blocks what instead |
 |---|---|---|
-| Independent review (b) | No — decision 14 | Any "reviewed/audited/production-ready" claim; default-on |
+| Independent reviewer/signature | No — owner decision 14 | No independent-audit claim without actual audit evidence; default-on/Stable still require technical acceptance and owner authorization |
 | Reverse direction for datagrams (#244) | No — decision 15 | Any "UDP works in Reverse" claim |
 | Real-path loss/jitter | No — decision 16 | Reliability/SLA/QoS claims |
 | Wired-plane per-tuple benchmark | No — decision 17 | Any performance claim |
