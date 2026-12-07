@@ -1,5 +1,7 @@
 # S5 evidence package — `6c83e4e`
 
+> **Historical package — owner decision 2026-12-07:** this material remains available as a record of the reviewed code and its findings. Its former requirement for an independent reviewer/signature is superseded and is not an S5 or release acceptance gate. Use [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md) for the current rule. The technical findings and evidence limits below remain relevant.
+
 **Status: S5 remains OPEN.** This package is an input to an independent review. It is not a
 security approval, it does not close S5, and no human sign-off has been recorded anywhere in it.
 The closure decision belongs to a reviewer outside the authors and implementers of the reviewed
