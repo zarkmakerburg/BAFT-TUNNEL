@@ -45,7 +45,7 @@ TLS 1.3 is specified by RFC 8446. ECH is specified separately by RFC 9849 and is
 ### 4. Noise is not the mandatory Phase 1 production transport
 
 - The current Noise IK prototype may remain isolated for comparative tests and research.
-- Do not route production/runtime tunnel traffic through Noise until an explicit ADR demonstrates a concrete advantage, completes independent cryptographic review, validates protocol vectors/interoperability, and closes the dependency audit/fuzzing gates.
+- Do not route production/runtime tunnel traffic through Noise until an explicit ADR demonstrates a concrete advantage, documents the cryptographic threat model and protocol design, validates protocol vectors/interoperability, passes focused negative tests and fuzzing, closes the dependency audit, and records owner acceptance of residual risks. Independent cryptographic review is not required.
 - No silent negotiation or downgrade between TLS and Noise. Any future alternate transport must be explicitly versioned and policy-authorized.
 
 ### 5. Privacy and traffic observability
@@ -71,7 +71,7 @@ Security, privacy, traffic classification resistance, and censorship/availabilit
 3. Add direct and reverse two-process loopback E2E tests over the same secure TCP adapter.
 4. Test invalid/expired/revoked/untrusted certificates, wrong node identity, wrong tunnel authorization, replay-sensitive operations, malformed framing, fragmented/coalesced frames, timeouts, resource exhaustion, concurrent streams, cancellation, drain, reconnect, and session isolation.
 5. Preserve strict frame/stream/session/queue bounds and explicit behavior when a TCP carrier fails; do not claim transparent migration of established TCP streams.
-6. Complete dependency advisory/license review, fuzzing of protocol boundaries, and independent security review before production readiness.
+6. Complete dependency advisory/license review, protocol-boundary fuzzing, focused negative/regression tests, and documented owner disposition of residual risks before production readiness. Independent reviewer sign-off is not required.
 7. Evaluate QUIC separately with UDP-disabled fallback tests and real-host measurements.
 8. Evaluate ECH as a privacy enhancement only; test supported DNS/TLS deployment and document remaining metadata exposure.
 9. Required real-host LAB topology is exactly two nodes: one server in Iran and one server abroad. Validate Direct and Reverse where network reachability permits, bidirectional authenticated forwarding, TCP interruption/reconnect behavior, and controlled latency/loss measurements. Two hosts are sufficient for Phase 1 cross-border acceptance; six-host testing is not required. The two-host LAB remains NOT_RUN until the owner supplies both servers and access.
