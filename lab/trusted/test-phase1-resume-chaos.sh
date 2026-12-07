@@ -19,6 +19,13 @@ grep -Fq '(( RELAY_CUTS >= 2 ))' "$harness"
 grep -Fq '(( RESUME_EVENTS >= 2 ))' "$harness"
 grep -Fq 'a tunnel service restarted during the chaos run' "$harness"
 grep -Fq 'RES_ACCEPTANCE=PASS sha256_equal=1' "$harness"
+# Transient unit names must not live in the product's unit-template namespace (see PR #697).
+grep -Fq "printf 'baft-thlab@%s.service'" "$harness"
+grep -Fq "printf 'baft-thlab-agent@%s.service'" "$harness"
+if grep -Fq "printf 'baft-tunnel@%s.service'" "$harness"; then
+  echo 'the LAB must not use the product unit-template namespace for transient units' >&2
+  exit 1
+fi
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1

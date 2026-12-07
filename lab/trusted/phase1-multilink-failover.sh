@@ -84,8 +84,12 @@ port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_PORT" || printf '%s' "$ABR
 api_port_for() { [[ "$1" == iran ]] && printf '%s' "$IRAN_API_PORT" || printf '%s' "$ABROAD_API_PORT"; }
 side_dir() { printf '%s/%s' "$REMOTE_BASE" "$1"; }
 agent_state_dir() { printf '%s/agent-state-%s' "$REMOTE_BASE" "$1"; }
-tunnel_unit_for() { printf 'baft-tunnel@%s.service' "$INSTANCE"; }
-agent_unit_for() { printf 'baft-tunnel-agent@%s.service' "$INSTANCE"; }
+# Keep the LAB's transient units out of the product's unit-template namespace: the registered hosts
+# have the product installed, so /etc/systemd/system/baft-tunnel@.service makes every
+# baft-tunnel@<instance>.service resolve through that template and systemd-run refuses to create it.
+# Same defect and fix as the transport-health harness (PR #697).
+tunnel_unit_for() { printf 'baft-thlab@%s.service' "$INSTANCE"; }
+agent_unit_for() { printf 'baft-thlab-agent@%s.service' "$INSTANCE"; }
 ABROAD_TUNNEL_UNIT="$(tunnel_unit_for abroad)"
 IRAN_TUNNEL_UNIT="$(tunnel_unit_for iran)"
 
