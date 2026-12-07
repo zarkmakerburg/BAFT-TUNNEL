@@ -31,7 +31,7 @@ The existing `scripts/pki/baft-pki.sh` helper is the implementation baseline. An
 
 ## Deferred online-enrollment design
 
-The following is retained as a future design direction, not an implementation authorization. Any proposal to enable it requires a new owner-reviewed ADR or an explicit revision of this decision, plus independent security review.
+The following is retained as a future design direction, not an implementation authorization. Any proposal to enable it requires a new owner-reviewed ADR or an explicit revision of this decision, a documented threat model, focused negative tests and owner acceptance. Independent/external reviewer sign-off is not required.
 
 ### Trust boundary
 
@@ -55,10 +55,10 @@ Separate the system into three independently permissioned roles:
 
 ### Required gates before online enrollment
 
-1. Select and independently threat-review the signer model; keep the offline signer as the default until a separately protected remote signer is justified.
+1. Document and test the signer threat model; keep the offline signer as the default until a separately protected remote signer is justified.
 2. Approve API authentication and operator authorization.
 3. Approve persistence, uniqueness constraints, backup/restore, audit retention, and token rate limits.
-4. Independently review protocol, concurrency, idempotency, crash-recovery, and revocation behavior.
+4. Exercise protocol, concurrency, idempotency, crash-recovery, and revocation behavior with focused negative and regression tests; document any residual risk for owner disposition.
 5. Pass focused tests for grant scope/expiry/replay, concurrent redemption, CSR validation, signer failure/retry, crash recovery, redaction, CRL rollback/refresh, and control-plane outage isolation.
 
 ## Consequences
@@ -66,5 +66,5 @@ Separate the system into three independently permissioned roles:
 - Phase 1 can proceed without building an online enrollment service or introducing a network-accessible CA signing boundary.
 - Initial server onboarding remains an operator task; documentation and UX should make it repeatable and safe.
 - Online enrollment and its associated API, issuer, persistence, and threat model are deferred, not silently assumed complete.
-- CRL automation, CA/pin rotation, operator-host credential custody/lifecycle, and independent protocol/security review remain separate work items.
+- CRL automation, CA/pin rotation, operator-host credential custody/lifecycle, and protocol/security testing remain separate work items; no independent reviewer is a prerequisite.
 
