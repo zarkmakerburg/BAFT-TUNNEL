@@ -35,10 +35,10 @@
 - Least privilege, per-node/tunnel quotas, and anti-amplification controls
 - Preview-before-apply, idempotency, receipts, explicit ownership of host resources, and rollback
 - No payload logging; redact credentials and minimize operational metadata
-- Reproducible builds, dependency review, published protocol-vector tests, fuzzing, signed releases, and independent security review
+- Reproducible builds, dependency review, published protocol-vector tests, fuzzing, signed releases, exact-SHA security tests and documented owner disposition of residual risks
 
 ## Explicit limitations
 TLS 1.3 mTLS provides authenticated encrypted transport when certificate validation and identity authorization are correctly implemented. It does not guarantee invisibility or undetectability. Endpoint reputation, IP ownership, traffic volume, timing, packet sizes, connection patterns, correlation, active probing, and endpoint compromise remain observable risks. ECH, padding, jitter, and traffic shaping are optional mitigations to evaluate, not guarantees.
 
 ## Phase boundary
-This threat model is not a security certification. The Phase 0 two-host host-inspection preflight succeeded, but Phase 1 authenticated tunnel E2E, security hardening, and production readiness remain NOT_RUN until independently evidenced.
+This threat model is not a security certification. The Phase 0 two-host host-inspection preflight succeeded, but Phase 1 authenticated tunnel E2E, security hardening, and production readiness remain NOT_RUN until supported by the applicable evidence.
