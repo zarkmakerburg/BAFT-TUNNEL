@@ -18,6 +18,13 @@ grep -Fq 'backup_remotes=' "$harness"
 grep -Fq '(( SWITCHES >= 1 ))' "$harness"
 grep -Fq 'a tunnel service restarted during the failover' "$harness"
 grep -Fq 'MLF_ACCEPTANCE=PASS failover_to_backup=1' "$harness"
+# Transient unit names must not live in the product's unit-template namespace (see PR #697).
+grep -Fq "printf 'baft-thlab@%s.service'" "$harness"
+grep -Fq "printf 'baft-thlab-agent@%s.service'" "$harness"
+if grep -Fq "printf 'baft-tunnel@%s.service'" "$harness"; then
+  echo 'the LAB must not use the product unit-template namespace for transient units' >&2
+  exit 1
+fi
 if grep -Fq 'iptables' "$harness" || grep -Fq 'nft ' "$harness" || grep -Fq 'ip route' "$harness"; then
   echo 'the harness must not change firewall or routes' >&2
   exit 1
