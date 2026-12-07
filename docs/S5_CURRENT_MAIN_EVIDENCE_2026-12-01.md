@@ -140,6 +140,6 @@ The following are technical recommendations to make the remaining decisions conc
 - Exact-main hosted CI: **PASS** for the checks and tests listed above.
 - Dynamic S5 coverage: **PARTIAL** — meaningful negative tests ran on the exact SHA, but the full requested matrix is not complete.
 - Two-host S5 LAB: **NOT RUN on the current reviewed SHA; key-custody/revocation evidence absent.**
-- Independent human security sign-off: **ABSENT**.
-- S5: **OPEN / NOT SIGNED OFF**.
+- Historical independent human security sign-off: **ABSENT**; it is not required under the owner decision of 2026-12-07.
+- S5 technical findings/evidence gaps: **TRACKED**; each remains subject to applicable tests, LAB evidence and owner risk disposition.
 - No production-readiness claim is made.
