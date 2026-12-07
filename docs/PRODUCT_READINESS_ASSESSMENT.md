@@ -2,8 +2,8 @@
 
 **Document status:** Read-only assessment, no code changes.  
 **Date:** 2026-12-07  
-**Base SHA:** `7adf5bdc2dce939074b7c38a15bdeaa7ce66fcba` (main, verified via `git ls-remote`)  
-**Evidence level:** Source review + CI evidence + documented LAB runs. No new tests, LAB runs, or code changes were performed for this document.
+**Base SHA:** `dff3effea4c6d3bf4d8c901cf607c9e446b6c110` (main, verified live; the `v0.6.0-rc.1` tag points here)  
+**Evidence level:** Source review + CI evidence + documented LAB runs, plus the 2026-12-07 release-mission verification on `dff3eff` (local test/lint/build results, hosted check runs and release runs, recorded in §1.1). No new LAB run and no product code change were made for this revision.
 
 ---
 
@@ -13,15 +13,40 @@ This document assesses the product-readiness of BAFT-TUNNEL as of the base SHA a
 
 - Existing capabilities mapped to real user needs (install, connect, monitor, recover, debug)
 - Weaknesses and defects found in each area, with file:line or doc evidence
-- Clear separation between real defects and the 12 NOT-STARTED future capabilities (see `docs/FUTURE_CAPABILITIES_BACKLOG.md`)
-- License conflict status (panel-react AGPL vs proprietary core)
+- Clear separation between real defects and the 12 future capabilities (11 not started; capability 1 partially delivered — see `docs/FUTURE_CAPABILITIES_BACKLOG.md`)
+- License conflict status (resolved 2026-12-07: Option A, PR #719)
 - ADR-0058 / Reverse UDP / NAT rebinding / PMTU status
 - Fleet Join two-host LAB status
 - M3 reverse-topology measurement status
 - S5 status under the new policy (PR #715)
 - A short practical path to a usable version
 
-**All 12 future capabilities remain NOT STARTED. No capability was implemented, no product code was changed, and no gate is claimed PASS without live evidence.**
+**Eleven of the 12 future capabilities remain NOT STARTED. Capability 1 has a merged Prometheus text endpoint (PR #718) verified by tests only — no scrape, no OpenTelemetry export and no LAB evidence. No product code was changed for this assessment, and no gate is claimed PASS without live evidence.**
+
+---
+
+## 1.1 Release-mission status at this revision (2026-12-07)
+
+Every row is a separate evidence level; a green row in one does not upgrade another.
+
+| Item | Status | Evidence |
+|---|---|---|
+| `main` SHA | **Verified** | `dff3effea4c6d3bf4d8c901cf607c9e446b6c110` (squash merge of #719); unchanged by this mission |
+| Rust tests, default features | **PASS (local)** | `cargo test --all-targets`: 711 passed, 0 failed, 8 ignored |
+| Datagram-plane tests | **PASS (local, loopback/simulated)** | `udp_carrier` 7 passed, `udp_relay` 35 passed with `--features udp-carrier` |
+| Formatting and lints | **PASS (local)** | `cargo fmt --check`; `cargo clippy --all-targets` clean, default and `udp-carrier` |
+| Release build with `udp-carrier` | **PASS (local)** | `cargo build --release --features udp-carrier` |
+| Panel (`panel-react`) | **PASS (local)** | `tsc --noEmit`, `npm run build`, 126/126 tests, committed `dist` matches a fresh build |
+| Release staging | **PASS (local)** | `scripts/stage-release.sh`: `SHA256SUMS` generated and verified, smoke install OK, ALPN present; `scripts/test-install.sh` OK |
+| `lab-config` on `dff3eff` | **PASS (hosted CI)** | run [47894427198](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47894427198) |
+| `rust` / `ubuntu-2204-baseline` on `dff3eff` | **PASS (hosted CI)** | `rust` job [146870283746](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870283746) and `ubuntu-2204-baseline` job [146870284375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870284375), both `success`, in run [47888015015](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015). The local suite listed above is additional evidence, not a substitute |
+| Prerelease `v0.6.0-rc.1` | **Published (prerelease)** | Tag on `dff3eff`; `tag-prerelease.yml` run [47890460006](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47890460006); `release.yml` run [47890503075](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47890503075), eight assets, `isPrerelease=true` |
+| Independent signature verification of published assets | **NOT TESTED** | cosign is not installed in the mission VM; only the release workflow's own cosign step ran |
+| Stable `v0.6.0` | **BLOCKED — not published** | The existing lightweight `v0.6.0` tag at `48255ebb06565baaeabb5a1bfc08dbd53b5898c0` cannot be moved: the `v-tags-immutable` ruleset is active with no bypass actors |
+| Fleet Join two-host LAB | **BLOCKED** | Preflight run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) failed on SSH host-key mismatch (`LAB_SSH_KNOWN_HOSTS` in environment `baft-tunnel-fleet-lab-20261121`) |
+| ADR-0058 Reverse UDP | **(b), (c), (d), (f) code/loopback; (a), (e), (g), (h) open** | See §5 |
+| NAT rebinding / PMTU / M3 reverse topology | **Simulation/loopback only** | No real-path measurement exists |
+| Production deployment | **Not attempted** | No target or credentials supplied; none authorized |
 
 ---
 
@@ -86,7 +111,7 @@ This document assesses the product-readiness of BAFT-TUNNEL as of the base SHA a
 
 **Weaknesses in monitoring:**
 
-1. **No Prometheus/OpenTelemetry export:** No metrics export endpoint exists. The 12-capability backlog lists this as Capability 1 (NOT STARTED). Evidence: code search found no prometheus/opentelemetry/metrics export in `src/`.
+1. **Metrics export is Prometheus-only:** `GET /v1/metrics` (PR #718) serves Prometheus text format and is covered by unit tests, but there is no OpenTelemetry export, no scrape configuration and no LAB evidence. Evidence: `src/agent.rs`; Capability 1 in §3.2.
 
 2. **Traffic counters are in-memory, 1-hour only:** Traffic counters at `/v1/traffic` are not persisted across restarts. Evidence: `docs/PRODUCT_ROADMAP.md` references in-memory counters.
 
@@ -128,39 +153,39 @@ This document assesses the product-readiness of BAFT-TUNNEL as of the base SHA a
 
 1. **No traffic mirroring/debug tap:** No debug tap exists for capturing tunnel traffic. Capability 8 in the backlog (NOT STARTED). Evidence: code search found no mirror/tap/debug capture in `src/`.
 
-2. **Panel-react license conflict:** The operator panel's license field says AGPL-3.0-only while the core says proprietary. This creates a distribution ambiguity. See §4.
+2. ~~Panel-react license conflict~~ **Resolved 2026-12-07:** the panel package now declares `LicenseRef-Proprietary`, matching the core (PR #719, `dff3eff`). See §4.
 
 3. **No formal API versioning:** The agent API has no formal version negotiation. Capability 11 in the backlog (NOT STARTED). Evidence: code search found no API version negotiation.
 
 ---
 
-## 3. Real defects vs 12 NOT-STARTED future capabilities
+## 3. Real defects vs the 12 future capabilities
 
 ### 3.1 Real defects (existing code, needs fixing)
 
 | # | Defect | Evidence | Severity |
 |---|---|---|---|
-| D1 | License metadata inconsistency: `panel-react/package.json` says `AGPL-3.0-only`, `Cargo.toml` says `LicenseRef-Proprietary`, README says all rights reserved | `docs/LICENSING_METADATA.md`; `panel-react/package.json:6`; `Cargo.toml:7`; `README.md` (licence section) | Distribution risk (not a code bug) |
+| D1 | ~~License metadata inconsistency~~ **Resolved 2026-12-07** — Option A merged in PR #719 (`dff3eff`): `panel-react/package.json` now declares `LicenseRef-Proprietary`, matching `Cargo.toml` and the README | `docs/LICENSING_METADATA.md`; `panel-react/package.json`; `Cargo.toml:7`; `README.md` (licence section) | Closed (no distribution ambiguity remains) |
 | D2 | IPv6 unverified for all engines; catalog reports `"unknown"` | `src/capabilities.rs` (all engines); test `unverified_capabilities_are_unknown_and_baft_is_preview_direct_only` | Unverified capability |
 | D3 | BAFT engine traffic counters and end-to-end status unknown | `src/capabilities.rs` (baft limits) | Unverified capability |
-| D4 | S5 independent security review OPEN, no human sign-off | `docs/S5_STATUS.md`; `docs/SECURITY_AUDIT_PRE_STABLE.md` | Security gate open |
-| D5 | ADR-0058 Reverse UDP: all 8 gates OPEN, no implementation | `docs/ADR-0058` (draft); Issue #2/#543 comments | Design only |
+| D4 | S5 technical findings/evidence gaps OPEN; the independent-reviewer gate was removed by the owner and PR #715 is merged (`dff3eff`) | `docs/S5_STATUS.md`; `docs/SECURITY_ACCEPTANCE_POLICY.md` | Technical evidence gate open; reviewer sign-off not required |
+| D5 | ADR-0058 Reverse UDP: design still Proposed; config validation and loopback implementation exist, two-host LAB and design acceptance open | `docs/ADR-0058` (draft); PR #650 (draft); `src/config.rs`; `src/udp_relay.rs` tests | Partially implemented, not accepted |
 | D6 | NAT rebinding: unverified, must-fix-before-release per ADR-0058 | `docs/ADR-0058` | Unverified |
 | D7 | PMTU: unverified, safe-to-ship-with-limitation per ADR-0058 | `docs/ADR-0058` | Unverified |
-| D8 | Fleet Join two-host LAB not run (fingerprint mismatch) | `docs/LAB_AGENT_ACCESS.md` §3; `docs/FLEET_JOIN_LAB_ACCESS_PREFLIGHT.md` | Deferred |
-| D9 | M3 reverse-topology measurement not performed (Direct only) | `docs/M3_REAL_PATH_MEASUREMENT.md`; LAB run 47839763140 | Not performed |
+| D8 | Fleet Join two-host LAB not run — the preflight now fails on an SSH host-key mismatch (run 47891671062), not on a fingerprint comparison | `docs/LAB_AGENT_ACCESS.md` §3; `docs/FLEET_JOIN_LAB_ACCESS_PREFLIGHT.md` | Blocked on owner secret refresh |
+| D9 | M3 reverse-topology measurement not performed; only the Direct-path run and simulated reverse-topology tests exist | `docs/M3_REAL_PATH_MEASUREMENT.md`; LAB run 47839763140; `udp_relay` simulated reverse tests | Not performed on a real reverse path |
 | D10 | Aged-flow throttling on default config (rotation opt-in) | `docs/RELEASE.md` (v0.3.1 known issues) | Known limitation |
 | D11 | Stream resume Preview (default off) | `README.md` | Known limitation |
 | D12 | CRL updates out-of-band (require peer restart) | `docs/PHASE1_IMPLEMENTATION_STATUS.md` | Known limitation |
 | D13 | Panel-react dist staleness risk | `README.md` (build from source section) | Developer risk |
 
-### 3.2 The 12 NOT-STARTED future capabilities (separate from defects)
+### 3.2 The 12 future capabilities (separate from defects)
 
-These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** defects — they are planned enhancements that have never been implemented. None of them should be confused with the real defects above.
+These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** defects. Eleven of them have never been implemented; capability 1 now has a merged Prometheus endpoint (tests only). None of them should be confused with the real defects above.
 
 | # | Capability | Priority | Complexity | Status |
 |---|---|---|---|---|
-| 1 | Prometheus/OpenTelemetry Metrics Export | P1 | Medium | NOT STARTED |
+| 1 | Prometheus/OpenTelemetry Metrics Export | P1 | Medium | **PARTIALLY DELIVERED** — Prometheus text endpoint `GET /v1/metrics` merged in PR #718 (`dff3eff`), tests only; no scrape/LAB evidence, no OpenTelemetry export |
 | 2 | Automated Rollback on Integrity-Probe Failure | P2 | Medium-High | NOT STARTED |
 | 3 | Zero-Downtime Certificate Rotation | P3 | High | NOT STARTED |
 | 4 | Config Drift Detection and Reconciliation | P1 | Medium | NOT STARTED |
@@ -179,7 +204,7 @@ These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** de
 
 ## 4. License conflict status
 
-**Status: OPEN — owner decision required. No file has been changed.**
+**Status: RESOLVED 2026-12-07 — Option A implemented in PR #719 (merge `dff3eff`). No further owner decision is needed.**
 
 ### Evidence
 
@@ -188,13 +213,13 @@ These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** de
 | `Cargo.toml` (product crate) | `LicenseRef-Proprietary` (with `publish = false`) | `Cargo.toml:7` |
 | Repository root | No `LICENSE` file | `ls LICENSE*` → nothing |
 | `README.md` (licence section) | "no open-source license is granted: all rights are reserved" | `README.md` (repository access section) |
-| `panel-react/package.json` | `AGPL-3.0-only` (with `"private": true`) | `panel-react/package.json:6` |
+| `panel-react/package.json` | `LicenseRef-Proprietary` (with `"private": true`) — changed from `AGPL-3.0-only` by PR #719 | `panel-react/package.json:6` |
 
-### Why this is a real inconsistency
+### Why this was a real inconsistency (historical)
 
-`AGPL-3.0-only` is a copyleft licence that grants redistribution and demands a source offer. "All rights reserved" grants nothing and forbids redistribution. Both statements currently describe the same shipped bytes (the React panel's compiled output is embedded in the binary via `include_str!` in `src/agent.rs`).
+`AGPL-3.0-only` is a copyleft licence that grants redistribution and demands a source offer. "All rights reserved" grants nothing and forbids redistribution. Both statements described the same shipped bytes (the React panel's compiled output is embedded in the binary via `include_str!` in `src/agent.rs`); PR #719 removed the contradiction by setting the panel package to `LicenseRef-Proprietary`.
 
-### Options (owner decides; agent does not pick)
+### Options considered (historical; the owner chose A)
 
 | # | Option | Effect |
 |---|---|---|
@@ -212,42 +237,47 @@ These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** de
 
 ## 5. ADR-0058 / Reverse UDP / NAT rebinding / PMTU status
 
-**Status: ALL GATES OPEN. No implementation. Design document only.**
+**Status: PARTIALLY IMPLEMENTED — DESIGN STILL PROPOSED. Config validation and Reverse topology code exist and pass their loopback tests; design acceptance, the two-host LAB gate and the Reverse status contract remain open. No Reverse-datagram claim is made.**
 
-### Evidence
+### Evidence (verified 2026-12-07 on `dff3eff`)
 
-- ADR-0058 is a draft PR (#650, head `dd1f481`). All 8 gates are OPEN.
-- No code implementation found for Reverse UDP, NAT rebinding, or PMTU.
-- A Reverse tunnel with a `udp` block is still refused at validation (Direct only, per ADR-0046 decision 15).
+- ADR-0058 is still a draft PR (#650, head `dd1f481`); its status is Proposed.
+- `validate_udp_plane` now permits `direction = reverse`, while `validate_udp_serve` / `validate_udp_forward` enforce the mode-specific field split; unit tests cover the accepted and refused shapes.
+- The Reverse topology carries datagrams on loopback: `udp_reverse_topology_end_to_end_over_real_sockets` (real sockets) and `simulated_reverse_topology_carries_datagrams_under_loss_jitter_and_duplicates` pass in the `udp_relay` suite.
+- No real two-host Reverse run exists, and no real-path NAT rebinding or PMTU measurement exists.
 
-### Gate status (verified)
+### Gate status (ADR-0058, eight gates)
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Reverse UDP design | Draft only | PR #650 (draft) |
-| NAT rebinding | UNVERIFIED | No LAB evidence; must-fix-before-release per ADR-0058 |
-| PMTU | UNVERIFIED | No LAB evidence; safe-to-ship-with-limitation per ADR-0058 |
-| Reverse UDP implementation | NOT STARTED | No code in `src/` |
-| Reverse UDP LAB evidence | NONE | No two-host LAB run |
+| (a) Design accepted | **OPEN** | PR #650 draft; ADR status Proposed |
+| (b) Config validation | **PASS (code)** | `validate_udp_plane` / `validate_udp_serve` / `validate_udp_forward`; unit tests |
+| (c) Implementation | **PASS (code)** | Reverse socket-ownership paths present; hello direction flag checked |
+| (d) Unit tests | **PASS** | `udp_relay` suite, 35 tests with `udp-carrier` |
+| (e) Fuzz re-run | **NOT RE-RUN** | The parser is unchanged and reuses the existing target; no fresh fuzz run this mission |
+| (f) Two-process loopback | **PASS** | `udp_reverse_topology_end_to_end_over_real_sockets` |
+| (g) Two-host LAB | **BLOCKED** | Preflight run 47891671062 fails on an SSH host-key mismatch; no Reverse LAB row exists |
+| (h) Reverse status contract | **NOT VERIFIED** | `udp.json` / `/v1/status.udp` in Reverse mode has not been exercised |
 
 ### What is verified
 
-- UDP datagram plane works for Direct (v0.4.0/v0.5.0, opt-in, Preview)
-- UDP Reverse topology is refused at validation (ADR-0046 decision 15)
-- Simulated NAT rebinding tests exist in `src/udp_relay.rs` tests (simulation, not path evidence)
+- UDP datagram plane works for Direct (shipped opt-in in v0.4.0/v0.5.0, Preview)
+- UDP Reverse topology works over loopback and under simulation
+- Simulated NAT rebinding and PMTU tests exist in `src/udp_relay.rs` (simulation, not path evidence)
 
 ### What is NOT verified
 
 - No real-path NAT rebinding measurement
 - No real-path PMTU measurement
 - No Reverse UDP data path on real hosts
-- No independent security review of the datagram plane (ADR-0046 decision 14, S5 open)
+- No acceptance of the ADR-0058 design, no fuzz re-run, no Reverse status-contract check
+- No independent security review of the datagram plane (ADR-0046 decision 14)
 
 ---
 
 ## 6. Fleet Join two-host LAB status
 
-**Status: DEFERRED. CI green, two-host LAB gates not run.**
+**Status: BLOCKED. CI green; the two-host preflight fails on an SSH host-key mismatch.**
 
 ### Evidence
 
@@ -255,7 +285,7 @@ These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** de
 - Dedicated Fleet Join LAB preflight completed successfully (run 44915734466, SHA `ec68e6d4`). Inventory only: Iran Ubuntu 24.04.4, abroad Ubuntu 22.04.4, `nft` not present abroad.
 - OS version mismatch (Iran 24.04 vs abroad 22.04) must be resolved against Ubuntu 22.04 acceptance baseline.
 - Fleet Join uses a separate environment (`baft-tunnel-fleet-lab-20261121`), not the established `baft-tunnel-lab`.
-- Fingerprint mismatch prevents execution; no Fleet Join Secret was altered.
+- 2026-12-07: the same environment's preflight fails on SSH host-key verification (run 47891671062); no Fleet Join secret was altered.
 
 ### What is verified
 
@@ -269,15 +299,15 @@ These are documented in `docs/FUTURE_CAPABILITIES_BACKLOG.md` and are **not** de
 - No root signer helper on main (draft PR #394)
 - No SSH enrollment or remote update enabled
 
-### Blocker
+### Blocker (updated 2026-12-07)
 
-Requires freshly provisioned disposable Ubuntu 22.04 hosts (or equivalently isolated systemd-capable environment) with reviewed state boundary and separate task-specific owner authorization. LAB is suspended.
+The preflight now reaches the hosts and fails at host-key verification: run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) reported `REMOTE HOST IDENTIFICATION HAS CHANGED!` for the ED25519 key pinned in the `LAB_SSH_KNOWN_HOSTS` secret of environment `baft-tunnel-fleet-lab-20261121` (fingerprint `SHA256:n0ZVx2ej9JUFzE/ohJwrjzPTVIvlAhCJeWzvNSku9Cc`). The owner must refresh that secret and confirm the host key change is legitimate — a changed host key is also a security signal — before the two-host Fleet Join acceptance can run. The Ubuntu 22.04 baseline mismatch (Iran 24.04 vs abroad 22.04) and the task-specific owner authorization carried from the earlier assessment still apply.
 
 ---
 
 ## 7. M3 reverse-topology measurement status
 
-**Status: NOT PERFORMED. Direct only.**
+**Status: NOT PERFORMED ON THE REVERSE PATH. The Direct-path measurement exists; reverse topology has loopback/simulated evidence only.**
 
 ### Evidence
 
@@ -295,17 +325,17 @@ Requires freshly provisioned disposable Ubuntu 22.04 hosts (or equivalently isol
 
 - No reverse-topology (abroad→Iran) measurement
 - No real-path loss/jitter on the reverse direction
-- No M3 measurement on the reverse path
+- No M3 measurement on the reverse path (reverse topology has only loopback/simulated tests)
 
 ---
 
 ## 8. S5 status under new policy (PR #715)
 
-**Status: OPEN. Independent reviewer no longer mandatory (PR #715). Technical gates remain.**
+**Status: OPEN on technical evidence. PR #715 is merged (`dff3eff`); independent reviewer sign-off is no longer a gate.**
 
 ### Evidence
 
-- PR #715 (docs: remove independent reviewer sign-off gate) is open, all 17 CI checks green, mergeable, not draft.
+- PR #715 (docs: remove independent reviewer sign-off gate) was merged in `dff3eff` with `rust`, `ubuntu-2204-baseline` and `lab-config` green on its head.
 - PR #715 implements owner decision (2026-12-07): independent/external reviewer approval no longer mandatory gate for S5, Phase 1, feature acceptance, Stable promotion, or release.
 - Technical gates remain mandatory: CI, tests, fuzz, LAB where needed, Critical/High findings.
 - Previous audit records retained as history, not as mandatory future gates.
@@ -315,7 +345,7 @@ Requires freshly provisioned disposable Ubuntu 22.04 hosts (or equivalently isol
 ### What changed under new policy
 
 - Independent reviewer sign-off is no longer a mandatory gate
-- S5 should be re-assessed under new `SECURITY_ACCEPTANCE_POLICY.md` (in PR #715)
+- S5 must be re-assessed under new `SECURITY_ACCEPTANCE_POLICY.md` (merged in `dff3eff`)
 - Technical gates remain: CI, tests, fuzz, LAB where needed, Critical/High findings
 
 ### What remains open
@@ -333,22 +363,22 @@ This is an ordered, evidence-based path. No dates are fabricated. Each step depe
 
 ### Phase A: Resolve blocking owner decisions (owner only)
 
-1. **Merge PR #715** (independent reviewer gate removal) — CI green, mergeable. Requires owner authorization.
-2. **Decide license conflict** (panel-react AGPL vs proprietary core) — three options documented in `docs/LICENSING_METADATA.md`. Recommendation: Option A.
-3. **Authorize LAB window** for Fleet Join acceptance and ADR-0058 Reverse UDP gates (LAB is suspended).
+1. ~~Merge PR #715~~ **Done** — merged at `dff3eff` with all three required checks green.
+2. ~~Decide license conflict~~ **Done** — Option A, PR #719 (`dff3eff`).
+3. **Unblock release and LAB (owner only):** modify the `v-tags-immutable` ruleset (or add a bypass actor) so the stale `v0.6.0` tag at `48255eb` can be replaced by one at `dff3eff`; refresh `LAB_SSH_KNOWN_HOSTS` in `baft-tunnel-fleet-lab-20261121` after confirming the host key change is legitimate; authorize a LAB window for Fleet Join acceptance and ADR-0058 gate (g).
 
 ### Phase B: Close technical gates (engineering)
 
 4. **Re-assess S5 under new policy** — verify all Critical/High findings resolved, technical gates satisfied per `SECURITY_ACCEPTANCE_POLICY.md`.
-5. **Run ADR-0058 Reverse UDP gates** — implement and test Reverse UDP, NAT rebinding, PMTU. All 8 gates must pass.
-6. **Run Fleet Join two-host LAB** — on freshly provisioned disposable Ubuntu 22.04 hosts.
+5. **Close the remaining ADR-0058 gates** — (a) design acceptance, (e) a fresh fuzz run, (g) the two-host Reverse rows and (h) the Reverse status contract. The implementation and loopback tests already exist.
+6. **Run Fleet Join two-host LAB** — after the pinned host key is refreshed, on hosts matching the Ubuntu 22.04 baseline.
 7. **Perform M3 reverse-topology measurement** — abroad→Iran path measurement.
 8. **Close aged-flow throttling** — either make session rotation default-on or document the limitation clearly.
 
 ### Phase C: First usable version
 
-9. **Cut v0.6.0 release** — requires signed release candidate, two-host LAB evidence, and owner approval. Gate is currently blocked on owner approval (no publish).
-10. **Implement Capability 1 (Prometheus/OpenTelemetry Metrics Export)** — highest product value, medium complexity, low security risk. Transforms black box into operable system.
+9. **Publish stable `v0.6.0`** — `v0.6.0-rc.1` is already published from `dff3eff`; what remains is the tag-ruleset change (owner), the tag push and `release.yml` with owner authorization. The ADR-0058 and LAB items above remain open and are not part of the shipped Direct-only surface.
+10. ~~Implement Capability 1 metrics export~~ **Prometheus endpoint delivered** in PR #718 (`GET /v1/metrics`); OpenTelemetry export, scrape configuration and LAB evidence remain future work.
 
 ### What "usable" means (not "production-ready")
 
@@ -363,37 +393,41 @@ This is an ordered, evidence-based path. No dates are fabricated. Each step depe
 
 ## 10. What was verified for this assessment
 
-- Main SHA: `7adf5bdc2dce939074b7c38a15bdeaa7ce66fcba` (verified via `git ls-remote`)
-- PR #715: open, mergeable, not draft, 17 CI checks green (rust, ubuntu-2204-baseline, lab-config all success)
-- PR #716: open, 14 CI checks (rust and ubuntu-2204-baseline still pending at time of assessment)
+- Main SHA: `dff3effea4c6d3bf4d8c901cf607c9e446b6c110` (verified live; `v0.6.0-rc.1` tag on it)
+- PR #715: merged in `dff3eff`; its head carried `rust`, `ubuntu-2204-baseline` and `lab-config` green
+- PR #716, #717, #718 and #719: merged before this revision; no other PR was merged by this mission
+- Local verification on `dff3eff`: `cargo test --all-targets` 711 passed / 0 failed / 8 ignored; `udp_carrier` 7 and `udp_relay` 35 passed with `--features udp-carrier`; fmt and clippy clean; release build with `udp-carrier` OK; panel-react 126 tests, typecheck, build and `dist` check pass; `stage-release.sh` verified `SHA256SUMS`
+- All three required checks are green on `dff3eff`: `rust` and `ubuntu-2204-baseline` in run 47888015015 (jobs 146870283746 and 146870284375), `lab-config` in run 47894427198
+- Prerelease `v0.6.0-rc.1` published (eight assets, `isPrerelease=true`) via runs 47890460006 and 47890503075
+- Stable `v0.6.0` not published: the `v-tags-immutable` ruleset blocks moving the tag at `48255eb`
+- Fleet Join preflight failed on an SSH host-key mismatch (run 47891671062)
 - License metadata: verified via `docs/LICENSING_METADATA.md` and direct file reads (`Cargo.toml:7`, `panel-react/package.json:6`)
 - Capability catalog: verified via `src/capabilities.rs` (IPv6 "unknown" for all engines)
 - S5 status: verified via `docs/S5_STATUS.md` (OPEN)
 - ADR-0058: verified via Issue #2/#543 comments (all 8 gates OPEN)
 - Fleet Join: verified via `docs/LAB_AGENT_ACCESS.md` §3 (preflight only, no acceptance)
 - M3: verified via LAB run 47839763140 (Direct only)
-- No new tests, LAB runs, or code changes were performed
+- No product code change was made for this revision; the mission's results were local test/lint/build runs, hosted check and release runs, and repository inspection. No LAB run was performed
 - No gate is claimed PASS without live evidence
 
 ---
 
 ## 11. Blockers requiring owner decision
 
-1. **PR #715 merge authorization** — CI green, mergeable. Worker mission prohibits merge. Owner must authorize.
-2. **License conflict** — three options documented. Owner must choose.
-3. **LAB access** — LAB is suspended. Owner must authorize a window for Fleet Join acceptance and ADR-0058 Reverse UDP gates.
-4. **v0.6.0 release approval** — gate is blocked on owner's explicit approval to run the release workflow.
-5. **S5 re-assessment** — needs to be performed under new policy (PR #715), but technical gates need verification.
+1. **Immutable `v0.6.0` tag** — the `v-tags-immutable` ruleset (no bypass actors) prevents deleting or moving the lightweight tag at `48255eb`; the owner must change the ruleset, then re-create the tag at `dff3eff`.
+2. **LAB host key** — `LAB_SSH_KNOWN_HOSTS` in environment `baft-tunnel-fleet-lab-20261121` no longer matches the host key; the owner must refresh it and confirm the change is legitimate.
+3. **LAB window** — Fleet Join acceptance and ADR-0058 gate (g) need owner authorization once items 1 and 2 are cleared.
+4. **Stable release authorization** — `release.yml` on the corrected tag needs explicit owner authorization; the prerelease is already published.
+5. **S5 technical re-assessment** — must be performed under `SECURITY_ACCEPTANCE_POLICY.md`; no reviewer sign-off is required.
 
 ---
 
 ## 12. Changes made
 
-- Created `docs/PRODUCT_READINESS_ASSESSMENT.md` (this document)
-- Branch: `docs/product-readiness-assessment-20261207`
+- Revised `docs/PRODUCT_READINESS_ASSESSMENT.md` with the 2026-12-07 release-mission status (base SHA `dff3eff`, local verification, RC publication, Stable blockers) and corrected the licence, ADR-0058, Fleet Join, M3, S5 and capability-1 sections
+- Revised `docs/PRODUCT_ROADMAP.md` status snapshot and added the 2026-12-07 update
 - No product code changes, no merge, no tag, no release, no deploy, no host changes
-- All 12 future capabilities remain NOT STARTED
-- PR #715 and PR #716 status re-verified live
+- No post-0.6.0 implementation was started: eleven of the 12 future capabilities remain NOT STARTED, and capability 1 has a merged Prometheus endpoint (tests only)
 
 ---
 
