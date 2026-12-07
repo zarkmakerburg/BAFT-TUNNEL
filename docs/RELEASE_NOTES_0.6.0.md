@@ -74,14 +74,13 @@ performance claim is made for the datagram plane (decision 17). `transport.udp` 
 
 ### 5. Independent audit
 
-- **None.** No independent security review of the datagram plane has been performed or signed off
-  (ADR-0046 decision 14). The M06 work did not audit itself and does not claim an audit.
+- **None.** No independent security review of the datagram plane has been performed (ADR-0046 decision 14). The M06 work does not claim an audit. Independent reviewer sign-off is not required; technical acceptance evidence and owner risk disposition remain mandatory.
 
 ## Residual risks (known, unresolved)
 
 | Item | State |
 |---|---|
-| S5 independent UDP audit | **Pending / OPEN.** No independent human sign-off exists for the datagram plane. |
+| S5 technical security status | Findings/evidence gaps remain tracked; independent reviewer sign-off is not a gate. See [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md). |
 | Reverse-direction UDP (#244), NAT rebinding, PMTU | **Not accepted.** Design only (ADR-0058); none is implemented, measured or claimed. A Reverse tunnel with a `udp` block is refused at validation. |
 | Fleet Join fingerprint mismatch | **Left untouched.** The separate Fleet Join environment was not run, not repaired, and its secret was not altered, because the host fingerprint does not match. It stays a separate environment outside this release. |
 | Permission conflicts | Documented on Issue #2 and held for the owner's decision; not resolved by this release. |
