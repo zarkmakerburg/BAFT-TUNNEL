@@ -1,8 +1,10 @@
 # S5 current-main evidence refresh — 2026-12-01
 
+> **Superseded acceptance rule (owner decision 2026-12-07):** This is a historical evidence inventory. Independent reviewer sign-off is no longer required to close S5 or accept a release. The evidence gaps and technical risks below remain relevant until tested or dispositioned by the owner under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md).
+
 ## Status
 
-**S5 remains OPEN / NOT SIGNED OFF.** This document updates the evidence inventory for the exact current `main` SHA. It is not an independent security review, owner risk acceptance, or production-readiness claim.
+**Historical status at the time of this inventory:** S5 was marked OPEN / NOT SIGNED OFF. This document updates the evidence inventory for the then-current `main` SHA. It is not a complete security audit or production-readiness claim. The missing reviewer sign-off is not a current gate.
 
 ## Baseline and exact-SHA CI
 
@@ -21,11 +23,11 @@ The previous `SECURITY_AUDIT_WHOLE_MAIN_2026-11-24.md` explicitly labels itself 
 
 The original `S5_EVIDENCE_PACKAGE_6c83e4e.md` is scoped to the `6c83e4e` Agent parser change and its fleet-listener residual, not the current whole repository. PR #576 was an AI-assisted static review of stale SHA `9f522c0`, with verdict INCONCLUSIVE; it is not independent human review and does not cover current `main`.
 
-The final independent reviewer must review the exact final SHA and either inspect the above areas or explicitly document justified scope exclusions. Do not describe the previous audit or this continuation as a complete whole-main security audit.
+The owner must decide whether the listed gaps require further tests or may be accepted as documented residual risks. Do not describe the previous audit or this continuation as a complete whole-main security audit.
 
 ## Dynamic evidence present on this SHA
 
-The following tests were actually executed by the exact-SHA hosted CI job. These are local/in-process or loopback integration tests; they are not a substitute for the two-host LAB or an independent review.
+The following tests were actually executed by the exact-SHA hosted CI job. These are local/in-process or loopback integration tests; they are not a substitute for the two-host LAB where real-host evidence is required.
 
 ### TLS 1.3 / mTLS / PKI
 
@@ -111,7 +113,7 @@ PR #596 proposes a shared resolver with root-outer precedence and propagates bot
 
 ## Remaining S5 gates
 
-1. **Independent human reviewer:** no qualified independent reviewer is named and no signed review exists. An agent cannot fill this role.
+1. **Owner disposition:** decide which remaining technical gaps require new tests and which residual risks are accepted; no independent reviewer or signature is required.
 2. **Complete dynamic matrix:** exact-SHA hosted CI covers substantial TLS/mTLS, PKI, Agent loopback HTTP and queue behavior, but Agent 16-connection saturation and current-SHA fuzz are missing. Any additional test must run against the final reviewed SHA.
 3. **Two-host S5 LAB:** key custody/permissions/backup handling and CRL propagation/active-session revocation remain untested on the registered pair. The last inventory showed both hosts bare.
 4. **Owner risk decisions remain open:**
@@ -119,7 +121,7 @@ PR #596 proposes a shared resolver with root-outer precedence and propagates bot
    - CRL propagation SLA and active-session policy: `apply-crl.sh` defaults to restarting the service (cutting existing sessions); `--no-restart` leaves the process/session alive while new connections use the new CRL. The prior security assessment calls this Info/accepted-by-design, but final owner confirmation is still required.
    - Agent preflight probe target scope: `probe_peer` makes one no-payload TCP connect to any literal IP and selected tunnel port; prior `SECURITY_ASSESSMENT.md` marks the token-holder/admin scope as SA-07 accepted. Reconfirm that acceptance for the final threat model.
    - OpenSSL stderr minimisation: `pki_helper::run_openssl` includes full stderr and stdout in returned errors; decide whether this diagnostic detail is acceptable or should be redacted.
-5. **Separate gates:** UDP datagram-plane independent review and Reverse acceptance remain separate; neither is closed by this evidence refresh.
+5. **Separate technical gates:** UDP datagram-plane tests/benchmark and Reverse acceptance remain separate; neither is closed by this evidence refresh. Reviewer sign-off is not a gate.
 6. **Documentation and final SHA:** this refresh is based on `ea8bd09`. Any later merge/fix changes the final SHA and requires the relevant checks and reviewer scope to be refreshed.
 
 ## Owner decision recommendations (NOT accepted on the owner's behalf)
