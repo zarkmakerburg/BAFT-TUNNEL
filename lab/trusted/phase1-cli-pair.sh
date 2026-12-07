@@ -367,7 +367,9 @@ echo "PAIR_NEGATIVE_TAMPERED_CODE refused=1 rc=$TAMPERED_RC leftovers=0"
 echo "PAIR_LAB_ACCEPT host=iran code_delivery=stdin"
 printf '%s\n' "$OFFER_CODE" | ssh_host iran "runuser -u baft-tunnel -- '$REMOTE_BIN' pair accept - --dir '$FWD_DIR' --location iran" > "$LOCAL_TMP/accept.out" 2>&1
 cat "$LOCAL_TMP/accept.out"
-ACCEPT_FP="$(grep -oE 'Key fingerprint: [0-9a-f-]{14}' "$LOCAL_TMP/accept.out" | awk '{print $3}' | head -1 || true)"
+# Match the fingerprint value itself: the offer side prints it mid-sentence ("Its key fingerprint: X"),
+# so field numbers differ between the two messages.
+ACCEPT_FP="$(grep -oE '[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}' "$LOCAL_TMP/accept.out" | head -1 || true)"
 
 for _ in $(seq 1 30); do
   ssh_host abroad "grep -q 'Configuration written' '$REMOTE_BASE/offer.log' && test -e '$SERVE_DIR/config.json'" && break
@@ -379,7 +381,7 @@ ssh_host abroad "test -e '$SERVE_DIR/config.json' && test -e '$SERVE_DIR/node.ke
 ssh_host iran "test -e '$FWD_DIR/config.json' && test -e '$FWD_DIR/node.key'" || {
   echo 'pair accept did not write the forwarding configuration' >&2; exit 1;
 }
-OFFER_FP="$(ssh_host abroad "grep -oE 'key fingerprint: [0-9a-f-]{14}' '$REMOTE_BASE/offer.log' | awk '{print \$2}' | head -1" || true)"
+OFFER_FP="$(ssh_host abroad "grep -oE '[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}' '$REMOTE_BASE/offer.log' | head -1" || true)"
 [[ -n "$ACCEPT_FP" && -n "$OFFER_FP" ]] || { echo 'could not read both pairing fingerprints' >&2; exit 1; }
 [[ "$ACCEPT_FP" == "$OFFER_FP" ]] || {
   echo "pairing fingerprints differ: offer=$OFFER_FP accept=$ACCEPT_FP" >&2; exit 1;
