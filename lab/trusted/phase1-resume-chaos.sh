@@ -219,7 +219,24 @@ for side in iran abroad; do
         [ -e "\$entry" ] || [ -L "\$entry" ] || continue
         if [ "\$entry" = '/run/baft-tunnel/control' ]; then
           test -d "\$entry" && test ! -L "\$entry"
-          test \$(stat -c '%U:%G:%a' "\$entry") = root:baft-tunnel:770
+          # The product's agent control directory is group-owned by baft-tunnel-agent (ADo-0026 layout);
+          # older hosts use baft-tunnel. Both are acceptable, anything else is not. A bare `test` here
+          # failed silently and killed the run right after the binary digest line.
+          control_owner=\$(stat -c '%U:%G:%a' "\$entry")
+          if [ "\$control_owner" != 'root:baft-tunnel-agent:770' ] && [ "\$control_owner" != 'root:baft-tunnel:770' ]; then
+            echo 'unsafe /run/baft-tunnel/control ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
+          continue
+        fi
+        # ADR-0055 installs the root manage socket directory next to control on provisioned hosts.
+        if [ "\$entry" = '/run/baft-tunnel/manage' ]; then
+          test -d "\$entry" && test ! -L "\$entry"
+          manage_owner=\$(stat -c '%U:%G:%a' "\$entry")
+          if [ "\$manage_owner" != 'root:root:755' ]; then
+            echo 'unsafe /run/baft-tunnel/manage ownership; refusing shared-host candidate execution' >&2
+            exit 2
+          fi
           continue
         fi
         echo 'existing BAFT-TUNNEL runtime path found; refusing shared-host candidate execution' >&2
