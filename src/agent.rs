@@ -587,6 +587,28 @@ async fn handle(mut stream: TcpStream, ctx: &Ctx) -> Result<()> {
     // cannot tell "the helper refused" from "the agent never answered", and every other refusal
     // in this API is structured. The stage is not confirmed either way, so the refusal says to
     // read the operation's receipt before retrying.
+    let path = head.split_whitespace().nth(1).unwrap_or("");
+    // Prometheus text-format metrics endpoint: served as text/plain, not JSON.
+    if path == "/v1/metrics" {
+        let presented = header(&head, "authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !constant_time_eq(presented.as_bytes(), ctx.token.as_bytes()) {
+            return respond(&mut stream, 401, &json!({"error": "unauthorized"})).await;
+        }
+        let text = metrics_text(ctx);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            text.len()
+        );
+        return timeout(IO_TIMEOUT, async {
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(text.as_bytes()).await?;
+            stream.shutdown().await
+        })
+        .await?
+        .map_err(Into::into);
+    }
     let (status, out) = match timeout(ctx.reply_budget, route(&head, body, ctx)).await {
         Ok(answer) => answer,
         Err(_) => (
@@ -974,6 +996,7 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
             | "/v1/audit"
             | "/v1/engines"
             | "/v1/traffic"
+            | "/v1/metrics"
             | "/v1/diagnostics"
             | "/v1/support"
             | "/v1/update"
@@ -1218,6 +1241,7 @@ async fn setup_mode_route(method: &str, path: &str, body: &[u8], ctx: &Ctx) -> (
             "/v1/history"
             | "/v1/security"
             | "/v1/traffic"
+            | "/v1/metrics"
             | "/v1/diagnostics"
             | "/v1/desired"
             | "/v1/tunnel/lifecycle"
@@ -4489,6 +4513,53 @@ fn health_view(h: Option<&Value>, now: u64) -> Value {
 }
 
 /// Traffic counters of the running unit with units, sampling interval, provenance and freshness.
+fn metrics_text(ctx: &Ctx) -> String {
+    let mut out = String::new();
+    out.push_str("# HELP baft_tunnel_info BAFT-TUNNEL agent info\n");
+    out.push_str("# TYPE baft_tunnel_info gauge\n");
+    out.push_str("baft_tunnel_info{version=\"0.6.0\"} 1\n");
+    let now = unix_now();
+    let Some(c) = ctx.evidence(None).counters else {
+        out.push_str("# HELP baft_tunnel_traffic_available Traffic counters available\n");
+        out.push_str("# TYPE baft_tunnel_traffic_available gauge\n");
+        out.push_str("baft_tunnel_traffic_available 0\n");
+        return out;
+    };
+    out.push_str("# HELP baft_tunnel_traffic_available Traffic counters available\n");
+    out.push_str("# TYPE baft_tunnel_traffic_available gauge\n");
+    out.push_str("baft_tunnel_traffic_available 1\n");
+    if let Some(v) = c["bytes_from_peer"].as_u64() {
+        out.push_str("# HELP baft_tunnel_bytes_from_peer Total bytes received from peer\n");
+        out.push_str("# TYPE baft_tunnel_bytes_from_peer counter\n");
+        out.push_str(&format!("baft_tunnel_bytes_from_peer {}\n", v));
+    }
+    if let Some(v) = c["bytes_to_peer"].as_u64() {
+        out.push_str("# HELP baft_tunnel_bytes_to_peer Total bytes sent to peer\n");
+        out.push_str("# TYPE baft_tunnel_bytes_to_peer counter\n");
+        out.push_str(&format!("baft_tunnel_bytes_to_peer {}\n", v));
+    }
+    if let Some(v) = c["streams_total"].as_u64() {
+        out.push_str("# HELP baft_tunnel_streams_total Total streams\n");
+        out.push_str("# TYPE baft_tunnel_streams_total counter\n");
+        out.push_str(&format!("baft_tunnel_streams_total {}\n", v));
+    }
+    if let Some(v) = c["sessions_total"].as_u64() {
+        out.push_str("# HELP baft_tunnel_sessions_total Total sessions\n");
+        out.push_str("# TYPE baft_tunnel_sessions_total counter\n");
+        out.push_str(&format!("baft_tunnel_sessions_total {}\n", v));
+    }
+    let sampled = c["sampled_unix"].as_u64().unwrap_or(0);
+    let age = now.saturating_sub(sampled);
+    out.push_str("# HELP baft_tunnel_traffic_age_seconds Age of last traffic sample in seconds\n");
+    out.push_str("# TYPE baft_tunnel_traffic_age_seconds gauge\n");
+    out.push_str(&format!("baft_tunnel_traffic_age_seconds {}\n", age));
+    out.push_str("# HELP baft_tunnel_up Agent is up\n");
+    out.push_str("# TYPE baft_tunnel_up gauge\n");
+    out.push_str("baft_tunnel_up 1\n");
+    let _ = sampled;
+    out
+}
+
 fn traffic(ctx: &Ctx) -> Value {
     let now = unix_now();
     let Some(c) = ctx.evidence(None).counters else {
