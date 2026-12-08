@@ -4,7 +4,7 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
-## Unreleased — v0.6.1 Stable release candidate (2026-12-08)
+## v0.6.1 — 2026-12-08 (Stable, published)
 
 ### Changed
 
@@ -26,8 +26,18 @@ here is a production-readiness claim; `ready` stays Unknown unless independently
 
 ### Evidence
 
-Recorded on the published artifact after acceptance and publication, in the follow-up documentation PR
-and in [docs/RELEASE.md](docs/RELEASE.md). No result is claimed in this section before it exists.
+- Tag: annotated `v0.6.1` on `main` `75c69b155b6c4be525ad69b34328cd6bbc991274` (squash merge of #725, head
+  `544923a` reviewed with all three required checks green).
+- CI on that exact SHA: `rust`, `ubuntu-2204-baseline` and `lab-config` green (jobs 147595821424,
+  147595821350, 147595819967).
+- LAB, both runs `result=pass` with `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1`: commit mode on the candidate
+  (run [48140595396](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48140595396)) and `release_tag`
+  mode on the published bytes with the installer on both hosts, `baft-tunnel 0.6.1`, `cmp`-identical
+  (run [48145136650](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48145136650)). Both hosts clean.
+- Release: `release.yml` run [48142543303](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48142543303)
+  published eight assets, `prerelease=false`, 2026-12-08T19:32:33Z; `sha256sum -c SHA256SUMS` OK and an
+  independent `cosign verify-blob` returned `Verified OK`.
+- Full record: [docs/RELEASE_NOTES_0.6.1.md](docs/RELEASE_NOTES_0.6.1.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Unreleased — future-dated evidence hardening (2026-12-05)
 

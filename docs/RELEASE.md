@@ -301,8 +301,8 @@ Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../
 
 ## v0.6.1 — Stable release (prepared 2026-12-08)
 
-**Status: release candidate.** This section records what ships and the gate it must pass; the acceptance,
-publication and verification results are added in the follow-up documentation PR once they exist. Nothing
+**Status: published Stable, 2026-12-08T19:32:33Z** (release id 474232988, annotated tag `v0.6.1` on `75c69b155b6c4be525ad69b34328cd6bbc991274`). This section records what ships and the gate it must pass; the acceptance,
+publication and verification results are recorded under *Publication record* below. Nothing
 here is claimed as a passed gate before it has run.
 
 `v0.6.1` is the first Stable release of the 0.6 line. It carries the **same product code** as the
@@ -322,6 +322,25 @@ described as one.
 | Acceptance | a fresh `.github/workflows/udp-lab.yml` `release_tag` run **on the published `v0.6.1` bytes**: `SHA256SUMS` verified, the package's own installer on both LAB hosts, rows 0-8, hosts left clean |
 | Signature | cosign keyless, identity `…/.github/workflows/release.yml@refs/tags/v0.6.1`, independently verified where tooling permits |
 | Evidence levels | CI, LAB and signature checks stay separate; a green CI run is not LAB proof and LAB is not a production claim |
+
+### Publication record (2026-12-08)
+
+| Item | Record |
+|---|---|
+| Version-bump PR | [#725](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/725), reviewed head `544923a86d7eda3092a39f1b991399219ed5502e`, three required checks green on that exact head before a squash merge |
+| Merge commit / `main` | `75c69b155b6c4be525ad69b34328cd6bbc991274` |
+| Required checks on the candidate | `rust` job [147595821424](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48099837287/job/147595821424) success 16:07:52Z; `ubuntu-2204-baseline` job [147595821350](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48099837287/job/147595821350) success 16:07:08Z; `lab-config` job [147595819967](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48099837348/job/147595819967) success 15:58:43Z |
+| Tag | annotated tag object `0253f013c89982556aa1ffbef045097f880dd69e` → commit `75c69b15…`; `v0.6.0` (`48255eb`, lightweight) and `v0.6.0-rc.1` (tag object `09c95f7c…`) unchanged |
+| LAB, before publication | run [48140595396](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48140595396), commit mode on `candidate_sha=75c69b15` — `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9` |
+| LAB, published bytes | run [48145136650](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48145136650), `release_tag=v0.6.1` — `SHA256SUMS` verified, installer on the runner and both hosts (`baft-tunnel 0.6.1`, `a7edd2c0…fc60`), `UDP_LAB_VERSION_BINDING … basis=stable-tag-equals-binary`, `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9`, both hosts clean |
+| Publication | `release.yml` run [48142543303](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48142543303) (build success 19:35:55Z); eight assets, `draft=false`, `prerelease=false` |
+| Checksums | `SHA256SUMS` (`sha256 ff9c3448…0df7`) verified locally with `sha256sum -c` → OK for all six listed files |
+| Signature | independent `cosign verify-blob` on the downloaded `SHA256SUMS` → `Verified OK` (exit 0) with the `…/release.yml@refs/tags/v0.6.1` identity and the GitHub OIDC issuer |
+| Rulesets | `v-tags-immutable` (27302115) and `v-stable-tags-admin-create` (27302116) unchanged: `bypass_actors` as before, `updated_at` 2026-11-15 |
+
+Per-row numbers: [RELEASE_NOTES_0.6.1.md](RELEASE_NOTES_0.6.1.md). Evidence levels stay separate: the CI
+run is not LAB proof, the LAB run is not a production claim, and the signature covers the checksum file,
+not a build attestation of the hosts.
 
 ### Why `v0.6.0` is not reused
 
