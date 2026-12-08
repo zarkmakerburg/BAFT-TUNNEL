@@ -151,7 +151,7 @@ and published on 2026-12-07 and is the download to use for testing.
 | Host state before/after | read-only inventory [47781177863](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47781177863): `TWO-HOST PREFLIGHT COMPLETE`, no remote state changed, both hosts clean, no leftover units |
 | Two-host LAB reachability (2026-12-08) | read-only preflight [48057336045](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48057336045) on `main` `dff3eff`: SSH succeeded to both hosts, both report `Ubuntu 22.04.4 LTS`, kernel `5.15.0-112-generic`, `x86_64`, systemd, with `systemctl`/`nft`/`ss`/`python3`/`tc` present, `PREFLIGHT_REMOTE=ok` on both sides. **SSH reachability is not tunnel evidence.** |
 | Iran→abroad TCP cause (2026-12-08) | read-only diagnosis [48058868281](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48058868281) on `dff3eff`: the abroad host's only listeners are `0.0.0.0:22`/`[::]:22` (sshd) and `127.0.0.53:53` (systemd-resolved); nothing is bound on 443, 8443, 2053 or 18300, and no `baft-tunnel*` unit is running on either host. The four `connection-refused` results in 48057336045 (RTT 104.7–126.1 ms) are therefore a **no-listener RST, not a filtered or blocked path** — a full round trip completed on every port. Nothing needs to be opened to test; the tunnel simply has to be started by the test itself. |
-| Artifact-level acceptance (from this release) | **not re-run** on the published `v0.6.0-rc.1` bytes; the four two-host M06 arms above, plus commit-mode two-host acceptance [47839763140](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47839763140) on `c7618164` (an ancestor of `main`), are pre-tag source builds |
+| Artifact-level acceptance (from this release) | run [48069389959](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48069389959) on `main` `ae33b91a` with `udp-lab.yml` in `release_tag` mode on `v0.6.0-rc.1`: the published assets are downloaded, checked against `SHA256SUMS`, installed with the package's own installer on the runner and on both LAB hosts, and rows 0-8 run on those bytes — `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9` (details below). The four two-host M06 arms above and commit-mode run [47839763140](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47839763140) on `c7618164` remain pre-tag source builds |
 | Signature | `v0.6.0-rc.1`: `SHA256SUMS` signed by `release.yml@refs/tags/v0.6.0-rc.1`, independently verified 2026-12-07 (`Verified OK`). Stable `v0.6.0`: none |
 | Local staging | `scripts/stage-release.sh . v0.6.0` completed locally (build with `udp-carrier`, glibc floor, ALPN `baft-udp-datagram/1`, `SHA256SUMS` verified, smoke install). Staging-path evidence only; not acceptance evidence and not a substitute for the signed build |
 | Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on `dff3eff` (links in the verification table below); `release.yml` enforces the three checks on a Stable tag |
@@ -203,6 +203,34 @@ staging-path evidence only. Gate decisions ADR-0046 14–19 are unchanged: no in
 Direct only, injected loss labelled, no performance claim, plane present in the artifact but inert at runtime.
 The board entry for this verification is [Issue #2, 2026-12-08](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2#issuecomment-7510652732).
 
+### Two-host acceptance of the published `v0.6.0-rc.1` bytes (2026-12-08)
+
+Run [48069389959](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48069389959) — `.github/workflows/udp-lab.yml`,
+`confirm=RUN_LAB_UDP`, `release_tag=v0.6.0-rc.1`, dispatched on `main` at `ae33b91a` after it was announced on
+[Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2#issuecomment-7518297054). Job `accept` ran 6 m 56 s and
+**passed every row**. This closes the artifact-level acceptance that the earlier record listed as not tested.
+
+| Check | Result |
+|---|---|
+| Source of the bytes | `UDP_LAB_SOURCE kind=release tag=v0.6.0-rc.1 sha=dff3effea4c6d3bf4d8c901cf607c9e446b6c110` — the published release, not a source build; the build step was skipped |
+| Integrity | `sha256sum -c --ignore-missing SHA256SUMS` inside the release download, exit 0 |
+| Tag ↔ binary version | `UDP_LAB_VERSION_BINDING tag=v0.6.0-rc.1 binary=0.6.0 basis=prerelease-tag-reports-base-version`. A prerelease tag names `Cargo.toml`'s base version, so the harness takes the expected version from the digest-verified bytes and records the binding instead of assuming the tag string (PR #722) |
+| Install on both hosts | `UDP_LAB_HOST_INSTALL side=iran result=pass installed_version=baft-tunnel_0.6.0 sha256=f2a581dc1a0c7b0ad3191066975fcfc6e7f24b95d61dc51a8f51dd1df2fd4ea3` and the same line for `side=abroad` — the package's own installer into a scratch `--destdir`, byte-identical (`cmp`) to the binary the rows ran. That digest is the published `baft-tunnel-v0.6.0-rc.1-linux-x86_64` |
+| Rows | `UDP_LAB_RESULT result=pass rows=0 1 2 3 4 5 8 6 7 rows_expected=9 carrier=quic-datagrams tcp_carrier=same-tunnel default_config=no-datagram-plane status_file=udp.json` |
+| Row 0 (inert by default) | `UDP_LAB_ROW0_DEFAULT endpoint_listeners=0 entry_listeners=0 datagrams_replied=0 tcp_echo=1` |
+| Rows 1-3 | byte-exact at 64/512/1181 B (20/20 each), replies on the originating client socket, 8 MiB TCP through the same tunnel (`bytes_received=8388608`), 50 concurrent 1181 B datagrams |
+| Row 4 | 1300 B refused visibly (`refused=true`, `replied=false`), refusal log line present |
+| Row 5 | endpoint-injected loss: 100 sent / 80 received / 80 byte-exact, `loss_pct=20.0`, `rtt_stdev_ms=10.47` — **injected at the echo endpoint**, not path loss |
+| Row 6 | no datagram outside the tunnel (`leak_to_target_from_non_loopback=0`) |
+| Row 7 | recovery after the serving node is cut: 512 B byte-exact 20/20 after restart, `no_tcp_fallback=4` |
+| Row 8 | `udp.json` under live traffic: both sides `published=true`, `state=serving`, `pid_is_live_process=true`, positive counters (forward `received=215 replied=192`, serve `received=212 forwarded=212`), `address_strings=[]` |
+| Hosts after | `UDP_LAB_HOST_CLEANUP side=iran` and `side=abroad` `result=pass listeners_tcp=3/3 listeners_udp=2/2 fw_rules=0 run_procs=0`; `UDP_LAB_TMP_CLEANUP` and `_AFTER` pass on both sides |
+| Real path (M3) | `UDP_LAB_REAL_PATH {sent:200, received:200, byte_exact:200, loss_pct:0.0, jitter_ms:1.3, rtt_mean_ms:104.52, injection:"none"}` — not endpoint-injected; one 200-datagram window on this path |
+
+Evidence level: **LAB**, this host pair and this window only. A pass here measures the **prerelease** bytes; it is
+not Stable-release evidence, not a production or throughput claim, and it changes no ADR-0046 decision — reverse
+direction, NAT rebinding and PMTU stay open, and row 5's loss stays endpoint-injected.
+
 ### Stable `v0.6.0` — release gates (verified 2026-12-08 on `dff3eff`)
 
 | Gate | Status | Evidence |
@@ -211,13 +239,13 @@ The board entry for this verification is [Issue #2, 2026-12-08](https://github.c
 | Formatting and Clippy | PASS (local, earlier run) | `cargo fmt --check` and Clippy with warnings denied were clean on `dff3eff`; the toolchain is not present in the agent workspace now, so this is not re-run evidence |
 | Ubuntu 22.04 baseline | PASS (CI) | `ubuntu-2204-baseline` job 146870284375 on `dff3eff` |
 | Panel tests, typecheck, build | PASS (CI) | `panel-react` and `panel-ui` green on `dff3eff` and again on `55edb34` |
-| Installer and install | PASS (staging/local) | package `scripts/install.sh --destdir` runs inside the release workflow; the `v0.6.0-rc.1` install smoke above ran the published package's own installer. No host install was made on this SHA |
+| Installer and install | PASS (staging + both LAB hosts) | package `scripts/install.sh --destdir` runs inside the release workflow; the `v0.6.0-rc.1` install smoke above ran the published package's own installer, and run 48069389959 installed that package on both LAB hosts into a scratch `--destdir` (`UDP_LAB_HOST_INSTALL` pass on both sides, byte-identical to the published binary). This is an install of the rc artifact, not of a build of `dff3eff` |
 | `lab-config` | PASS (CI) | run 47894427198 on `dff3eff` |
 | SHA256 and signature | PASS | `v0.6.0-rc.1`: `sha256sum -c` all OK, `cosign verify-blob` `Verified OK` (2026-12-07/08) |
 | Version and metadata consistency | PASS | published package prints `baft-tunnel 0.6.0`; `Cargo.toml` on `main` is `0.6.0`; engine manifest pins `e4f04837…3647` |
 | Smoke test | PASS (staging) | installed binary runs, reports `0.6.0`, and carries ALPN `baft-udp-datagram/1` |
 | Two-host LAB availability | PASS (reachability only) | run 48057336045: both hosts Ubuntu 22.04.4 LTS, baseline tools present |
-| Two-host acceptance of the published `v0.6.0-rc.1` bytes | NOT TESTED | `udp-lab.yml` was never run in `release_tag` mode for this version; every two-host result for 0.6.0 is a source build |
+| Two-host acceptance of the published `v0.6.0-rc.1` bytes | PASS (LAB, 2026-12-08) | run [48069389959](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48069389959) in `release_tag` mode: rows 0-8 pass on the SHA256-verified, installer-installed bytes, both hosts reporting `baft-tunnel 0.6.0` with digest `f2a581dc…4ea3`; see the acceptance section above |
 | Stable tag on the reviewed head | **BLOCKED** | `v0.6.0` is immutably fixed at `48255eb`; re-pointing it needs an owner ruleset change |
 | Owner approval of the Stable tag push | **BLOCKED** | required by the tag policy above; no such approval is recorded |
 
@@ -261,6 +289,7 @@ Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../
 ### v0.6.0 (Stable not published; `v0.6.0-rc.1` prerelease published)
 
 - **Stable not published.** No `v0.6.0` asset, checksum or signature exists; do not cite `v0.6.0` as Stable or installable. The signed prerelease `v0.6.0-rc.1` is downloadable for testing and verified as recorded above.
+- **The published prerelease is accepted on the two-host LAB, and is still a prerelease.** Run 48069389959 measured the `v0.6.0-rc.1` bytes end to end (rows 0-8 pass). Row 5's loss is still endpoint-injected, the real-path figures come from one 200-datagram window, and nothing here covers reverse-direction datagrams, NAT rebinding or PMTU — so this is LAB evidence for those bytes, not a Stable or production claim.
 - **S5 technical evidence gaps and residual risks remain tracked.** Independent reviewer sign-off is not required under [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md); no audit claim is made where no audit occurred.
 - **Reverse UDP / NAT rebinding / PMTU are not accepted** ([#244](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/244), ADR-0058): the design is still Proposed (PR #650 draft); config validation and loopback reverse-topology tests exist, but the two-host LAB gate and the real-path NAT rebinding and PMTU measurements are open.
 - **Fleet Join was left untouched** — the two-host preflight fails on an SSH host-key mismatch against the pinned `LAB_SSH_KNOWN_HOSTS`, so it did not run and no secret was altered; it stays a separate environment outside this release.
