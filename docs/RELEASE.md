@@ -149,7 +149,9 @@ and published on 2026-12-07 and is the download to use for testing.
 | Status | **Stable not published**; prerelease `v0.6.0-rc.1` published and independently verified (below) |
 | Acceptance (pre-tag, from source) | four arms on `main` `0ed8c53`: pair [47775281267](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47775281267), UDP Direct [47776450120](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47776450120), multilink [47779493924](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47779493924), transport-health [47777926404](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47777926404) |
 | Host state before/after | read-only inventory [47781177863](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47781177863): `TWO-HOST PREFLIGHT COMPLETE`, no remote state changed, both hosts clean, no leftover units |
-| Artifact-level acceptance (from this release) | **not re-run** on the published `v0.6.0-rc.1` bytes; the four two-host M06 arms above are pre-tag evidence |
+| Two-host LAB reachability (2026-12-08) | read-only preflight [48057336045](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48057336045) on `main` `dff3eff`: SSH succeeded to both hosts, both report `Ubuntu 22.04.4 LTS`, kernel `5.15.0-112-generic`, `x86_64`, systemd, with `systemctl`/`nft`/`ss`/`python3`/`tc` present, `PREFLIGHT_REMOTE=ok` on both sides. **SSH reachability is not tunnel evidence.** |
+| Iran→abroad TCP cause (2026-12-08) | read-only diagnosis [48058868281](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48058868281) on `dff3eff`: the abroad host's only listeners are `0.0.0.0:22`/`[::]:22` (sshd) and `127.0.0.53:53` (systemd-resolved); nothing is bound on 443, 8443, 2053 or 18300, and no `baft-tunnel*` unit is running on either host. The four `connection-refused` results in 48057336045 (RTT 104.7–126.1 ms) are therefore a **no-listener RST, not a filtered or blocked path** — a full round trip completed on every port. Nothing needs to be opened to test; the tunnel simply has to be started by the test itself. |
+| Artifact-level acceptance (from this release) | **not re-run** on the published `v0.6.0-rc.1` bytes; the four two-host M06 arms above, plus commit-mode two-host acceptance [47839763140](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47839763140) on `c7618164` (an ancestor of `main`), are pre-tag source builds |
 | Signature | `v0.6.0-rc.1`: `SHA256SUMS` signed by `release.yml@refs/tags/v0.6.0-rc.1`, independently verified 2026-12-07 (`Verified OK`). Stable `v0.6.0`: none |
 | Local staging | `scripts/stage-release.sh . v0.6.0` completed locally (build with `udp-carrier`, glibc floor, ALPN `baft-udp-datagram/1`, `SHA256SUMS` verified, smoke install). Staging-path evidence only; not acceptance evidence and not a substitute for the signed build |
 | Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on `dff3eff` (links in the verification table below); `release.yml` enforces the three checks on a Stable tag |
@@ -201,19 +203,43 @@ staging-path evidence only. Gate decisions ADR-0046 14–19 are unchanged: no in
 Direct only, injected loss labelled, no performance claim, plane present in the artifact but inert at runtime.
 The board entry for this verification is [Issue #2, 2026-12-08](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2#issuecomment-7510652732).
 
+### Stable `v0.6.0` — release gates (verified 2026-12-08 on `dff3eff`)
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Rust tests and build | PASS (CI) | `rust` job 146870283746 on `dff3eff`; the local run recorded on `dff3eff` earlier printed 711 passed / 0 failed / 8 ignored and was not re-run in this session |
+| Formatting and Clippy | PASS (local, earlier run) | `cargo fmt --check` and Clippy with warnings denied were clean on `dff3eff`; the toolchain is not present in the agent workspace now, so this is not re-run evidence |
+| Ubuntu 22.04 baseline | PASS (CI) | `ubuntu-2204-baseline` job 146870284375 on `dff3eff` |
+| Panel tests, typecheck, build | PASS (CI) | `panel-react` and `panel-ui` green on `dff3eff` and again on `55edb34` |
+| Installer and install | PASS (staging/local) | package `scripts/install.sh --destdir` runs inside the release workflow; the `v0.6.0-rc.1` install smoke above ran the published package's own installer. No host install was made on this SHA |
+| `lab-config` | PASS (CI) | run 47894427198 on `dff3eff` |
+| SHA256 and signature | PASS | `v0.6.0-rc.1`: `sha256sum -c` all OK, `cosign verify-blob` `Verified OK` (2026-12-07/08) |
+| Version and metadata consistency | PASS | published package prints `baft-tunnel 0.6.0`; `Cargo.toml` on `main` is `0.6.0`; engine manifest pins `e4f04837…3647` |
+| Smoke test | PASS (staging) | installed binary runs, reports `0.6.0`, and carries ALPN `baft-udp-datagram/1` |
+| Two-host LAB availability | PASS (reachability only) | run 48057336045: both hosts Ubuntu 22.04.4 LTS, baseline tools present |
+| Two-host acceptance of the published `v0.6.0-rc.1` bytes | NOT TESTED | `udp-lab.yml` was never run in `release_tag` mode for this version; every two-host result for 0.6.0 is a source build |
+| Stable tag on the reviewed head | **BLOCKED** | `v0.6.0` is immutably fixed at `48255eb`; re-pointing it needs an owner ruleset change |
+| Owner approval of the Stable tag push | **BLOCKED** | required by the tag policy above; no such approval is recorded |
+
+ADR-0058 (Reverse UDP) is **not** a `v0.6.0` gate. Its eight acceptance gates cover a Preview feature that this release still refuses at validation; see the ADR for the gate table. No gate in this table is a Reverse UDP claim.
+
 ### Stable `v0.6.0` — blockers
 
 | Blocker | Detail |
 |---|---|
-| Immutable tag | `v0.6.0` is a lightweight tag at `48255eb`. The active `v-tags-immutable` ruleset (`deletion`, `update`, `non_fast_forward`, **no bypass actors**) refuses to delete or move it, so it cannot be re-pointed at `dff3eff` from the agent or by an ordinary push |
-| Fleet Join LAB | Preflight run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) fails in `two-host-preflight` with `REMOTE HOST IDENTIFICATION HAS CHANGED!` for the key pinned in `LAB_SSH_KNOWN_HOSTS` (environment `baft-tunnel-fleet-lab-20261121`); the pinned secret needs an owner refresh and a host-key change review |
+| Immutable tag | `v0.6.0` is a lightweight tag at `48255ebb06565baaeabb5a1bfc08dbd53b5898c0`. The active `v-tags-immutable` ruleset (`deletion`, `update`, `non_fast_forward`, **no bypass actors**, `current_user_can_bypass: never`) refuses to delete or move it. This is **worse than a red workflow**: `48255eb` *is* an ancestor of `main` (15 commits behind `dff3eff`) and also carries `Cargo.toml` `version = "0.6.0"`, so both guards in `release.yml` — ancestry in `main` and tag/`Cargo.toml` version match — would pass, and a Stable run on that tag would publish successfully from a commit 15 behind the reviewed head, before the `#719` licence resolution and before every verification recorded here. Publishing from the stale tag is therefore not an acceptable workaround, and re-pointing the tag is owner-only |
+| Fleet Join LAB | The **dedicated Fleet Join** preflight is still failing: run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) (`baft-tunnel-fleet-lab-20261121`) stops in `two-host-preflight` with `REMOTE HOST IDENTIFICATION HAS CHANGED!`. This is a different environment from the Phase 0 LAB: `baft-tunnel-lab` is healthy (run 48057336045 above). Fleet Join is not part of this release's surface; its pinned key needs an owner refresh and a host-key change review |
+| LAB housekeeping (observation only) | The same read-only pass shows the two hosts are **not** symmetric: Iran is bare (`RUN_DIR_ABSENT`, no `baft-tunnel` user, no stale `/opt` bases), while abroad still carries the `baft-tunnel`/`baft-tunnel-agent` users, `/run/baft-tunnel/{control,manage}` and six leftover `/opt/baft-th-lab-<runid>` directories from runs on 2026-12-06/07. Nothing is running, so this changes no result; it is recorded, not cleaned, because removing it is a state change needing owner authorization |
 
 No authorization to create a Stable release is recorded. `v0.5.0` remains the latest non-prerelease release.
 
 ### Tag promotion steps (owner-gated)
 
+Steps 2 and 3 change protection configuration and an immutable tag. The agent did not perform either: both are owner-only under this repository's rules.
+
 1. Confirm `main` is `dff3effea4c6d3bf4d8c901cf607c9e446b6c110` and the three required checks are green on it (links above).
-2. Change the `v-tags-immutable` ruleset: add a bypass actor for the owner account, or temporarily disable it. Record who changed it; step 6 restores it. Without this, step 3 is refused and nothing else runs.
+2. Change the `v-tags-immutable` ruleset: add a bypass actor for the owner account, or temporarily disable it. Record who changed it; step 6 restores it. Without this, step 3 is refused and nothing else runs. **Owner action.**
+   Before doing it, confirm what the stale tag would otherwise ship: `git merge-base --is-ancestor 48255eb origin/main` succeeds and `Cargo.toml` there says `0.6.0`, so a release run on the existing tag would *publish*, not fail — which is why the tag must be replaced rather than reused.
 3. With tag-push rights, replace the stale tag with an annotated tag on the reviewed commit:
    ```
    git fetch origin --tags
