@@ -189,13 +189,17 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.cosign.bundle \
 | Recorded digests | `SHA256SUMS` `c96043ec5e494948dc78556f29e6f99b44481ff8d8277bdb45638006d7440a6e`; `SHA256SUMS.cosign.bundle` `45d21211edcf0d62babcd4da97e8f278ff17ce82fbd0d34e6f9d11c989340ee4` |
 | Engine pin | `engine-manifest-v0.6.0-rc.1.json` pins `artifact_sha256 = e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647`, the digest `SHA256SUMS` records for `baft-engine-v0.6.0-rc.1-linux-amd64` |
 | Tag | annotated tag object `09c95f7c6278906eb826d4e8b89ee4baf4045e68` dereferences to commit `dff3eff`; release `target_commitish` is `dff3eff` |
+| Install smoke (staging) | the package tarball's own `scripts/install.sh --binary … --baft-engine … --destdir … --systemd-version 249` exited 0, staged the binary, `baft-tunnel@.service` and the engine store, and installed engine `e4f04837…3647` as `current`; the staged and installed binaries are byte-identical (`f2a581dc1a0c7b0ad3191066975fcfc6e7f24b95d61dc51a8f51dd1df2fd4ea3`) |
+| Version / ALPN of the published package | bare asset and installed `/usr/local/bin/baft-tunnel` both print **`baft-tunnel 0.6.0`** (exit 0), and `baft-udp-datagram/1` is present in both binaries (1 occurrence each). The bare asset downloads without an exec bit; it was copied and `chmod 0755` before running |
 | Required checks on `dff3eff` | `rust` [job 146870283746](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870283746) and `ubuntu-2204-baseline` [job 146870284375](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015/job/146870284375) in run [47888015015](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47888015015); `lab-config` run [47894427198](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47894427198) |
 
-This confirms provenance of `SHA256SUMS` and integrity of the six listed artifacts. It is **not** a two-host
+This confirms provenance of `SHA256SUMS`, integrity of the six listed artifacts, and that the published package
+installs into a scratch root and reports `0.6.0` with the datagram ALPN compiled in. It is **not** a two-host
 acceptance run of the published package and adds no LAB or production evidence. Local staging
 (`scripts/stage-release.sh`, `SHA256SUMS` verified, ALPN `baft-udp-datagram/1` present) remains
 staging-path evidence only. Gate decisions ADR-0046 14–19 are unchanged: no independent security review,
 Direct only, injected loss labelled, no performance claim, plane present in the artifact but inert at runtime.
+The board entry for this verification is [Issue #2, 2026-12-08](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2#issuecomment-7510652732).
 
 ### Stable `v0.6.0` — blockers
 
