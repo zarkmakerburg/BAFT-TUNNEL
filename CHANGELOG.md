@@ -4,6 +4,31 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
+## Unreleased — v0.6.1 Stable release candidate (2026-12-08)
+
+### Changed
+
+- **The product version is `0.6.1`.** `v0.6.0` is a burned tag name — an immutable lightweight tag at
+  `48255eb` with no release — so the first Stable release of the 0.6 line carries the next patch number.
+  Nothing in the product surface changes between `v0.6.0-rc.1` and `v0.6.1`: this is a tag-name
+  correction, **not** a code fix, and it is recorded that way rather than described as a bug fix.
+- **The Prometheus `baft_tunnel_info` metric now reports the crate version instead of a copy.**
+  `src/agent.rs` hardcoded `version="0.6.0"`, so the metric would have kept advertising the previous
+  version after any bump — the same drift that made the stale tag look current. It now reads
+  `env!("CARGO_PKG_VERSION")`, like every other version surface in the agent.
+
+### Notes
+
+- `v0.6.0` is not moved, deleted or re-tagged, and no tag ruleset was modified; the tag keeps its own
+  history and is documented as never released.
+- Preview/experimental status is unchanged: the datagram plane stays opt-in, off by default and Direct
+  only; Reverse, the BAFT engine and stream resume stay Preview.
+
+### Evidence
+
+Recorded on the published artifact after acceptance and publication, in the follow-up documentation PR
+and in [docs/RELEASE.md](docs/RELEASE.md). No result is claimed in this section before it exists.
+
 ## Unreleased — future-dated evidence hardening (2026-12-05)
 
 ### Changed

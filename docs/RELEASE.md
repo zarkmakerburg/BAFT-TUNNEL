@@ -133,6 +133,11 @@ Release notes: [RELEASE_NOTES_0.5.0.md](RELEASE_NOTES_0.5.0.md). Changelog: [../
 
 ## v0.6.0 — `v0.6.0-rc.1` prerelease published; Stable `v0.6.0` NOT PUBLISHED
 
+> **Superseded 2026-12-08 — kept as history.** `v0.6.0` will never be released: the tag name is burned
+> by an immutable lightweight tag at `48255eb`, and the owner chose not to move it or weaken the tag
+> ruleset. The corrective Stable release is **`v0.6.1`** (see the section below). Everything in this
+> block about `v0.6.0` remains accurate as a record of why the number was retired.
+
 `v0.6.0` is the release after `v0.5.0`. The product surface is unchanged: `Cargo.toml` was bumped to
 `0.6.0` (PR #709) so a Stable tag can be cut from a reviewed `main` commit, and the M06 mission completed
 the four two-host LAB arms. **Published:** the signed prerelease **`v0.6.0-rc.1`** — annotated tag `09c95f7c…` dereferencing to
@@ -259,9 +264,19 @@ ADR-0058 (Reverse UDP) is **not** a `v0.6.0` gate. Its eight acceptance gates co
 | Fleet Join LAB | The **dedicated Fleet Join** preflight is still failing: run [47891671062](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/47891671062) (`baft-tunnel-fleet-lab-20261121`) stops in `two-host-preflight` with `REMOTE HOST IDENTIFICATION HAS CHANGED!`. This is a different environment from the Phase 0 LAB: `baft-tunnel-lab` is healthy (run 48057336045 above). Fleet Join is not part of this release's surface; its pinned key needs an owner refresh and a host-key change review |
 | LAB housekeeping (observation only) | The same read-only pass shows the two hosts are **not** symmetric: Iran is bare (`RUN_DIR_ABSENT`, no `baft-tunnel` user, no stale `/opt` bases), while abroad still carries the `baft-tunnel`/`baft-tunnel-agent` users, `/run/baft-tunnel/{control,manage}` and six leftover `/opt/baft-th-lab-<runid>` directories from runs on 2026-12-06/07. Nothing is running, so this changes no result; it is recorded, not cleaned, because removing it is a state change needing owner authorization |
 
-No authorization to create a Stable release is recorded. `v0.5.0` remains the latest non-prerelease release.
+**Update 2026-12-08 — resolved by decision, not by touching the tag.** The owner selected Option B: the
+Stable release of the 0.6 line is **`v0.6.1`** from the reviewed head, and `v0.6.0` is retired unreleased.
+No tag was moved, deleted or re-created and no tag ruleset was changed. See the `v0.6.1` section below
+and PR #724 for the compared alternatives. Until `v0.6.1` publishes, `v0.5.0` remains the latest
+non-prerelease release.
 
-### Tag promotion steps (owner-gated)
+### Tag promotion steps (owner-gated) — NOT TAKEN
+
+> **Not taken (2026-12-08).** The owner chose not to promote this tag: steps 2 and 3 below would have
+> required changing the `v-tags-immutable` ruleset, which is the protection this repository relies on.
+> The procedure is kept for history and is **not** the path used for the 0.6 line; the corrective release
+> is cut as `v0.6.1` on a new annotated tag with no protection change. Do not execute these steps for
+> `v0.6.0`.
 
 Steps 2 and 3 change protection configuration and an immutable tag. The agent did not perform either: both are owner-only under this repository's rules.
 
@@ -283,6 +298,42 @@ Steps 2 and 3 change protection configuration and an immutable tag. The agent di
 7. Update this file, [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and Issue #2 with the run ids, tag object, digests and verification output.
 
 Release notes: [RELEASE_NOTES_0.6.0.md](RELEASE_NOTES_0.6.0.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
+
+## v0.6.1 — Stable release (prepared 2026-12-08)
+
+**Status: release candidate.** This section records what ships and the gate it must pass; the acceptance,
+publication and verification results are added in the follow-up documentation PR once they exist. Nothing
+here is claimed as a passed gate before it has run.
+
+`v0.6.1` is the first Stable release of the 0.6 line. It carries the **same product code** as the
+LAB-accepted prerelease `v0.6.0-rc.1` (`dff3effea4c6d3bf4d8c901cf607c9e446b6c110`); the only differences
+are the version string and the source expression of one metric. It is **not** a bug-fix release and is not
+described as one.
+
+| Item | Record |
+|---|---|
+| Status | release candidate; acceptance and publication recorded in the follow-up PR |
+| Why `v0.6.1` and not `v0.6.0` | `v0.6.0` is an immutable lightweight tag at `48255eb` with no release. It cannot be moved or deleted (`v-tags-immutable`, no bypass actors), and `48255eb` is 18 commits behind `main`, missing `/v1/metrics` (#718) and the `serde_json` 1.0.157 bump for RUSTSEC-2026-0649/RUSTSEC-2026-0650 (#711). Reusing it would have required weakening the tag ruleset, so the number is retired instead |
+| Version bump | `Cargo.toml` `0.6.0` → `0.6.1` and the `baft-tunnel` entry in `Cargo.lock`. `panel-react/package.json` keeps its independent `0.1.0`, and `release/engine-manifest.json` keeps the pinned engine version — neither is the product version |
+| Metric consistency | `src/agent.rs` printed a hardcoded `version="0.6.0"` in `baft_tunnel_info`; it now uses `env!("CARGO_PKG_VERSION")` like the rest of the agent, so the artifact cannot advertise a stale version again |
+| Product code | identical to `dff3eff` apart from those two lines; no feature, refactor or post-release roadmap work |
+| Tag | a new **annotated** tag `v0.6.1` on the release-candidate commit of `main`; `v0.6.0` and `v0.6.0-rc.1` are untouched |
+| Required checks | `rust`, `ubuntu-2204-baseline` and `lab-config` green on the exact release-candidate SHA |
+| Acceptance | a fresh `.github/workflows/udp-lab.yml` `release_tag` run **on the published `v0.6.1` bytes**: `SHA256SUMS` verified, the package's own installer on both LAB hosts, rows 0-8, hosts left clean |
+| Signature | cosign keyless, identity `…/.github/workflows/release.yml@refs/tags/v0.6.1`, independently verified where tooling permits |
+| Evidence levels | CI, LAB and signature checks stay separate; a green CI run is not LAB proof and LAB is not a production claim |
+
+### Why `v0.6.0` is not reused
+
+- The tag is protected by `v-tags-immutable` (`deletion`, `update`, `non_fast_forward`, **no bypass
+  actors**, `current_user_can_bypass: never`). Moving it needs a ruleset change, which this repository
+  deliberately keeps owner-only and which this release does not make.
+- The commit it points at is not the reviewed head and is missing a security-advisory dependency bump and
+  a shipped endpoint, so publishing from it would have been worse than a failed release.
+- `v-stable-tags-admin-create` already allows a **new** Stable tag name, so no protection has to be
+  relaxed to cut `v0.6.1`.
+
+Release notes: [RELEASE_NOTES_0.6.1.md](RELEASE_NOTES_0.6.1.md). Changelog: [../CHANGELOG.md](../CHANGELOG.md).
 
 ## Known issues (Stable)
 

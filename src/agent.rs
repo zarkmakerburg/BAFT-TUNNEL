@@ -4517,7 +4517,11 @@ fn metrics_text(ctx: &Ctx) -> String {
     let mut out = String::new();
     out.push_str("# HELP baft_tunnel_info BAFT-TUNNEL agent info\n");
     out.push_str("# TYPE baft_tunnel_info gauge\n");
-    out.push_str("baft_tunnel_info{version=\"0.6.0\"} 1\n");
+    out.push_str(concat!(
+        "baft_tunnel_info{version=\"",
+        env!("CARGO_PKG_VERSION"),
+        "\"} 1\n"
+    ));
     let now = unix_now();
     let Some(c) = ctx.evidence(None).counters else {
         out.push_str("# HELP baft_tunnel_traffic_available Traffic counters available\n");

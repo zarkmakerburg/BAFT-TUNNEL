@@ -46,3 +46,28 @@ Then, with the owner's written approval in the tag device thread for `v0.3.0` on
 5. Update the roadmap and HQ Issue #2.
 
 Order: tag 0.2.2 first, then 0.3.0 once unblocked. They are independent commits; the 0.3.0 upgrade soak should start from the released 0.2.2.
+
+## Burned tag names — the `v0.6.1` case (2026-12-08)
+
+A version tag can exist on the remote without ever having produced a release. When that tag is also
+protected against movement, the version number is spent.
+
+**Rule:** never move, delete or re-create a protected tag to recover a number, and never weaken a tag
+ruleset to do it. Cut the next patch version instead, on a new annotated tag, from a reviewed `main`
+commit whose three required checks are green. Record the retired number as never released.
+
+How `v0.6.0` got there: `Cargo.toml` was bumped to `0.6.0` and a lightweight tag was created on the bump
+commit (`48255eb`) before any release ran. The prerelease was then cut correctly from `dff3eff` as
+`v0.6.0-rc.1`, leaving `v0.6.0` pointing at a commit 18 behind `main` that is missing `/v1/metrics` (#718)
+and the `serde_json` 1.0.157 bump for RUSTSEC-2026-0649/RUSTSEC-2026-0650 (#711). `v-tags-immutable`
+(no bypass actors) refuses to move or delete it, so `0.6.0` was retired and `v0.6.1` became the first
+Stable release of the line.
+
+Checks that would have caught it, and that apply to every Stable tag:
+
+1. Create the tag **only** on the accepted release-candidate commit, never on a version-bump commit.
+2. Create it as an **annotated** tag (`git tag -a`), so the tagger, date and message are recorded — a
+   lightweight tag leaves no such record.
+3. Confirm a release does not already exist for that version (`gh release view <tag>` should 404) and that
+   `git rev-list -n1 <tag>` is the reviewed SHA before pushing.
+4. If a number is already spent, follow the rule above: new patch version, no protection change.
