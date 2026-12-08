@@ -89,7 +89,10 @@ jobs:
           [[ "$CONFIRM" == RUN_LAB_UDP ]] || { echo "confirmation missing" >&2; exit 2; }
           git fetch --no-tags origin main
           if [[ -n "$RELEASE_TAG" ]]; then
-            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a version tag" >&2; exit 2; }
+            # A published prerelease (vX.Y.Z-rc.N) is a release like any other, and its binary reports
+            # Cargo.toml's base version. Accept the same tag shape release.yml builds and publishes;
+            # the tag-to-binary version binding is checked on the downloaded bytes, not assumed here.
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "release_tag must be a version tag" >&2; exit 2; }
             sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
             git merge-base --is-ancestor "$sha" origin/main || { echo "tag $RELEASE_TAG is not on main history" >&2; exit 3; }
             echo "UDP_LAB_SOURCE kind=release tag=$RELEASE_TAG sha=$sha"
@@ -142,7 +145,24 @@ jobs:
           strings -a "$RUNNER_TEMP/under-test/baft-tunnel" | grep -q 'baft-udp-datagram/1' \
             || { echo "the released binary does not carry the datagram plane" >&2; exit 1; }
           echo "UDP_LAB_BINARY_SOURCE build=release tag=$TAG installed_by=package-installer"
-          "$RUNNER_TEMP/under-test/baft-tunnel" --version
+          # The version both hosts must report, taken from the digest-verified bytes themselves. A
+          # prerelease tag names the base version in Cargo.toml (release.yml requires tag == version or
+          # version-*), so the binding between tag and binary version is checked here and named.
+          reported="$("$RUNNER_TEMP/under-test/baft-tunnel" --version)"
+          [[ "$reported" == "baft-tunnel "* ]] || { echo "the released binary printed no version: $reported" >&2; exit 1; }
+          version="${reported#baft-tunnel }"
+          tagver="${TAG#v}"; base="${tagver%%-*}"
+          if [[ "$tagver" == *-* ]]; then
+            [[ "$version" == "$base" || "$version" == "$base"-* ]] || {
+              echo "UDP_LAB_VERSION_BINDING tag=$TAG binary=$version result=fail" >&2; exit 1; }
+            echo "UDP_LAB_VERSION_BINDING tag=$TAG binary=$version basis=prerelease-tag-reports-base-version"
+          else
+            [[ "$version" == "$tagver" ]] || {
+              echo "UDP_LAB_VERSION_BINDING tag=$TAG binary=$version result=fail" >&2; exit 1; }
+            echo "UDP_LAB_VERSION_BINDING tag=$TAG binary=$version basis=stable-tag-equals-binary"
+          fi
+          printf '%s\n' "$version" > "$RUNNER_TEMP/under-test/version"
+          echo "$reported"
 
       - name: Run the datagram acceptance on both LAB hosts
         run: |
@@ -167,8 +187,9 @@ jobs:
           harness="$GITHUB_WORKSPACE/lab/real-hosts"
           if [[ -n "${{ inputs.release_tag }}" ]]; then
             export UDP_LAB_RELEASE_PKG="$RUNNER_TEMP/release/baft-tunnel-${{ inputs.release_tag }}-linux-x86_64.tar.gz"
-            export UDP_LAB_EXPECT_VERSION="${{ inputs.release_tag }}"
-            export UDP_LAB_EXPECT_VERSION="${UDP_LAB_EXPECT_VERSION#v}"
+            # Both hosts must report exactly what the digest-verified bytes report, which is how a
+            # prerelease whose binary names the base version stays a strict check instead of a mismatch.
+            export UDP_LAB_EXPECT_VERSION="$(cat "$RUNNER_TEMP/under-test/version")"
             harness="$RUNNER_TEMP/harness"; mkdir -p "$harness"
             git -C "$GITHUB_WORKSPACE" fetch -q --depth=1 origin "${{ github.sha }}"
             for f in udp-lab-stage.sh udp-lab-probe.py; do
@@ -197,7 +218,7 @@ jobs:
             echo ""
             if [[ -n "${{ inputs.release_tag }}" ]]; then
               rel="${{ inputs.release_tag }}"
-              echo "Binary: downloaded from the published release \`$rel\`, checked against its \`SHA256SUMS\`, installed with the package's own installer on the runner and again on both LAB hosts into a scratch \`--destdir\` (each host's installed binary had to report \`baft-tunnel ${rel#v}\` and match the bytes under test; see \`UDP_LAB_HOST_INSTALL\`)."
+              echo "Binary: downloaded from the published release \`$rel\`, checked against its \`SHA256SUMS\`, installed with the package's own installer on the runner and again on both LAB hosts into a scratch \`--destdir\` (each host's installed binary had to report the same version as the bytes under test, whose binding to this tag is recorded in \`UDP_LAB_VERSION_BINDING\`, and to match those bytes; see \`UDP_LAB_HOST_INSTALL\`)."
               echo "Digest under test: \`$(cut -d' ' -f1 "$RUNNER_TEMP/binary.sha256")\`."
             else
               echo "Binary: built from \`$GITHUB_SHA\` with \`--features udp-carrier\`."

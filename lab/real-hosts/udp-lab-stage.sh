@@ -306,7 +306,7 @@ HOST_INSTALL
 if [[ -n "${UDP_LAB_RELEASE_PKG:-}" ]]; then
   phase release-install
   [[ -f "$UDP_LAB_RELEASE_PKG" ]] || die "the release package is missing: $UDP_LAB_RELEASE_PKG"
-  [[ "${UDP_LAB_EXPECT_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "UDP_LAB_EXPECT_VERSION must be X.Y.Z"
+  [[ "${UDP_LAB_EXPECT_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "UDP_LAB_EXPECT_VERSION must be X.Y.Z (optionally with a prerelease suffix)"
   for side_name in iran abroad; do side "$side_name" "mkdir -p '$DIR/release'"; done
   copy "$UDP_LAB_RELEASE_PKG" "$DIR/release/pkg.tar.gz"
   copy "$WORK/host-install.sh" "$DIR/host-install.sh"
