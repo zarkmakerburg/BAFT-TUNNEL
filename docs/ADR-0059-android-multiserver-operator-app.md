@@ -155,3 +155,35 @@ A0 must compare both on the same emulator and physical device, using the same te
 ## Rollout rule
 
 Implementation proceeds in small PRs from a dedicated branch. Required repository CI must pass on each exact final PR head. Android-specific checks are added to CI before app code is accepted. No merge, APK publication, release, production deployment, or real-host operation is authorized by this ADR or by HQ activation alone.
+
+## Amendment 2026-12-09: install guidance and tunnel management (owner-approved)
+
+An operator connected from the phone with the pinned-key flow and reached a server where BAFT was
+not installed, so `/v1/status` could not answer. The design is
+`docs/superpowers/specs/2026-12-09-android-install-and-tunnel-management-design.md` on
+`android/glass-ui-first-connect-confirm`; this section records the decisions.
+
+1. **The app does not install.** The Install screen shows the signed `scripts/quick-install.sh`
+   line for a checked instance name (`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`) plus
+   `--agent-listen 127.0.0.1:18080`, and the token line `sudo cat
+   /var/lib/baft-tunnel-agent/token`. The administrator runs both. The app runs no privileged
+   command, sends no install request and collects no root password. Signature verification stays
+   inside the installer (ADR-0034).
+2. **Open decision 3 is closed:** the Agent token is pasted by the operator and sealed with the
+   password. The app never reads it from the server, so no interactive sudo is needed and no sudo
+   password is stored. The verify action reads `/v1/health` (no token) and then `/v1/status` (token),
+   so a refused token is reported as a refused token, not as an uninstalled Agent.
+3. **Tunnel control is bounded by the Agent.** `GET /v1/host/tunnels` lists every instance in
+   `/etc/baft-tunnel`, but `POST /v1/tunnel/lifecycle|edit|remove` act only on the instance the Agent
+   was started with (`--instance`, ADR-0055). The app marks that row `current`, offers the actions
+   only there, and treats the other rows as read-only.
+4. **Confirmations.** Every action carries `"confirm": true` only after an in-app confirmation and a
+   fresh 8-64 character idempotency key. Remove also repeats the typed instance name. The app never
+   deletes a tunnel on disconnect, backgrounding or app close.
+5. **Create is not in this slice.** `POST /v1/setup/plan` and `/v1/setup/apply` need a peer bundle
+   and an `init` then `join` order. It follows as its own slice with its own tests.
+6. **States are the Agent's.** Nothing is shown as applied without a receipt from the Agent. A
+   timeout is shown as not confirmed, because the action may have happened.
+
+The device gates in this ADR are unchanged: no emulator and no physical device have run these
+screens yet.
