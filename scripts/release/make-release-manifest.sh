@@ -96,10 +96,13 @@ android_art="${ART_ANDROID:-}"
 
 components=""
 add() { if [ -z "$components" ]; then components="$1"; else components="$components, $1"; fi; }
+# comp must run in a plain assignment: inside add "$(comp ...)" its exit
+# status is lost and add succeeds with an empty string, which writes bad JSON.
+add_comp() { local spec; spec="$(comp "$@")" || exit 1; add "$spec"; }
 
-add "$(comp tunnel-engine "$product_version" "src/" "$tunnel_art")"
+add_comp tunnel-engine "$product_version" "src/" "$tunnel_art"
 if [ "$agent_art" != "$tunnel_art" ]; then
-  add "$(comp agent "$product_version" "src/agent.rs" "$agent_art")"
+  add_comp agent "$product_version" "src/agent.rs" "$agent_art"
 else
   # Same binary serves tunnel and Agent today; record the Agent with the
   # same artifact hash so the manifest names both official components.
@@ -110,11 +113,11 @@ fi
 add "$(printf '{"name": "web-panel", "version": "%s", "source": "panel-react/", "artifact": "panel-react/dist", "sha256": "%s"}' \
   "$panel_version" "$panel_h")"
 if [ -n "$android_art" ]; then
-  add "$(comp android-app "$android_version" "android/operator-app/" "$android_art")"
+  add_comp android-app "$android_version" "android/operator-app/" "$android_art"
 fi
-add "$(comp installer "$product_version" "scripts/" "$installer_art")"
+add_comp installer "$product_version" "scripts/" "$installer_art"
 if [ -f "$dist_dir/$engine_art" ]; then
-  add "$(comp baft-engine "$product_version" "release/engine-manifest.json" "$engine_art")"
+  add_comp baft-engine "$product_version" "release/engine-manifest.json" "$engine_art"
 fi
 
 mkdir -p "$(dirname "$out")"
