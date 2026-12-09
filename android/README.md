@@ -5,8 +5,9 @@ real-device run yet. Every claim below is either a file in this tree or a comman
 workspace on 2026-12-09; nothing else is claimed.
 
 Architecture decision record: [ADR-0059](../docs/ADR-0059-android-multiserver-operator-app.md)
-(PR #728, still a draft). The copy of ADR-0059 in this branch carries the 2026-12-09 first-connect
-and password sign-in update. The A0 library gate is [PR #731](../lab/android-a0/ssh-library-gate/).
+(PR #728, still a draft). PR #728 owns that file and carries the 2026-12-09 first-connect and
+password sign-in update; this branch does not add a second copy. The A0 library gate is
+[PR #731](../lab/android-a0/ssh-library-gate/).
 
 The glass UI, first-connect fingerprint confirmation and password sign-in are on branch
 `android/glass-ui-first-connect-confirm`, based on the PR #732 head `73ebab3`. Nothing is merged
