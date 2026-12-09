@@ -198,7 +198,8 @@ class ManagementApiClient(
 
     private data class Raw(val status: Int?, val body: String?, val transport: String?) {
         val reason: String?
-            get() = ManagementJson.parseAnswer(body.orEmpty())?.error
+            get() = ManagementJson.parseReason(body.orEmpty())
+                ?: ManagementJson.parseAnswer(body.orEmpty())?.error
 
         fun message(): String? {
             if (transport != null) return transport

@@ -144,6 +144,20 @@ class AgentApiClientTest {
     }
 
     @Test
+    fun `a 401 carries its reason and a 403 carries forbidden`() = runBlocking {
+        StubServer(401, """{"error":"unauthorized","reason":"session_expired"}""").use { server ->
+            val answer = ManagementApiClient().operators(server.port, "tok")
+            assertEquals(401, answer.status)
+            assertEquals("session_expired", answer.reason)
+        }
+        StubServer(403, """{"error":"forbidden"}""").use { server ->
+            val answer = ManagementApiClient().operators(server.port, "tok")
+            assertEquals(403, answer.status)
+            assertEquals("forbidden", answer.reason)
+        }
+    }
+
+    @Test
     fun `a wrong token is reported as a refused token`() {
         StubServer(401, """{"error":"unauthorized"}""").use { server ->
             val error = assertThrows(AgentApiException::class.java) {

@@ -206,6 +206,12 @@ object ManagementJson {
         null
     }
 
+    /** Null when the body has no `reason` field, so a 401 reason is read without inventing one. */
+    fun parseReason(text: String): String? {
+        val node = root(text) ?: return null
+        return node["reason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
     /** Null when the body has no `kind`: an error body is not an identity. */
     fun parseIdentity(text: String): Identity? {
         val node = root(text) ?: return null

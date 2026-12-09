@@ -770,7 +770,11 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
                 answer.status == 503 -> management = management.copy(
                     fleetError = "no-store", noStore = true,
                 )
-                answer.status == 401 -> management = management.copy(fleetError = "forbidden")
+                answer.status == 401 -> {
+                    dropSession()
+                    management = management.copy(fleetError = sessionFailureKey(answer.reason))
+                }
+                answer.status == 403 -> management = management.copy(fleetError = "forbidden")
                 answer.value == null -> management = setFleetError("unavailable")
                 else -> {
                     management = management.copy(fleet = answer.value, fleetError = null)
@@ -798,7 +802,11 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
             when {
                 answer == null -> management = management.copy(accountsError = "other")
                 answer.status == 503 -> management = management.copy(accountsError = "no-store", noStore = true)
-                answer.status == 401 -> management = management.copy(accountsError = "forbidden")
+                answer.status == 401 -> {
+                    dropSession()
+                    management = management.copy(accountsError = sessionFailureKey(answer.reason))
+                }
+                answer.status == 403 -> management = management.copy(accountsError = "forbidden")
                 answer.value == null -> management = management.copy(accountsError = "unavailable")
                 else -> {
                     management = management.copy(accounts = answer.value.operators, accountsError = null)
@@ -886,6 +894,24 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     fun canManageAccounts(): Boolean = management.sessionRole == Role.OWNER
 
+    /** Drops the local session display when the Agent refuses the credential as expired/revoked. */
+    private fun dropSession() {
+        if (!storedSessionActive) return
+        runCatching { sessionStore.clear() }
+        storedSessionActive = false
+        management = management.copy(
+            sessionOperator = null,
+            sessionRole = null,
+            sessionExpiresUnix = null,
+        )
+    }
+
+    private fun sessionFailureKey(reason: String?): String = when (reason) {
+        "session_revoked" -> "revoked"
+        "account_disabled" -> "disabled"
+        else -> "expired"
+    }
+
     private fun storedCredential(): String? {
         if (!storedSessionActive) return null
         return runCatching { sessionStore.load() }.getOrNull()?.session?.takeIf { it.isNotBlank() }
@@ -941,7 +967,11 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
             when {
                 answer == null -> management = management.copy(error = "other")
                 answer.status == 503 -> management = management.copy(error = "no-store", noStore = true)
-                answer.status == 401 -> management = management.copy(error = "forbidden")
+                answer.status == 401 -> {
+                    dropSession()
+                    management = management.copy(error = sessionFailureKey(answer.reason))
+                }
+                answer.status == 403 -> management = management.copy(error = "forbidden")
                 answer.value == null -> management = management.copy(error = "unavailable")
                 else -> {
                     val page = answer.value
@@ -990,7 +1020,10 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         val value = answer?.value
         when {
             answer == null -> management = management.copy(accountError = "other")
-            answer.status == 401 -> management = management.copy(accountError = "forbidden")
+            answer.status == 401 -> {
+                dropSession()
+                management = management.copy(accountError = sessionFailureKey(answer.reason))
+            }
             answer.status == 403 -> management = management.copy(accountError = "forbidden")
             answer.status == 409 -> management = management.copy(
                 accountError = value?.error ?: "conflict",

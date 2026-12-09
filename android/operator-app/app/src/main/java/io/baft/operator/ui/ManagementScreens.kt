@@ -255,6 +255,9 @@ fun OperationsScreen(vm: OperatorViewModel) {
                 state.loading && state.operations.isEmpty() -> Text(strings.opsLoading, style = MaterialTheme.typography.bodyMedium)
                 state.error == "no-store" || state.noStore -> NoteBox(strings.secNoStore, error = true)
                 state.error == "no-forward" -> NoteBox(strings.authNoForward, error = true)
+                state.error == "expired" -> NoteBox(strings.authErrExpired, error = true)
+                state.error == "revoked" -> NoteBox(strings.authErrRevoked, error = true)
+                state.error == "disabled" -> NoteBox(strings.authErrDisabled, error = true)
                 state.error == "forbidden" -> NoteBox(strings.authErrForbidden, error = true)
                 state.error == "unavailable" -> NoteBox(strings.opsUnavailable, error = true)
                 state.error == "other" -> NoteBox(strings.authErrOther, error = true)
@@ -346,6 +349,9 @@ fun FleetScreen(vm: OperatorViewModel) {
             when {
                 state.fleetError == "no-forward" -> NoteBox(strings.fleetNoForward, error = true)
                 state.fleetError == "no-store" -> NoteBox(strings.secNoStore, error = true)
+                state.fleetError == "expired" -> NoteBox(strings.authErrExpired, error = true)
+                state.fleetError == "revoked" -> NoteBox(strings.authErrRevoked, error = true)
+                state.fleetError == "disabled" -> NoteBox(strings.authErrDisabled, error = true)
                 state.fleetError == "forbidden" -> NoteBox(strings.authErrForbidden, error = true)
                 state.fleetError == "unavailable" -> NoteBox(strings.fleetUnavailable, error = true)
                 state.fleetError == "other" -> NoteBox(strings.authErrOther, error = true)
@@ -463,7 +469,13 @@ fun SecurityScreen(vm: OperatorViewModel) {
             state.accountResult?.let { NoteBox(strings.secResult) }
             state.accountRevoked?.let { revoked -> NoteBox(String.format(strings.secRevoked, revoked)) }
             state.accountError?.let { error ->
-                val text = if (error == "forbidden") strings.secForbidden else String.format(strings.secError, error)
+                val text = when (error) {
+                    "expired" -> strings.authErrExpired
+                    "revoked" -> strings.authErrRevoked
+                    "disabled" -> strings.authErrDisabled
+                    "forbidden" -> strings.secForbidden
+                    else -> String.format(strings.secError, error)
+                }
                 NoteBox(text, error = true)
             }
             if (state.accountBusy != null) Text(strings.secBusy, style = MaterialTheme.typography.bodySmall)
@@ -471,6 +483,9 @@ fun SecurityScreen(vm: OperatorViewModel) {
             when {
                 state.accountsError == "no-store" -> NoteBox(strings.secNoStore, error = true)
                 state.accountsError == "no-forward" -> NoteBox(strings.secNoForward, error = true)
+                state.accountsError == "expired" -> NoteBox(strings.authErrExpired, error = true)
+                state.accountsError == "revoked" -> NoteBox(strings.authErrRevoked, error = true)
+                state.accountsError == "disabled" -> NoteBox(strings.authErrDisabled, error = true)
                 state.accountsError == "forbidden" -> NoteBox(strings.secForbidden, error = true)
                 state.accountsError == "unavailable" -> NoteBox(strings.secUnavailable, error = true)
                 state.accountsError == "other" -> NoteBox(strings.authErrOther, error = true)

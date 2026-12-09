@@ -35,6 +35,14 @@ class ManagementTest {
     }
 
     @Test
+    fun `a 401 reason is read and a 403 has none`() {
+        assertEquals("session_expired", ManagementJson.parseReason("""{"error":"unauthorized","reason":"session_expired"}"""))
+        assertEquals("session_revoked", ManagementJson.parseReason("""{"error":"unauthorized","reason":"session_revoked"}"""))
+        assertEquals("account_disabled", ManagementJson.parseReason("""{"error":"unauthorized","reason":"account_disabled"}"""))
+        assertNull(ManagementJson.parseReason("""{"error":"forbidden"}"""))
+    }
+
+    @Test
     fun `a refusal becomes one known failure and never a guess`() {
         assertEquals(AuthRules.Failure.BAD_CREDENTIALS, AuthRules.failure(401))
         assertEquals(AuthRules.Failure.EXPIRED, AuthRules.failure(401, "session_expired"))
