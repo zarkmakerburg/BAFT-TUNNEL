@@ -44,6 +44,11 @@ package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
 (GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
 
+The one-line install commands in `README.md` and both quickstarts pin `scripts/quick-install.sh` to a
+release tag. The `lab-config` check runs `scripts/check-install-pins.sh`, which fails when a pinned tag
+is missing from the remote or has no published release, and warns when a newer version tag exists. It
+refreshes nothing by itself: bump the pin in the three documents when a release changes the installer.
+
 The release body is the curated file `docs/RELEASE_NOTES_<version>.md`, where `<version>` is the tag
 without its leading `v`; a prerelease tag falls back to the base version's file (so `v0.6.0-rc.1`
 would use `RELEASE_NOTES_0.6.0.md`). The workflow stops before building when that file is missing or
