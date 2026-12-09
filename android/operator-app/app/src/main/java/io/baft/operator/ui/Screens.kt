@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +52,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import io.baft.operator.core.FieldError
 import io.baft.operator.core.HostKeyPin
+import io.baft.operator.core.HostTunnel
+import io.baft.operator.core.InstallGuide
+import io.baft.operator.core.LifecycleAction
 import io.baft.operator.core.LocalForwardPlan
 import io.baft.operator.core.ServerProfile
 import io.baft.operator.ui.i18n.LocalStrings
@@ -427,6 +431,7 @@ fun HomeScreen(
     vm: OperatorViewModel,
     onOpenServers: () -> Unit,
     onOpenLogs: () -> Unit,
+    onOpenInstall: () -> Unit,
 ) {
     val strings = LocalStrings.current
     val profile = vm.selected
@@ -591,6 +596,12 @@ fun HomeScreen(
                         text = error,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
+                    )
+                    GlassButton(
+                        text = strings.installTitle,
+                        onClick = onOpenInstall,
+                        modifier = Modifier.fillMaxWidth(),
+                        accent = Palette.Amber,
                     )
                 }
                 if (report != null && report.warnings.isNotEmpty()) {
@@ -990,16 +1001,261 @@ fun SettingsScreen(
     }
 }
 
+/** A monospace box with its own copy action. Used for the install line and the token line. */
 @Composable
-fun InstallScreen(onBack: () -> Unit) {
+private fun CopyBlock(label: String, text: String) {
     val strings = LocalStrings.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (LocalDarkTheme.current) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.6f),
+                    )
+                    .padding(10.dp),
+            ) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    SelectionContainer {
+                        Text(
+                            text = text.ifEmpty { "—" },
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (copied) strings.copied else strings.actionCopy,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (copied) Palette.Mint else MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = text.isNotEmpty()) {
+                        clipboard.setText(AnnotatedString(text))
+                        copied = true
+                    }
+                    .padding(8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun InstallScreen(vm: OperatorViewModel, onBack: () -> Unit) {
+    val strings = LocalStrings.current
+    var instance by remember { mutableStateOf("t1") }
+    var token by remember { mutableStateOf("") }
+    var tokenSaved by remember { mutableStateOf(false) }
+
+    val nameValid = InstallGuide.validInstanceName(instance)
+    val command = if (nameValid) InstallGuide.installCommand(instance) else ""
+    val check = vm.agentCheck
+    val checkText = when (check) {
+        AgentCheck.RUNNING -> strings.installVerifyRunning to Palette.Amber
+        AgentCheck.REACHABLE -> strings.installVerifyReachable to Palette.Mint
+        AgentCheck.SETUP_MODE -> strings.installVerifySetup to Palette.Amber
+        AgentCheck.TOKEN_REFUSED -> strings.installVerifyTokenRefused to Palette.Rose
+        AgentCheck.UNREACHABLE -> strings.installVerifyUnreachable to Palette.Rose
+        AgentCheck.IDLE -> null
+    }
+
     scrollScreen {
         Header(title = strings.installTitle, onBack = onBack)
         GlassCard {
-            Text(strings.installNotImplemented, style = MaterialTheme.typography.titleMedium)
             Text(
                 text = strings.installBody,
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlyphIcon(Glyph.Server, tint = Palette.Aqua)
+                Text(strings.installStepsTitle, style = MaterialTheme.typography.titleMedium)
+            }
+            listOf("1", "2", "3").zip(
+                listOf(strings.installStepOne, strings.installStepTwo, strings.installStepThree),
+            ).forEach { (number, step) ->
+                Text(
+                    text = "$number. $step",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = strings.installAdminNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        GlassCard {
+            GlassField(
+                value = instance,
+                onValueChange = { instance = it },
+                label = strings.installInstanceField,
+                helper = strings.installInstanceHint,
+            )
+            CopyBlock(label = strings.installCommandLabel, text = command)
+            CopyBlock(label = strings.installTokenLabel, text = InstallGuide.tokenCommand())
+        }
+        GlassCard {
+            GlassField(
+                value = token,
+                onValueChange = {
+                    token = it
+                    tokenSaved = false
+                },
+                label = strings.installTokenLabel,
+                helper = strings.installTokenHint,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            if (tokenSaved) {
+                Text(
+                    text = strings.installTokenSave,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Palette.Mint,
+                )
+            }
+            GlassButton(
+                text = strings.installTokenSave,
+                onClick = { if (vm.saveAgentToken(token)) tokenSaved = true },
+                modifier = Modifier.fillMaxWidth(),
+                accent = Palette.Violet,
+            )
+            GlassPrimaryButton(
+                text = if (check == AgentCheck.RUNNING) strings.installVerifyRunning else strings.installVerify,
+                onClick = { vm.verifyAgent() },
+                enabled = check != AgentCheck.RUNNING && vm.connection.localPort != null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (checkText != null) {
+                Text(
+                    text = checkText.first,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = checkText.second,
+                )
+            }
+            if (vm.connection.localPort == null) {
+                Text(
+                    text = strings.errorNoForward,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TunnelRow(
+    tunnel: HostTunnel,
+    busy: Boolean,
+    onAction: (LifecycleAction) -> Unit,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val strings = LocalStrings.current
+    GlassCard(contentPadding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlyphIcon(
+                Glyph.Server,
+                tint = if (tunnel.active) Palette.Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = tunnel.instance,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOfNotNull(
+                        if (tunnel.active) strings.tunnelsActive else strings.tunnelsStopped,
+                        if (tunnel.enabled) strings.tunnelsEnabled else null,
+                        tunnel.sub,
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (tunnel.current) {
+                GlassPill(text = strings.tunnelsCurrent, accent = Palette.Aqua)
+            }
+        }
+        tunnel.agentListen?.let { listen ->
+            Text(
+                text = "${strings.labelAgentEndpoint}: $listen",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (tunnel.current) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(
+                    text = strings.actionStart,
+                    onClick = { onAction(LifecycleAction.START) },
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Mint,
+                )
+                GlassButton(
+                    text = strings.actionStop,
+                    onClick = { onAction(LifecycleAction.STOP) },
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Rose,
+                )
+                GlassButton(
+                    text = strings.actionRestart,
+                    onClick = { onAction(LifecycleAction.RESTART) },
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Amber,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(
+                    text = strings.actionEdit,
+                    onClick = onEdit,
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Indigo,
+                )
+                GlassButton(
+                    text = strings.actionRemove,
+                    onClick = onRemove,
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Violet,
+                )
+            }
+            if (busy) {
+                Text(
+                    text = strings.tunnelBusy,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Amber,
+                )
+            }
+        } else {
+            Text(
+                text = strings.tunnelsBody,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -1009,38 +1265,217 @@ fun InstallScreen(onBack: () -> Unit) {
 @Composable
 fun TunnelsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
     val strings = LocalStrings.current
-    val report = vm.agent.report
+    val state = vm.tunnels
+    val current = state.tunnels.firstOrNull { it.current }
+    var confirmAction by remember { mutableStateOf<LifecycleAction?>(null) }
+    var editOpen by remember { mutableStateOf(false) }
+    var removeOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(vm.connection.localPort) {
+        if (vm.connection.localPort != null) vm.refreshTunnels()
+    }
+
     scrollScreen {
-        Header(title = strings.tunnelsTitle, onBack = onBack)
-        GlassCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile(
-                    label = strings.labelTunnel,
-                    value = report?.tunnelState ?: strings.unknown,
-                    accent = Palette.Violet,
-                    modifier = Modifier.weight(1f),
-                )
-                StatTile(
-                    label = strings.labelEngine,
-                    value = report?.engine ?: strings.unknown,
-                    accent = Palette.Aqua,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Text(
-                text = strings.tunnelsBody,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            report?.warnings?.forEach { warning ->
+        Header(
+            title = strings.tunnelsTitle,
+            subtitle = strings.tunnelsBody,
+            onBack = onBack,
+            trailing = {
                 Text(
-                    text = "- $warning",
+                    text = strings.actionRefresh,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !state.loading && state.busyAction == null) { vm.refreshTunnels() }
+                        .padding(8.dp),
+                )
+            },
+        )
+        if (vm.connection.localPort == null) {
+            GlassCard {
+                Text(
+                    text = strings.errorNoForward,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+        if (state.loading) {
+            GlassCard { Text(strings.working, style = MaterialTheme.typography.bodySmall) }
+        }
+        state.error?.let { message ->
+            GlassCard {
+                Text(
+                    text = "${strings.statusFailed}: $message",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        if (!state.loading && state.error == null && vm.connection.localPort != null) {
+            if (state.tunnels.isEmpty()) {
+                GlassCard {
+                    Text(
+                        text = strings.tunnelsEmpty,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            state.tunnels.forEach { tunnel ->
+                TunnelRow(
+                    tunnel = tunnel,
+                    busy = state.busyAction != null,
+                    onAction = { action -> confirmAction = action },
+                    onEdit = { editOpen = true },
+                    onRemove = { removeOpen = true },
+                )
+            }
+        }
+        state.actionResult?.let { result ->
+            Text(
+                text = strings.tunnelResult.format(result) +
+                    if (state.actionReplayed) strings.tunnelReplayed else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (result == "applied") Palette.Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.actionError?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        state.readAt?.let { readAt ->
+            Text(
+                text = "${strings.labelReadAt}: $readAt",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
+
+    val action = confirmAction
+    if (action != null && current != null) {
+        val label = when (action) {
+            LifecycleAction.START -> strings.actionStart
+            LifecycleAction.STOP -> strings.actionStop
+            LifecycleAction.RESTART -> strings.actionRestart
+        }
+        AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text(strings.tunnelConfirmTitle.format(label, current.instance)) },
+            text = { Text(strings.tunnelsBody) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAction = null
+                    vm.tunnelAction(action)
+                }) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAction = null }) { Text(strings.cancel) }
+            },
+        )
+    }
+
+    if (editOpen && current != null) {
+        TunnelEditDialog(
+            instance = current.instance,
+            onDismiss = { editOpen = false },
+            onConfirm = { peer, backups ->
+                editOpen = false
+                vm.editTunnel(peer, backups)
+            },
+        )
+    }
+
+    if (removeOpen && current != null) {
+        TunnelRemoveDialog(
+            instance = current.instance,
+            onDismiss = { removeOpen = false },
+            onConfirm = { typed ->
+                removeOpen = false
+                vm.removeTunnel(typed)
+            },
+        )
+    }
+}
+
+@Composable
+private fun TunnelEditDialog(
+    instance: String,
+    onDismiss: () -> Unit,
+    onConfirm: (peerHost: String, backupHosts: List<String>) -> Unit,
+) {
+    val strings = LocalStrings.current
+    var peer by remember { mutableStateOf("") }
+    var backups by remember { mutableStateOf("") }
+    val hosts = backups.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.tunnelEditTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(instance, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
+                GlassField(
+                    value = peer,
+                    onValueChange = { peer = it },
+                    label = strings.tunnelPeerHost,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                GlassField(
+                    value = backups,
+                    onValueChange = { backups = it },
+                    label = strings.tunnelBackupHosts,
+                    singleLine = false,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = peer.isNotBlank() && hosts.size <= 3,
+                onClick = { onConfirm(peer, hosts) },
+            ) { Text(strings.confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } },
+    )
+}
+
+@Composable
+private fun TunnelRemoveDialog(
+    instance: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val strings = LocalStrings.current
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.tunnelRemoveTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = strings.tunnelRemoveBody,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                GlassField(
+                    value = typed,
+                    onValueChange = { typed = it },
+                    label = strings.tunnelRemoveField,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = typed.trim() == instance,
+                onClick = { onConfirm(typed.trim()) },
+            ) { Text(strings.actionRemove, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } },
+    )
 }
 
 @Composable

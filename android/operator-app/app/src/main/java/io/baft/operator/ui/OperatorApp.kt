@@ -106,13 +106,14 @@ private fun Shell(vm: OperatorViewModel) {
                     onSaved = { overlay = Overlay.NONE },
                     onBack = { overlay = Overlay.NONE },
                 )
-                Overlay.INSTALL -> InstallScreen(onBack = { overlay = Overlay.NONE })
+                Overlay.INSTALL -> InstallScreen(vm = vm, onBack = { overlay = Overlay.NONE })
                 Overlay.TUNNELS -> TunnelsScreen(vm = vm, onBack = { overlay = Overlay.NONE })
                 Overlay.NONE -> when (Tab.entries[tab]) {
                     Tab.HOME -> HomeScreen(
                         vm = vm,
                         onOpenServers = { tab = Tab.SERVERS.ordinal },
                         onOpenLogs = { tab = Tab.LOGS.ordinal },
+                        onOpenInstall = { overlay = Overlay.INSTALL },
                     )
                     Tab.SERVERS -> ServersScreen(
                         vm = vm,
