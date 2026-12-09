@@ -5,6 +5,9 @@ data class FieldError(val field: String, val message: String)
 /**
  * Validates a profile before it is saved or used. Every rule here is a security rule or a rule
  * that keeps the Agent reachable only through loopback.
+ *
+ * A missing host key pin is not an error: the first connection stops before authentication and
+ * asks the operator to compare the fingerprint. From then on the pin is required.
  */
 object ProfileValidator {
     private val USER = Regex("^[a-z_][a-z0-9_.-]{0,31}$")
@@ -23,11 +26,12 @@ object ProfileValidator {
         if (!USER.matches(profile.user)) {
             errors += FieldError("user", "user must be a plain Linux account name")
         }
-        if (!PEM_HEADER.containsMatchIn(profile.privateKeyPem.trim())) {
-            errors += FieldError("privateKeyPem", "an OpenSSH or PEM private key is required")
+        val key = profile.privateKeyPem.trim()
+        if (key.isNotEmpty() && !PEM_HEADER.containsMatchIn(key)) {
+            errors += FieldError("privateKeyPem", "the private key is not an OpenSSH or PEM key")
         }
-        if (profile.agentToken.isBlank()) {
-            errors += FieldError("agentToken", "the Agent API token of this server is required")
+        if (key.isEmpty() && profile.password.isNullOrEmpty()) {
+            errors += FieldError("password", "a password or a private key is required")
         }
         if (profile.localForwardPort !in 0..65535) {
             errors += FieldError("localForwardPort", "local forward port must be 0-65535")

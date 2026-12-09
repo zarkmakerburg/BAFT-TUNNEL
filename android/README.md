@@ -5,7 +5,13 @@ real-device run yet. Every claim below is either a file in this tree or a comman
 workspace on 2026-12-09; nothing else is claimed.
 
 Architecture decision record: [ADR-0059](../docs/ADR-0059-android-multiserver-operator-app.md)
-(PR #728, still a draft). The A0 library gate is [PR #731](../lab/android-a0/ssh-library-gate/).
+(PR #728, still a draft). PR #728 owns that file and carries the 2026-12-09 first-connect and
+password sign-in update; this branch does not add a second copy. The A0 library gate is
+[PR #731](../lab/android-a0/ssh-library-gate/).
+
+The glass UI, first-connect fingerprint confirmation and password sign-in are on branch
+`android/glass-ui-first-connect-confirm`, based on the PR #732 head `73ebab3`. Nothing is merged
+or published.
 
 ## A0 decision — accepted by the owner on 2026-12-09
 
@@ -53,16 +59,22 @@ arrive in API 26), not from a device result. Gate A3 below decides it.
 
 ## What this slice does
 
+The app opens on a sign-in screen, then uses a bottom bar of five tabs. Surfaces are translucent
+"liquid glass" cards over a slowly moving gradient. The theme is light, dark or system, the language
+is English or Persian, both can be changed in Settings, and both are remembered on the device.
+Persian also switches the layout to right-to-left.
+
 | screen | state |
 |---|---|
-| Dashboard | connection phase, forwarded port, pinned host key, Agent status members, warnings |
+| Sign in | server address, SSH port, user name, password; "Advanced" holds profile name, host key pin, Agent token, private key, passphrase, local forward port |
+| Add server | the same form, reached from Servers |
+| Home | connection phase, local forward, pinned host key, Agent status tiles, warnings |
 | Servers | list, select, delete saved profiles |
-| Add server | name, host, port, user, host key pin, private key, passphrase, Agent token, local port |
-| Install BAFT | **not implemented** — the screen says so and sends nothing |
-| Tunnels | tunnel state and warnings from `/v1/status`; no per-tunnel actions yet |
-| Logs | redacted in-app log |
 | Terminal | real SSH shell channel over the session; resize is wired but unproven on a device |
-| Settings | fixed Agent endpoint, delete all local data |
+| Logs | redacted in-app log; "Copy" puts the whole list on the clipboard and the text can be selected |
+| Settings | theme (system/light/dark), language (English/Persian), fixed Agent endpoint, delete all local data |
+| Install BAFT | the signed install line and the token line, each with Copy; a pasted Agent token; one check of `/v1/health` then `/v1/status` |
+| Tunnels | the host list from `/v1/host/tunnels`; start, stop and restart, peer-address edit and remove for the instance the Agent controls |
 
 Layer by layer:
 
@@ -78,21 +90,43 @@ Layer by layer:
 
 ## Security controls in this slice
 
-- No trust-on-first-use. `PinnedHostKeyRepository.check` returns `OK` only for the exact pinned
-  key and `CHANGED` otherwise; `add` throws, so a key can never be learned at runtime.
-- `StrictHostKeyChecking=yes`, `PreferredAuthentications=publickey`. No password path exists.
+- Sign-in accepts a password, a private key, or both. A password alone is enough. 
+  `PreferredAuthentications` is `password` when the profile has no key, and `publickey,password`
+  when it has one.
+- The first connection to a server with no pin stops after the key exchange, before any
+  authentication, and shows the SHA-256 fingerprint. No credential is sent in that step. The
+  connection continues only after the operator confirms the fingerprint; the pin is then stored,
+  and every later handshake must match it.
+- `PinnedHostKeyRepository.check` returns `OK` only for the exact pinned key and `CHANGED`
+  otherwise; `add` throws, so a key can never be learned at runtime.
+- `PinnedHostKeyRepository.getHostKey` answers a known-host lookup with an empty list, including the
+  null key type JSch 2.28.9 sends from `send_kexinit()`. The pin decides the handshake; that lookup
+  never does. `PinnedHostKeyRepositoryTest` calls it with a null type, so the crash cannot return.
+- `StrictHostKeyChecking=yes`. `ssh-rsa`/SHA-1 is never enabled.
 - The only forward the code can create is `127.0.0.1:<local port>` → `127.0.0.1:18080`
   (`LocalForwardPlan`); another target port is refused.
-- Private key, passphrase and Agent token live only in the Keystore-sealed file. `ServerProfile`
-  `toString` prints `<redacted>` for them.
+- Password, private key, passphrase and Agent token live only in the Keystore-sealed file.
+  `ServerProfile` `toString` prints `<redacted>` for them.
+- The app never runs the installer and never asks for a root password. The Install screen only shows
+  the signed `scripts/quick-install.sh` line for a checked instance name; the server administrator
+  runs it. No install is claimed until the Agent answers.
+- The Agent token is pasted by the operator and sealed like the password. A refused token is shown
+  as a refused token, never as an uninstalled Agent, and the token never reaches a log line.
+- Start, stop, restart, peer edit and remove send `"confirm": true` only after an in-app
+  confirmation, one action at a time, each with a fresh idempotency key. Remove also needs the
+  instance name typed again.
+- Those actions act on the one instance the Agent was started with (`--instance`). The other rows
+  from `/v1/host/tunnels` are read-only in this app.
 - Every log line passes `Redaction` first (key material, `password=`, `Bearer …`).
 - `allowBackup=false` plus an explicit `data_extraction_rules.xml` exclusion.
 
 ## Not implemented — do not claim these
 
-Install, uninstall, update, tunnel create/edit/delete, service control, Agent token acquisition
-(the token is pasted by the operator today), multi-tunnel list, SFTP, background service, Persian
-and English localisation, dark theme, release signing and any published artifact.
+Install, uninstall, update, tunnel create (the setup plan and apply flow with a peer bundle), service
+control beyond start, stop and restart, Agent token acquisition (the token is pasted by the operator
+today), fleet control, SFTP, background service, biometric unlock, release signing and any published
+artifact. A visual check of the new screens on a device
+or emulator is not done: there is no emulator on the build VM.
 
 ## Gates
 
@@ -122,6 +156,28 @@ export ANDROID_HOME=/path/to/android-sdk     # platform 35, build-tools 35.0.0
 - `:app:assembleDebug` → `app-debug.apk`, 10,157,456 bytes.
 - `:app:testDebugUnitTest` → **34 tests, 0 failures, 0 skipped**.
 - `:app:lintDebug` → no error; one warning (`RedundantLabel`) was fixed.
+
+After install guidance and tunnel management (same day, same toolchain):
+
+- `:app:testDebugUnitTest` → **68 tests, 0 failures, 0 skipped** (11 model cases, 10 Agent-client
+  cases against a local loopback server, 4 for the pinned repository, plus the earlier suites).
+- `:app:assembleDebug`, `:app:lintDebug` and `:app:assembleDebugAndroidTest` → all pass.
+- The tunnel screens and the dialog copy were not viewed on a device or emulator: there is no
+  emulator on this VM and no physical device.
+
+After the first-connect fix (same day, same toolchain):
+
+- `:app:testDebugUnitTest` → **47 tests, 0 failures, 0 skipped**. The four new cases are in
+  `PinnedHostKeyRepositoryTest`; one calls `getHostKey(host, null)` and `getHostKey(null, null)`.
+- Logs screen: "Copy" writes the whole redacted list to the clipboard and the text is selectable,
+  in English and in Persian.
+
+After the glass UI change (same day, same toolchain):
+
+- `:app:assembleDebug` → `app-debug.apk`, 10,482,044 bytes, with the adaptive launcher icon.
+- `:app:testDebugUnitTest` → **43 tests, 0 failures, 0 skipped**.
+- `:app:lintDebug` → no error, 27 warnings (dependency and plugin version notices, and one
+  `ComposableNaming` notice for the `LiquidBackdrop` wrapper).
 - `:app:assembleDebugAndroidTest` → instrumented-test APK compiled.
 - A combined run of four tasks was killed by the workspace's 4 GB memory limit; the tasks pass
   one at a time. This is a workspace limit, not a build defect.

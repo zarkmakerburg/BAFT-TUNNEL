@@ -14,15 +14,18 @@ class ProfileValidatorTest {
         sshPort: Int = 22,
         user: String = "root",
         key: String = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+        password: String? = null,
         token: String = "token",
         localPort: Int = 0,
+        hostKeyPin: HostKeyPin? = pin,
     ) = ServerProfile(
         id = "id-1",
         name = name,
         host = host,
         sshPort = sshPort,
         user = user,
-        hostKeyPin = pin,
+        hostKeyPin = hostKeyPin,
+        password = password,
         privateKeyPem = key,
         agentToken = token,
         localForwardPort = localPort,
@@ -31,6 +34,22 @@ class ProfileValidatorTest {
     @Test
     fun `a complete profile has no error`() {
         assertEquals(emptyList<FieldError>(), ProfileValidator.validate(profile()))
+    }
+
+    @Test
+    fun `a password without a key has no error`() {
+        assertEquals(
+            emptyList<FieldError>(),
+            ProfileValidator.validate(profile(key = "", password = "correct horse")),
+        )
+    }
+
+    @Test
+    fun `a key and a password together have no error`() {
+        assertEquals(
+            emptyList<FieldError>(),
+            ProfileValidator.validate(profile(password = "correct horse")),
+        )
     }
 
     @Test
@@ -59,9 +78,17 @@ class ProfileValidatorTest {
     }
 
     @Test
-    fun `a missing private key is refused`() {
-        assertTrue(ProfileValidator.validate(profile(key = "not a key")).any { it.field == "privateKeyPem" })
-        assertTrue(ProfileValidator.validate(profile(key = "")).any { it.field == "privateKeyPem" })
+    fun `no password and no key is refused`() {
+        val errors = ProfileValidator.validate(profile(key = "", password = null))
+        assertTrue(errors.any { it.field == "password" })
+    }
+
+    @Test
+    fun `key text that is not a key is refused`() {
+        assertTrue(
+            ProfileValidator.validate(profile(key = "not a key", password = null))
+                .any { it.field == "privateKeyPem" },
+        )
     }
 
     @Test
@@ -71,8 +98,13 @@ class ProfileValidatorTest {
     }
 
     @Test
-    fun `an empty agent token is refused`() {
-        assertTrue(ProfileValidator.validate(profile(token = "  ")).any { it.field == "agentToken" })
+    fun `a profile without a pinned key is accepted for the first connection`() {
+        assertEquals(emptyList<FieldError>(), ProfileValidator.validate(profile(hostKeyPin = null)))
+    }
+
+    @Test
+    fun `an empty agent token is accepted`() {
+        assertEquals(emptyList<FieldError>(), ProfileValidator.validate(profile(token = "  ")))
     }
 
     @Test
