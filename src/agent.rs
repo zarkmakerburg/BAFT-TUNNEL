@@ -1025,7 +1025,9 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
             | "/v1/fleet/enroll/offer"
             | "/v1/fleet/enroll/confirm"
             | "/v1/fleet/enroll/deny"
-    ) {
+            | "/v1/operations"
+    ) && !path.starts_with("/v1/operations/")
+    {
         return (404, json!({"error": "not found"}));
     }
     let presented = header(head, "authorization")
@@ -1033,6 +1035,11 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
         .unwrap_or("");
     if !constant_time_eq(presented.as_bytes(), ctx.token.as_bytes()) {
         return (401, json!({"error": "unauthorized"}));
+    }
+    // ADR-0060 decision 4: the durable operation ledger works in setup mode too, so a client can
+    // still read the result of the last operation after a failed install.
+    if path == "/v1/operations" || path.starts_with("/v1/operations/") {
+        return operations_route(method, path, ctx);
     }
     let Some(config) = ctx.config.as_ref() else {
         return setup_mode_route(method, path, body, ctx).await;
@@ -2817,6 +2824,13 @@ async fn tunnel_lifecycle(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
             json!({"error": "idempotency_key must be 8-64 characters of A-Z a-z 0-9 - _"}),
         );
     }
+    let operation = crate::operations::begin(
+        state_dir,
+        "tunnel.lifecycle",
+        Some(&name),
+        Some(&req.idempotency_key),
+        unix_now(),
+    );
     let _guard = ctx.lock.lock().await;
     let receipts_dir = state_dir.join("receipts");
     let (units, dir, stage, key) = (
@@ -2853,6 +2867,23 @@ async fn tunnel_lifecycle(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
                 receipt_id: receipt["id"].as_str(),
             },
         );
+    }
+    if let Some(started) = operation {
+        if !started.replayed {
+            let state = if (200..300).contains(&code) {
+                crate::operations::State::Succeeded
+            } else {
+                crate::operations::State::Failed
+            };
+            crate::operations::finish(
+                state_dir,
+                &started.operation.id,
+                state,
+                Some(json!({"http_status": code, "receipt": &receipt})),
+                receipt["result"].as_str().or(receipt["error"].as_str()),
+                unix_now(),
+            );
+        }
     }
     (code, receipt)
 }
@@ -2945,6 +2976,17 @@ async fn tunnel_manage(ctx: &Ctx, body: &[u8], remove: bool) -> (u16, Value) {
     if let Some(old) = crate::apply::replay_key(&receipts, &key, &digest) {
         return old;
     }
+    let operation = crate::operations::begin(
+        state_dir,
+        if remove {
+            "tunnel.remove"
+        } else {
+            "tunnel.edit"
+        },
+        Some(&name),
+        Some(&key),
+        unix_now(),
+    );
     let helper_req = crate::tunnel_helper::Request {
         op,
         key: key.clone(),
@@ -2990,7 +3032,25 @@ async fn tunnel_manage(ctx: &Ctx, body: &[u8], remove: bool) -> (u16, Value) {
             receipt_id: receipt["id"].as_str(),
         },
     );
-    (crate::apply::result_code(&receipt), receipt)
+    let code = crate::apply::result_code(&receipt);
+    if let Some(started) = operation {
+        if !started.replayed {
+            let state = if (200..300).contains(&code) {
+                crate::operations::State::Succeeded
+            } else {
+                crate::operations::State::Failed
+            };
+            crate::operations::finish(
+                state_dir,
+                &started.operation.id,
+                state,
+                Some(json!({"http_status": code, "receipt": &receipt})),
+                receipt["result"].as_str().or(receipt["error"].as_str()),
+                unix_now(),
+            );
+        }
+    }
+    (code, receipt)
 }
 
 #[derive(serde::Deserialize)]
@@ -4805,6 +4865,31 @@ fn fleet_enroll_route(ctx: &Ctx, op: &str, body: &[u8]) -> (u16, Value) {
 /// freshness. A node that is Stale or Never shows every measured field as `unknown`, never
 /// its last value. Tunnel state, Integrity and Health stay separate. The hub's own verified
 /// release notice is the only source of "latest" (ADR-0053 section 2).
+/// `GET /v1/operations` and `GET /v1/operations/{id}`: the node's own operation ledger.
+///
+/// The work is recorded here, not in the client, so closing the app or the browser does not lose
+/// the outcome (ADR-0060 decision 4). A missing state directory answers 404; it never invents
+/// records.
+fn operations_route(method: &str, path: &str, ctx: &Ctx) -> (u16, Value) {
+    if method != "GET" {
+        return (405, json!({"error": "method not allowed"}));
+    }
+    let Some(dir) = ctx.state_dir.as_ref() else {
+        return (
+            404,
+            json!({"error": "operations are disabled; the agent has no state directory"}),
+        );
+    };
+    if path == "/v1/operations" {
+        return crate::operations::list_json(dir, 50, unix_now());
+    }
+    let id = path.trim_start_matches("/v1/operations/");
+    if id.contains('/') {
+        return (404, json!({"error": "not found"}));
+    }
+    crate::operations::get_json(dir, id, unix_now())
+}
+
 fn fleet_nodes(ctx: &Ctx) -> Value {
     use crate::fleet::Freshness;
     let now = unix_now();
@@ -7380,6 +7465,41 @@ mod tests {
     async fn get_json(ctx: &Ctx, path: &str) -> (u16, Value) {
         let head = format!("GET {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
         route(&head, b"", ctx).await
+    }
+
+    #[tokio::test]
+    async fn operations_routes_need_the_token_and_the_state_directory() {
+        let dir = std::env::temp_dir().join(format!("baft-agent-ops-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = Ctx::new(sample(), TOKEN.into(), None);
+        ctx.state_dir = Some(dir.clone());
+        let started =
+            crate::operations::begin(&dir, "tunnel.lifecycle", Some("edge"), None, 5).unwrap();
+        crate::operations::finish(
+            &dir,
+            &started.operation.id,
+            crate::operations::State::Succeeded,
+            Some(json!({"result": "started"})),
+            None,
+            6,
+        );
+        let (code, body) = get_json(&ctx, "/v1/operations").await;
+        assert_eq!(code, 200);
+        assert_eq!(body["operations"][0]["state"], "succeeded");
+        let (code, body) =
+            get_json(&ctx, &format!("/v1/operations/{}", started.operation.id)).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["result"]["result"], "started");
+        assert_eq!(get_json(&ctx, "/v1/operations/0000ffff").await.0, 404);
+        assert_eq!(get_json(&ctx, "/v1/operations/not/an/id").await.0, 404);
+        let head = "GET /v1/operations HTTP/1.1\r\nAuthorization: Bearer wrong\r\n\r\n";
+        assert_eq!(route(head, b"", &ctx).await.0, 401);
+        let head = format!("POST /v1/operations HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
+        assert_eq!(route(&head, b"{}", &ctx).await.0, 405);
+        let mut bare = Ctx::new(sample(), TOKEN.into(), None);
+        bare.state_dir = None;
+        assert_eq!(get_json(&bare, "/v1/operations").await.0, 404);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
