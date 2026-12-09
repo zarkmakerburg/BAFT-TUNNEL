@@ -1,0 +1,114 @@
+# ADR-0059: Android multi-server operator application
+
+Status: **Proposed** (2026-12-09). Product direction approved by the owner in the current HQ session; implementation is staged behind this ADR and its security acceptance. This ADR does not authorize a server connection, installation, host mutation, merge, APK publication, or release.
+
+## Context
+
+The owner selected an Android application that can manage multiple independent BAFT-TUNNEL servers, install BAFT-TUNNEL over SSH, manage each installed node, and provide a full SSH terminal behind a separate authentication gate.
+
+The current product has a per-host Agent HTTP API bound to loopback (default `127.0.0.1:18080`) and protected by a bearer token. There is no central control plane that the mobile app can depend on. The Agent is deliberately not a public remote API. The existing operator guide already uses SSH local forwarding to reach the loopback panel/API.
+
+The existing SSH enrollment design in ADR-0051 (Path B) is a separate server-side panel feature and remains disabled until its own threat analysis, negative tests, and staged acceptance pass. This ADR defines a direct Android operator client; it does not silently enable ADR-0051 Path B or change its gates. ADR-0053 typed Fleet jobs remain distinct from a human-operated SSH terminal.
+
+## Decision
+
+Build **BAFT-TUNNEL Mobile** as a native Android application in an isolated `android/` subproject of this repository.
+
+- Language/UI: Kotlin + Jetpack Compose.
+- The app manages multiple independent server profiles locally on the device. There is no mandatory cloud account, hosted broker, central database, or new control-plane service.
+- Each server profile has its own hostname/address, SSH port and username, pinned SSH host-key fingerprint, SSH credential reference, Agent endpoint, and encrypted Agent token.
+- The app communicates with the installed Agent only through an SSH local port forward to the remote loopback address. The remote Agent remains loopback-only; no new public management listener or firewall opening is introduced.
+- The app offers a separate interactive SSH terminal (PTY). The terminal is explicitly operator-invoked and protected by a separate app-lock/biometric-or-device-credential gate. Management actions never use the terminal as an implicit command-execution channel.
+
+## Connection and trust model
+
+1. The operator enters the server address, SSH port and login user, then selects or imports an SSH key.
+2. On first connection, the app displays the SSH host-key fingerprint and requires explicit comparison/confirmation through a trusted out-of-band source (for example, the provider console). No trust-on-first-use, silent acceptance, or `StrictHostKeyChecking=no` equivalent is allowed. A changed key blocks the connection until re-verified.
+3. SSH authentication uses the selected host-specific key. Passwords and sudo passwords, if supported, are transient inputs only and are never persisted.
+4. After installation, the app opens an SSH local forward bound only to device loopback, mapping a temporary local port to the server's Agent loopback port. It sends the Agent bearer token only inside that SSH-protected channel.
+5. If the Agent token must be retrieved, the app uses a fixed, documented read operation after explicit operator authorization (currently the token is stored at `/var/lib/baft-tunnel-agent/token`). The token is never printed, placed in a URL, included in command-line arguments, or written to logs. The encrypted local vault stores it per server.
+6. The SSH forward and API session close on disconnect, app lock, timeout, or server-profile removal.
+
+### Credential storage
+
+- Use Android Keystore to protect a non-exportable wrapping key (AES-GCM where supported by the selected Android API baseline).
+- Imported OpenSSH private-key bytes are encrypted with that key before being written to app-private storage. Do not claim that arbitrary imported OpenSSH keys are themselves stored as non-exportable Android Keystore keys.
+- Prefer a generated device key when interoperable with the server's authorized-key workflow; the supported SSH key formats and algorithms require a compatibility/security spike before selection.
+- Never sync credentials to a cloud service. An encrypted export/restore format may be added later, but plaintext export is prohibited.
+- Biometric/device-credential gating is required before unwrapping credentials for the terminal and sensitive operations.
+
+## Installation workflow
+
+The installation wizard is a fixed, allow-listed workflow, not a general remote shell:
+
+1. Verify SSH host identity and authenticate.
+2. Run a read-only preflight for OS, architecture, systemd availability, disk space, existing BAFT-TUNNEL installation, and required privileges.
+3. Show the detected target, selected release channel/tag, package version, and exact actions before execution.
+4. Install only an official BAFT-TUNNEL release using the repository's existing signed-release verification and installer contract. The target must verify the release signature and SHA-256 before extracting or executing package content. The mobile client must not replace signature verification with HTTPS-only trust.
+5. Register the local Agent on loopback only. Do not enable a public listener, change firewall/routes/sysctl, request `CAP_NET_ADMIN`, or start a tunnel as an unannounced side effect.
+6. Read back the installed version and Agent status; report each step and any partial state truthfully. Failure must stop safely and preserve pre-existing user data/configuration.
+
+The first implementation must reuse the existing installer and signing trust. If an offline/SFTP artifact-transfer path is needed for hosts that cannot reach GitHub, it must be designed as a separate verified staging mode; never execute an unverified file uploaded by the phone.
+
+## Server management surface
+
+The first usable version may manage each server independently through the existing local Agent API:
+
+- server inventory and connection freshness;
+- truthful status, version, health, resource and traffic views only where the API supplies them;
+- tunnel/instance lifecycle actions already supported by the Agent;
+- configuration validation and explicit apply where supported;
+- logs, diagnostics and support bundles;
+- backup/restore and update/rollback only where the current Agent/CLI contract is complete and the action has explicit confirmation.
+
+Unknown, stale, unavailable, Preview and Experimental states must remain distinct. No fabricated metrics or inferred readiness. No bulk destructive action or update-all operation.
+
+Cross-server pairing and a guided tunnel-creation workflow are a later work package. Before implementation, map the existing pairing/setup API and trust contract; do not invent a mobile-only pairing protocol or imply that a server is paired merely because SSH succeeds.
+
+## SSH terminal boundary
+
+- Provide an interactive SSH PTY in a separate screen and session manager.
+- Require a distinct terminal unlock step (biometric or device credential) even if the management dashboard is already open.
+- Require explicit user action to enter the terminal; never run user-entered terminal commands from a management button or background task.
+- Commands run as the configured SSH user. Privilege escalation is operator-initiated in the terminal and follows the server's sudo policy.
+- Do not store SSH passwords or sudo passwords. Do not copy terminal contents to analytics or telemetry. Terminal history is off by default; if later added, it must be opt-in and stored per server.
+- Closing the terminal, locking the app, or losing the SSH connection terminates the PTY and clears transient secrets.
+
+This is a direct, human-operated SSH session. It does not weaken ADR-0053's rule that Fleet remote operations use typed, bounded jobs rather than arbitrary shell commands.
+
+## Security requirements and explicit non-goals
+
+- No public Agent listener, no public API token, no plaintext management transport, no automatic firewall or route changes, and no `CAP_NET_ADMIN`.
+- No arbitrary command in the installation or management execution path; only the explicitly separated terminal accepts operator-entered shell commands.
+- No password, private key, Agent token, sudo secret, or command output containing secrets in logs, crash reports, analytics, clipboard, or notifications.
+- Host-key pinning is mandatory and host-key rotation requires explicit re-verification.
+- Server profiles and credentials are isolated; removing one server must not affect another.
+- No unattended install/update, scheduled task execution, bulk update, or cross-server fan-out in the first version.
+- No central control plane, cloud sync, remote shell proxy, third-party SSH gateway, or reliance on another project/server.
+- BAFT-TUNNEL remains Rust core; the Android client does not move Go into the core and does not alter the no-`CAP_NET_ADMIN` decision.
+
+## Staged implementation and acceptance
+
+| Stage | Deliverable | Acceptance evidence |
+|---|---|---|
+| A0 | Threat model and dependency spike | Supported Android baseline; reviewed SSH library and key formats; host-key pinning design; Keystore wrapping test; no unresolved Critical/High findings |
+| A1 | Android project skeleton and CI | Reproducible debug build, lint, unit tests, dependency/SBOM audit; no signing or publication |
+| A2 | Multi-server vault and SSH connection | Add/edit/remove profiles; host-key mismatch and changed-key tests; encrypted credential-at-rest tests; independent credentials per host |
+| A3 | Signed install wizard | Preflight tests; exact fixed installer invocation; bad signature/hash, unsupported OS/arch, sudo denial, timeout and partial-install tests; no tunnel auto-start |
+| A4 | Agent bridge and dashboard | SSH-forward-only API access; token redaction and encrypted storage tests; stale/disconnect behavior; no direct public Agent reachability |
+| A5 | BAFT controls and SSH terminal | API-to-UI lifecycle tests; terminal separate lock; PTY teardown; no secret persistence; explicit confirmation for disruptive actions |
+| A6 | Device acceptance and APK artifact | Tests on emulator and a physical Android device; install/upgrade/recovery checks on disposable test servers; reproducible signed APK build. Publication remains a separate owner gate |
+
+The first release is an operator tool for multiple independent nodes, not a Fleet control plane. Real-host testing must use an explicitly registered test host and task-specific owner authorization; the existing LAB pair is not implicitly authorized for mobile testing.
+
+## Open decisions before implementation
+
+1. Select and audit an Android-compatible SSH library after testing host-key pinning, Ed25519/RSA/ECDSA key compatibility, keyboard-interactive/sudo behavior, PTY, and local port forwarding.
+2. Set the minimum Android API level based on the selected SSH and Keystore implementation; do not claim arbitrary imported keys are hardware-backed.
+3. Define a safe, fixed way to retrieve the existing Agent token for users whose SSH account requires interactive sudo, without persisting the sudo password.
+4. Validate the exact release bundle and installer flow for both internet-reachable and restricted-connectivity servers.
+5. Decide whether cross-server pairing is included in the first public APK or follows after the existing setup/pairing API is mapped and tested.
+
+## Rollout rule
+
+Implementation proceeds in small PRs from a dedicated branch. Required repository CI must pass on each exact final PR head. Android-specific checks are added to CI before app code is accepted. No merge, APK publication, release, production deployment, or real-host operation is authorized by this ADR or by HQ activation alone.
