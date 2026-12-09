@@ -1,0 +1,138 @@
+name: android-emulator
+# Emulator gate for the Operator app. It boots a headless AVD on a hosted runner (KVM), installs
+# the debug APK built from the checked-out SHA, runs the instrumented tests and keeps the results
+# and logcat. A pass here is emulator evidence, not physical-device evidence; the real-device job
+# stays `instrumented` in android.yml.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CMDLINE_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+  CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+  AVD_NAME: baft-api35
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the JDK the build was proven on
+        run: |
+          set -eu
+          for candidate in \
+            /usr/lib/jvm/temurin-21-jdk-amd64 \
+            /usr/lib/jvm/temurin-17-jdk-amd64 \
+            /usr/lib/jvm/java-21-openjdk-amd64 \
+            /usr/lib/jvm/java-17-openjdk-amd64; do
+            if [ -x "$candidate/bin/java" ]; then
+              echo "JAVA_HOME=$candidate" >> "$GITHUB_ENV"
+              "$candidate/bin/java" -version
+              exit 0
+            fi
+          done
+          echo 'no JDK 21 or 17 on this runner' >&2
+          exit 1
+      - name: Prove the runner can run the emulator (KVM)
+        run: |
+          set -eu
+          echo "cpu flags: $(grep -c -E '(vmx|svm)' /proc/cpuinfo) cores with hardware virtualization"
+          df -h /
+          free -m
+          if [ ! -e /dev/kvm ]; then
+            echo '::error::/dev/kvm is missing; the emulator cannot use hardware acceleration on this runner'
+            exit 1
+          fi
+          ls -l /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends qemu-kvm libpulse0 >/dev/null
+          /usr/bin/kvm-ok || true
+      - name: Install the pinned Android SDK with emulator and system image
+        run: |
+          set -eu
+          sdk="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/commandlinetools.zip"
+          curl --silent --show-error --location --retry 3 --output "$archive" "$CMDLINE_TOOLS_URL"
+          echo "$CMDLINE_TOOLS_SHA256  $archive" | sha256sum --check --strict -
+          mkdir -p "$sdk/cmdline-tools"
+          unzip -q "$archive" -d "$RUNNER_TEMP/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "$SYSTEM_IMAGE"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Create the AVD
+        run: |
+          set -eu
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name "$AVD_NAME" --package "$SYSTEM_IMAGE" --device "pixel_6"
+          "$ANDROID_HOME/emulator/emulator" -version | head -3
+          adb version
+      - name: Boot the emulator and wait for Android
+        run: |
+          set -eu
+          nohup "$ANDROID_HOME/emulator/emulator" -avd "$AVD_NAME" \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            -accel on -memory 2048 -port 5554 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb start-server
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "$booted" = "1" ]; then
+              echo "boot_completed=1 after ${i} checks"
+              break
+            fi
+            sleep 5
+          done
+          [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo '::error::the emulator did not finish booting'; tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          adb shell input keyevent 82 || true
+          adb devices -l
+          adb shell getprop ro.build.version.release
+          adb shell getprop ro.build.version.sdk
+          adb shell getprop ro.product.cpu.abi
+      - name: Build the debug APK and the test APK from this commit
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon --stacktrace --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Record the installed APK digest
+        working-directory: android/operator-app
+        run: |
+          set -eu
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          sha256sum "$apk"
+          adb install -r -t "$apk"
+          adb shell pm list packages | grep -i baft || true
+      - name: Run the instrumented tests on the emulator
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon --stacktrace :app:connectedDebugAndroidTest
+      - name: Save the logcat and the device state
+        if: always()
+        run: |
+          adb logcat -d > "$RUNNER_TEMP/logcat.txt" || true
+          adb shell getprop > "$RUNNER_TEMP/getprop.txt" || true
+          cp "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/logcat.txt" "$RUNNER_TEMP/getprop.txt" "${GITHUB_WORKSPACE}/" || true
+          tail -40 "$RUNNER_TEMP/logcat.txt" || true
+      - name: Upload the test reports, logcat and device state
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
+        with:
+          name: android-emulator-evidence
+          path: |
+            android/operator-app/app/build/reports
+            android/operator-app/app/build/outputs/androidTest-results
+            logcat.txt
+            emulator.log
+            getprop.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop the emulator
+        if: always()
+        run: |
+          adb emu kill || true
+          adb kill-server || true
