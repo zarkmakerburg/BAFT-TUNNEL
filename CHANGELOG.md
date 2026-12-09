@@ -4,6 +4,47 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
+## v0.6.2-rc.1 — 2026-12-09 (Release Candidate, not published)
+
+### Added
+
+- **Unified product release governance (Engine, Agent, Web Panel, Android, Installer, Documentation).**
+  One product version from `Cargo.toml`, one Release Manifest, one compatibility gate. The internal
+  panel version (`0.1.0`) and the Android draft `versionName` are recorded in the Manifest and are
+  not the product version. The release APK is built at the product version with the release signing
+  key; without the `ANDROID_RELEASE_*` secrets the release pipeline stops instead of publishing
+  an unsigned or debug APK.
+- **Agent and API:** operator accounts, sessions and roles (viewer, operator, administrator, owner)
+  on the existing Agent API (`/v1/auth/login`, `/v1/auth/renew`, `/v1/auth/logout`, `/v1/auth/whoami`,
+  `/v1/operators*`), and the durable operations ledger (`GET /v1/operations`, `GET /v1/operations/{id}`)
+  with idempotent lifecycle writes. No parallel backend, no new database.
+- **Android Operator:** the management client for the same Agent API — login, session renewal and
+  storage, whoami and role view, operations with filter and pagination, fleet nodes, enrollment state,
+  operator accounts, and 401/403 handling. Liquid-glass UI, Persian RTL and English LTR, light and
+  dark themes, first-connect host-key confirmation, password sign-in.
+- **Web Panel:** sign-in with session renewal, role-aware navigation, Operations and Operators pages
+  with filter and pagination, Fleet view, separate loading, empty, error and success states, Persian
+  RTL and English LTR, light and dark themes.
+
+### Known limits
+
+- The release APK needs the `ANDROID_RELEASE_*` signing secrets, which are not set in this
+  workspace; no release-signed APK exists for this candidate yet. The debug APK is a CI artifact
+  only and is never a release asset.
+- No Android device or emulator run and no browser visual run were made for this candidate; the
+  device gate stays manual. No live two-client run against one Agent on a real host was made.
+- Product version `0.6.2` is recorded here as the candidate name only. `Cargo.toml` on `main`
+  still reads `0.6.1`; the bump to `0.6.2` must land on `main` before any `v0.6.2-rc.1` tag,
+  because the release pipeline requires the tag to match `Cargo.toml` and the tagged commit to
+  be on `main`.
+
+### Evidence
+
+- Integrated tree tested locally on 2026-12-09: Rust tests, panel tests (146), panel typecheck,
+  panel build and dist check, compatibility gate, and a loopback HTTP smoke test of the Agent
+  (login, whoami, operators, operations, renew, fleet nodes, logout, wrong-password rejection).
+- Android unit tests run in CI on the Android branches; no device run.
+
 ## v0.6.1 — 2026-12-08 (Stable, published)
 
 ### Changed

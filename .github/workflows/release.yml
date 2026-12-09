@@ -86,6 +86,17 @@ jobs:
               --jq '[.check_runs[]|select(.conclusion=="success")]|length')"
             [[ "$ok" -ge 1 ]] || { echo "::error::required check $check is not green on $sha; a stable release needs green reviewed main"; exit 1; }
           done
+      - name: Unified product compatibility gate (product version, panel record, Android versionName, API contract)
+        # Unified product policy: a release ships every official component of
+        # the same product version. This check fails the whole release on a
+        # mismatch; it never sets ALLOW_MISSING_ANDROID, so a missing Android
+        # tree is a hard failure here, not a skip.
+        env:
+          RELEASE_VERSION_NAME: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          pv="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          RELEASE_VERSION_NAME="$pv" bash scripts/release/check-compatibility.sh
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.88.0 --profile minimal
       - name: Build release binary (datagram plane compiled in, off at runtime)
@@ -160,6 +171,91 @@ jobs:
           tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
             -czf "dist/baft-engine-${tag}-licenses.tar.gz" -C "$RUNNER_TEMP/baft-out" licenses
           cp release/engine-manifest.json "dist/engine-manifest-${tag}.json"
+      - name: Build and verify the Web panel (committed dist must match a fresh build)
+        # The panel ships inside the installer package and is served by the Agent.
+        # A stale committed dist would ship a panel that disagrees with its sources,
+        # so the build must reproduce it exactly before staging.
+        run: |
+          set -euo pipefail
+          node --version
+          node -e "const [a,b]=process.versions.node.split('.').map(Number); if (a<20||(a===20&&b<19)) { console.error('Node too old for Vite 7'); process.exit(1); }"
+          (cd panel-react && npm ci --no-audit --no-fund && npx tsc --noEmit && npm test && npm run build)
+          git diff --exit-code -- panel-react/dist \
+            || { echo "::error::committed panel-react/dist does not match a fresh build; rebuild and commit it first"; exit 1; }
+          (cd panel-react && node scripts/check-dist.mjs)
+          echo "web panel: tests, typecheck, build and dist check OK"
+      - name: Build the Android APK at the product version (release pipeline only)
+        # Unified product policy section 8: the APK is a release artifact of
+        # BAFT-TUNNEL, built from the tagged Main commit at the product version.
+        # A release signing key is required; without one the step fails and the
+        # whole release stops. A debug APK is never staged as a release asset.
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          ANDROID_RELEASE_KEYSTORE: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          pv="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          [ -n "${ANDROID_RELEASE_KEYSTORE:-}" ] || { echo "::error::ANDROID_RELEASE_KEYSTORE secret is not set; a release APK needs the release signing key (policy section 8). No APK is published without it."; exit 1; }
+          [ -n "${ANDROID_RELEASE_KEY_ALIAS:-}" ] || { echo "::error::ANDROID_RELEASE_KEY_ALIAS secret is not set"; exit 1; }
+          [ -n "${ANDROID_RELEASE_STORE_PASSWORD:-}" ] || { echo "::error::ANDROID_RELEASE_STORE_PASSWORD secret is not set"; exit 1; }
+          [ -n "${ANDROID_RELEASE_KEY_PASSWORD:-}" ] || { echo "::error::ANDROID_RELEASE_KEY_PASSWORD secret is not set"; exit 1; }
+          gradle_kts="android/operator-app/app/build.gradle.kts"
+          [ -f "$gradle_kts" ] || { echo "::error::Android tree missing at $gradle_kts; the unified release needs every official component"; exit 1; }
+          # Derive a monotonic versionCode from the product version: X.Y.Z -> X*10000+Y*100+Z + a large base keeps it above draft codes.
+          IFS=. read -r major minor patch <<< "${pv%%-*}"
+          version_code=$(( major * 1000000 + minor * 1000 + patch + 100000 ))
+          echo "Android release: versionName=$pv versionCode=$version_code"
+          sed -i "s/versionCode = .*/versionCode = $version_code/" "$gradle_kts"
+          sed -i "s/versionName = .*/versionName = \"$pv\"/" "$gradle_kts"
+          ks="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE" | base64 -d > "$ks"
+          chmod 600 "$ks"
+          # Select a JDK (same order as .github/workflows/android.yml).
+          for candidate in /usr/lib/jvm/temurin-21-jdk-amd64 /usr/lib/jvm/temurin-17-jdk-amd64 /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-amd64; do
+            if [ -x "$candidate/bin/java" ]; then echo "JAVA_HOME=$candidate" >> "$GITHUB_ENV"; break; fi
+          done
+          sdk="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/commandlinetools.zip"
+          curl --silent --show-error --location --retry 3 --output "$archive" "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $archive" | sha256sum --check --strict -
+          mkdir -p "$sdk/cmdline-tools" "$RUNNER_TEMP/cmdline-tools"
+          unzip -q "$archive" -d "$RUNNER_TEMP/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          cd android/operator-app
+          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease \
+            -Pandroid.injected.signing.store.file="$ks" \
+            -Pandroid.injected.signing.store.password="$ANDROID_RELEASE_STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_RELEASE_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_RELEASE_KEY_PASSWORD"
+          apk="app/build/outputs/apk/release/app-release.apk"
+          [ -f "$apk" ] || { echo "::error::release APK not found at $apk"; exit 1; }
+          if [ -x "$sdk/build-tools/35.0.0/apksigner" ]; then
+            "$sdk/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          else
+            echo "::error::apksigner not found; APK signature cannot be verified"; exit 1
+          fi
+          cp "$apk" "$GITHUB_WORKSPACE/dist/baft-operator-${TAG}-android.apk"
+          echo "android APK staged: dist/baft-operator-${TAG}-android.apk sha256=$(sha256sum "$GITHUB_WORKSPACE/dist/baft-operator-${TAG}-android.apk" | cut -d' ' -f1)"
+      - name: Write the Release Manifest (links every artifact to the exact Main SHA)
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="$TAG" MAIN_SHA="$MAIN_SHA" DIST_DIR=dist CI_RUN_ID="$GITHUB_RUN_ID" CI_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            ART_PANEL=panel-react/dist ART_ANDROID="baft-operator-${TAG}-android.apk" \
+            scripts/release/make-release-manifest.sh "dist/release-manifest-${TAG}.json"
+          cat "dist/release-manifest-${TAG}.json"
       - name: Generate SBOM (CycloneDX)
         env:
           TAG: ${{ steps.v.outputs.tag }}
@@ -169,7 +265,7 @@ jobs:
           cargo +1.88.0 cyclonedx --format json --override-filename sbom
           mv sbom.json "dist/baft-tunnel-${TAG}.sbom.cdx.json"
       - name: Hand the unsigned artifacts to the signing job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: release-dist-unsigned
           path: dist/
@@ -189,7 +285,7 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
       - name: Receive the artifacts built from this ref
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: release-dist-unsigned
           path: dist
@@ -200,10 +296,11 @@ jobs:
           set -euo pipefail
           for f in "baft-tunnel-${TAG}-linux-x86_64" "baft-tunnel-${TAG}-linux-x86_64.tar.gz" \
                    "baft-engine-${TAG}-linux-amd64" "baft-engine-${TAG}-licenses.tar.gz" \
-                   "engine-manifest-${TAG}.json" "baft-tunnel-${TAG}.sbom.cdx.json"; do
+                   "engine-manifest-${TAG}.json" "baft-tunnel-${TAG}.sbom.cdx.json" \
+                   "baft-operator-${TAG}-android.apk" "release-manifest-${TAG}.json"; do
             [[ -f "dist/$f" && ! -L "dist/$f" ]] || { echo "::error::missing release artifact $f"; exit 1; }
           done
-          [[ "$(find dist -mindepth 1 | wc -l)" == 6 ]] || { echo "::error::unexpected files in the hand-over"; exit 1; }
+          [[ "$(find dist -mindepth 1 | wc -l)" == 8 ]] || { echo "::error::unexpected files in the hand-over"; exit 1; }
       - name: Checksums
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS

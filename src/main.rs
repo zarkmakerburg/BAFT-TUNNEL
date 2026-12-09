@@ -28,6 +28,8 @@ pub mod key_custody;
 mod link_policy;
 mod noise;
 mod observe;
+mod operations;
+mod operator_auth;
 mod pair_ca;
 mod pair_flow;
 mod pair_helper;

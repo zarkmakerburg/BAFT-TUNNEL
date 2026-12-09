@@ -176,7 +176,7 @@ jobs:
       # "exit code 101" and the failing test has to be found by re-running the suite blind.
       - name: Upload the datagram relay test log when it fails
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: udp-relay-tests-failed
           path: udp-relay-tests.log
@@ -196,7 +196,7 @@ jobs:
         run: |
           cargo +1.88.0 test --release --locked --features udp-carrier udp_carrier_bench -- --nocapture
       - name: Upload the gate-(d) benchmark artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: udp-carrier-bench
           path: target/udp-carrier-bench.json
@@ -423,12 +423,31 @@ jobs:
         run: node scripts/panel-qa/a11y-axe.js
       - name: Upload the accessibility report when the audit fails
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: panel-a11y-report
           path: ${{ runner.temp }}/a11y-report.json
           if-no-files-found: warn
           retention-days: 7
+
+  unified-product-compatibility:
+    # Unified product policy (docs/architecture/unified-product-and-release-policy.md):
+    # the product version, panel record and API contract must fit together on
+    # every PR. The Android tree joins main with PR #732, so ALLOW_MISSING_ANDROID
+    # keeps this gate honest (UNKNOWN, not a silent pass) until then. The release
+    # pipeline runs the same script without that flag and fails hard.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check unified product compatibility (version, panel record, API contract)
+        env:
+          ALLOW_MISSING_ANDROID: "1"
+        run: bash scripts/release/check-compatibility.sh
+      - name: Validate the release manifest generator syntax
+        run: bash -n scripts/release/make-release-manifest.sh scripts/release/check-compatibility.sh
 
   panel-react:
     runs-on: ubuntu-24.04

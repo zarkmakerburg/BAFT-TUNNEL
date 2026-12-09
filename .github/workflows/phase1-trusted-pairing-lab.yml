@@ -128,7 +128,7 @@ jobs:
           "$RUNNER_TEMP/baft-tunnel" --version
           echo "PAIRING_BINARY_SHA256=$(sha256sum "$RUNNER_TEMP/baft-tunnel" | awk '{print $1}')" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the verified release binary
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: baft-tunnel-pairing-candidate-${{ needs.validate-candidate.outputs.candidate_sha }}
           path: ${{ runner.temp }}/baft-tunnel
@@ -147,7 +147,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Download verified release binary
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: baft-tunnel-pairing-candidate-${{ needs.validate-candidate.outputs.candidate_sha }}
           path: ${{ runner.temp }}/baft-tunnel-pairing-candidate

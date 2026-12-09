@@ -974,17 +974,10 @@ fn header<'a>(head: &'a str, name: &'a str) -> Option<&'a str> {
     header_values(head, name).next()
 }
 
-async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
-    let mut parts = head.split("\r\n").next().unwrap_or_default().split(' ');
-    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if path == "/v1/health" {
-        return if method == "GET" {
-            (200, json!({"ok": true}))
-        } else {
-            (405, json!({"error": "method not allowed"}))
-        };
-    }
-    if !matches!(
+/// Every path the management API serves. A path outside this list is answered 404 before any
+/// credential is read, so a probe cannot tell a missing route from a refused one.
+fn known_path(path: &str) -> bool {
+    matches!(
         path,
         "/v1/status"
             | "/v1/desired"
@@ -1025,14 +1018,503 @@ async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
             | "/v1/fleet/enroll/offer"
             | "/v1/fleet/enroll/confirm"
             | "/v1/fleet/enroll/deny"
-    ) {
+            | "/v1/operations"
+            | "/v1/auth/login"
+            | "/v1/auth/logout"
+            | "/v1/auth/renew"
+            | "/v1/auth/whoami"
+            | "/v1/operators"
+            | "/v1/operators/role"
+            | "/v1/operators/disable"
+            | "/v1/operators/revoke"
+    ) || path.starts_with("/v1/operations/")
+}
+
+/// Entry point of one request: health, routing, authentication (ADR-0061), authorization, then
+/// the handler. A request that a session makes is written to the audit log with the operator's
+/// name, so the log says who asked for what and how it ended.
+async fn route(head: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
+    let mut parts = head.split("\r\n").next().unwrap_or_default().split(' ');
+    let method = parts.next().unwrap_or("");
+    // The target carries an optional query; only `/v1/operations` reads it.
+    let target = parts.next().unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if path == "/v1/health" {
+        return if method == "GET" {
+            (200, json!({"ok": true}))
+        } else {
+            (405, json!({"error": "method not allowed"}))
+        };
+    }
+    if !known_path(path) {
         return (404, json!({"error": "not found"}));
     }
+    // Login is the only route that takes its credential in the body.
+    if path == "/v1/auth/login" {
+        return if method == "POST" {
+            login_route(ctx, body)
+        } else {
+            (405, json!({"error": "method not allowed"}))
+        };
+    }
+    let credential = match credential(head, ctx) {
+        Ok(credential) => credential,
+        Err(refusal) => {
+            return (
+                401,
+                json!({"error": "unauthorized", "reason": refusal.as_str()}),
+            );
+        }
+    };
+    if !crate::operator_auth::permits(credential.role(), method, path) {
+        audit_request(ctx, &credential, method, path, "denied", 403);
+        return (
+            403,
+            json!({
+                "error": "forbidden",
+                "role": credential.role().as_str(),
+                "required_role": crate::operator_auth::required_role(method, path)
+                    .map(crate::operator_auth::Role::as_str),
+            }),
+        );
+    }
+    let answer = match path {
+        "/v1/auth/whoami" => {
+            if method == "GET" {
+                let mut view = credential.view();
+                if let Some(object) = view.as_object_mut() {
+                    // Shown so a client can hide what this role cannot do. The server still
+                    // decides every request itself (ADR-0061).
+                    object.insert(
+                        "permissions".into(),
+                        json!(crate::operator_auth::permissions(credential.role())),
+                    );
+                    object.insert(
+                        "may_approve_privileged".into(),
+                        json!(crate::operator_auth::may_approve_privileged(
+                            credential.role()
+                        )),
+                    );
+                }
+                (200, view)
+            } else {
+                (405, json!({"error": "method not allowed"}))
+            }
+        }
+        "/v1/auth/logout" => logout_route(method, head, ctx, &credential),
+        "/v1/auth/renew" => renew_route(method, head, ctx, &credential),
+        _ if path == "/v1/operators" || path.starts_with("/v1/operators/") => {
+            operators_route(method, path, body, ctx, &credential)
+        }
+        _ => dispatch(method, path, query, body, ctx).await,
+    };
+    if credential.operator().is_some() {
+        audit_request(ctx, &credential, method, path, "allowed", answer.0);
+    }
+    answer
+}
+
+/// The presented credential: the agent's own token (the root owner), or an operator session.
+fn credential(
+    head: &str,
+    ctx: &Ctx,
+) -> Result<crate::operator_auth::Credential, crate::operator_auth::SessionRefusal> {
     let presented = header(head, "authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), ctx.token.as_bytes()) {
-        return (401, json!({"error": "unauthorized"}));
+    if constant_time_eq(presented.as_bytes(), ctx.token.as_bytes()) {
+        return Ok(crate::operator_auth::Credential::AgentToken);
+    }
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return Err(crate::operator_auth::SessionRefusal::Unknown);
+    };
+    crate::operator_auth::authenticate(dir, presented, unix_now())
+}
+
+/// The actor an audit line is attributed to: the operator for a session, the token fingerprint
+/// otherwise.
+fn audit_actor(ctx: &Ctx, credential: &crate::operator_auth::Credential) -> Value {
+    match credential {
+        crate::operator_auth::Credential::AgentToken => ctx.actor(),
+        crate::operator_auth::Credential::Session { operator, role, .. } => json!({
+            "kind": "operator",
+            "operator": operator,
+            "role": role.as_str(),
+        }),
+    }
+}
+
+fn audit_request(
+    ctx: &Ctx,
+    credential: &crate::operator_auth::Credential,
+    method: &str,
+    path: &str,
+    result: &str,
+    status: u16,
+) {
+    audit_line(
+        ctx,
+        audit_actor(ctx, credential),
+        "api.request",
+        result,
+        &format!("{method} {path}"),
+        &format!("HTTP {status}"),
+    );
+}
+
+/// Append one audit line for an event this module produces. Never holds a password, a token or a
+/// key: callers pass names, routes and outcomes only.
+fn audit_line(ctx: &Ctx, actor: Value, action: &str, result: &str, resource: &str, detail: &str) {
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return;
+    };
+    let line = json!({
+        "audit_version": 2,
+        "ts": unix_now(),
+        "actor": actor,
+        "action": action,
+        "target": {
+            "node": ctx.config.as_ref().map(|c| c.ids().0),
+            "instance": ctx.instance.as_deref(),
+        },
+        "resource": resource,
+        "result": result,
+        "sha256": "",
+        "detail": detail,
+        "receipt_id": null,
+    });
+    let _ = append_audit(dir, &line);
+}
+
+#[derive(serde::Deserialize)]
+struct LoginBody {
+    operator: String,
+    password: String,
+}
+
+/// `POST /v1/auth/login`: one answer for an unknown account, a wrong password and a disabled
+/// account, so a caller cannot learn which accounts exist.
+fn login_route(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
+    let Ok(request) = serde_json::from_slice::<LoginBody>(body) else {
+        return (422, json!({"error": "invalid login request"}));
+    };
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return (
+            503,
+            json!({"error": "operator accounts need a state directory"}),
+        );
+    };
+    let named =
+        crate::operator_auth::valid_name(&request.operator).then(|| request.operator.clone());
+    match crate::operator_auth::login(dir, &request.operator, &request.password, unix_now()) {
+        Ok(login) => {
+            audit_line(
+                ctx,
+                json!({"kind": "operator", "operator": login.operator, "role": login.role.as_str()}),
+                "auth.login",
+                "accepted",
+                "operator_account",
+                "",
+            );
+            (
+                200,
+                json!({
+                    "kind": "operator_session",
+                    "session": login.token,
+                    "operator": login.operator,
+                    "role": login.role.as_str(),
+                    "expires_unix": login.expires_unix,
+                }),
+            )
+        }
+        Err(crate::operator_auth::LoginError::Locked { retry_after_s }) => {
+            audit_line(
+                ctx,
+                json!({"kind": "anonymous"}),
+                "auth.login",
+                "locked",
+                "operator_account",
+                &format!("retry after {retry_after_s} s"),
+            );
+            (
+                429,
+                json!({"error": "too many failed attempts", "retry_after_s": retry_after_s}),
+            )
+        }
+        Err(crate::operator_auth::LoginError::Refused) => {
+            audit_line(
+                ctx,
+                json!({"kind": "anonymous"}),
+                "auth.login",
+                "rejected",
+                "operator_account",
+                named.as_deref().unwrap_or("invalid operator name"),
+            );
+            (401, json!({"error": "invalid credentials"}))
+        }
+        Err(crate::operator_auth::LoginError::Unavailable) => {
+            (500, json!({"error": "operator store unavailable"}))
+        }
+    }
+}
+
+fn presented_token(head: &str) -> &str {
+    header(head, "authorization")
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+}
+
+/// `POST /v1/auth/logout`: revoke the session that made this request. The agent token is not a
+/// session and has nothing to revoke.
+fn logout_route(
+    method: &str,
+    head: &str,
+    ctx: &Ctx,
+    credential: &crate::operator_auth::Credential,
+) -> (u16, Value) {
+    if method != "POST" {
+        return (405, json!({"error": "method not allowed"}));
+    }
+    if credential.operator().is_none() {
+        return (400, json!({"error": "the agent token is not a session"}));
+    }
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return (
+            503,
+            json!({"error": "operator accounts need a state directory"}),
+        );
+    };
+    let revoked = crate::operator_auth::logout(dir, presented_token(head), unix_now());
+    if revoked {
+        audit_line(
+            ctx,
+            audit_actor(ctx, credential),
+            "auth.logout",
+            "accepted",
+            "operator_session",
+            "",
+        );
+    }
+    (200, json!({"revoked": revoked}))
+}
+
+/// `POST /v1/auth/renew`: rotate the session secret and extend the expiry within the hard limit.
+fn renew_route(
+    method: &str,
+    head: &str,
+    ctx: &Ctx,
+    credential: &crate::operator_auth::Credential,
+) -> (u16, Value) {
+    if method != "POST" {
+        return (405, json!({"error": "method not allowed"}));
+    }
+    if credential.operator().is_none() {
+        return (400, json!({"error": "the agent token is not a session"}));
+    }
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return (
+            503,
+            json!({"error": "operator accounts need a state directory"}),
+        );
+    };
+    match crate::operator_auth::renew(dir, presented_token(head), unix_now()) {
+        Ok(login) => {
+            audit_line(
+                ctx,
+                audit_actor(ctx, credential),
+                "auth.renew",
+                "accepted",
+                "operator_session",
+                "",
+            );
+            (
+                200,
+                json!({
+                    "kind": "operator_session",
+                    "session": login.token,
+                    "operator": login.operator,
+                    "role": login.role.as_str(),
+                    "expires_unix": login.expires_unix,
+                }),
+            )
+        }
+        Err(reason) => (
+            401,
+            json!({"error": "unauthorized", "reason": reason.as_str()}),
+        ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct NewOperatorBody {
+    operator: String,
+    role: String,
+    password: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RoleBody {
+    operator: String,
+    role: String,
+}
+
+#[derive(serde::Deserialize)]
+struct DisableBody {
+    operator: String,
+    disabled: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RevokeBody {
+    operator: String,
+}
+
+/// Store errors become a status: unknown account, a refused rule, or a store that cannot be
+/// written. The message is a fixed phrase from the module, never client text.
+fn operator_store_error(message: &str) -> (u16, Value) {
+    let status = if message.contains("unknown operator") {
+        404
+    } else if message.starts_with("cannot write") {
+        500
+    } else {
+        409
+    };
+    (status, json!({"error": message}))
+}
+
+/// `/v1/operators*` (owner only): create an account, change a role, disable an account, or revoke
+/// its sessions. Every accepted change is written to the audit log with the acting operator.
+fn operators_route(
+    method: &str,
+    path: &str,
+    body: &[u8],
+    ctx: &Ctx,
+    credential: &crate::operator_auth::Credential,
+) -> (u16, Value) {
+    use crate::operator_auth::{self, Role};
+    let Some(dir) = ctx.state_dir.as_deref() else {
+        return (
+            503,
+            json!({"error": "operator accounts need a state directory"}),
+        );
+    };
+    let now = unix_now();
+    match (method, path) {
+        ("GET", "/v1/operators") => operator_auth::list_json(dir, now),
+        ("POST", "/v1/operators") => {
+            let Ok(request) = serde_json::from_slice::<NewOperatorBody>(body) else {
+                return (422, json!({"error": "invalid operator request"}));
+            };
+            let Some(role) = Role::parse(&request.role) else {
+                return (422, json!({"error": "unknown role"}));
+            };
+            match operator_auth::create_operator(
+                dir,
+                &request.operator,
+                role,
+                &request.password,
+                now,
+            ) {
+                Ok(()) => {
+                    audit_line(
+                        ctx,
+                        audit_actor(ctx, credential),
+                        "operator.create",
+                        "accepted",
+                        &format!("operator:{}", request.operator),
+                        &format!("role {}", role.as_str()),
+                    );
+                    (
+                        201,
+                        json!({
+                            "created": true,
+                            "operator": request.operator,
+                            "role": role.as_str(),
+                        }),
+                    )
+                }
+                Err(message) => operator_store_error(message),
+            }
+        }
+        ("POST", "/v1/operators/role") => {
+            let Ok(request) = serde_json::from_slice::<RoleBody>(body) else {
+                return (422, json!({"error": "invalid role request"}));
+            };
+            let Some(role) = Role::parse(&request.role) else {
+                return (422, json!({"error": "unknown role"}));
+            };
+            match operator_auth::set_role(dir, &request.operator, role, now) {
+                Ok(role) => {
+                    audit_line(
+                        ctx,
+                        audit_actor(ctx, credential),
+                        "operator.role",
+                        "accepted",
+                        &format!("operator:{}", request.operator),
+                        &format!("role {}", role.as_str()),
+                    );
+                    (
+                        200,
+                        json!({"operator": request.operator, "role": role.as_str()}),
+                    )
+                }
+                Err(message) => operator_store_error(message),
+            }
+        }
+        ("POST", "/v1/operators/disable") => {
+            let Ok(request) = serde_json::from_slice::<DisableBody>(body) else {
+                return (422, json!({"error": "invalid account request"}));
+            };
+            match operator_auth::set_disabled(dir, &request.operator, request.disabled, now) {
+                Ok(()) => {
+                    audit_line(
+                        ctx,
+                        audit_actor(ctx, credential),
+                        "operator.disable",
+                        "accepted",
+                        &format!("operator:{}", request.operator),
+                        if request.disabled {
+                            "disabled"
+                        } else {
+                            "enabled"
+                        },
+                    );
+                    (
+                        200,
+                        json!({"operator": request.operator, "disabled": request.disabled}),
+                    )
+                }
+                Err(message) => operator_store_error(message),
+            }
+        }
+        ("POST", "/v1/operators/revoke") => {
+            let Ok(request) = serde_json::from_slice::<RevokeBody>(body) else {
+                return (422, json!({"error": "invalid revoke request"}));
+            };
+            let revoked = operator_auth::revoke_sessions(dir, &request.operator, now);
+            audit_line(
+                ctx,
+                audit_actor(ctx, credential),
+                "operator.revoke",
+                "accepted",
+                &format!("operator:{}", request.operator),
+                &format!("{revoked} session(s) revoked"),
+            );
+            (
+                200,
+                json!({"operator": request.operator, "revoked_sessions": revoked}),
+            )
+        }
+        _ => (404, json!({"error": "not found"})),
+    }
+}
+
+/// A request that passed authentication, on its way to its handler.
+async fn dispatch(method: &str, path: &str, query: &str, body: &[u8], ctx: &Ctx) -> (u16, Value) {
+    // ADR-0060 decision 4: the durable operation ledger works in setup mode too, so a client can
+    // still read the result of the last operation after a failed install.
+    if path == "/v1/operations" || path.starts_with("/v1/operations/") {
+        return operations_route(method, path, query, ctx);
     }
     let Some(config) = ctx.config.as_ref() else {
         return setup_mode_route(method, path, body, ctx).await;
@@ -2817,6 +3299,13 @@ async fn tunnel_lifecycle(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
             json!({"error": "idempotency_key must be 8-64 characters of A-Z a-z 0-9 - _"}),
         );
     }
+    let operation = crate::operations::begin(
+        state_dir,
+        "tunnel.lifecycle",
+        Some(&name),
+        Some(&req.idempotency_key),
+        unix_now(),
+    );
     let _guard = ctx.lock.lock().await;
     let receipts_dir = state_dir.join("receipts");
     let (units, dir, stage, key) = (
@@ -2853,6 +3342,23 @@ async fn tunnel_lifecycle(ctx: &Ctx, body: &[u8]) -> (u16, Value) {
                 receipt_id: receipt["id"].as_str(),
             },
         );
+    }
+    if let Some(started) = operation {
+        if !started.replayed {
+            let state = if (200..300).contains(&code) {
+                crate::operations::State::Succeeded
+            } else {
+                crate::operations::State::Failed
+            };
+            crate::operations::finish(
+                state_dir,
+                &started.operation.id,
+                state,
+                Some(json!({"http_status": code, "receipt": &receipt})),
+                receipt["result"].as_str().or(receipt["error"].as_str()),
+                unix_now(),
+            );
+        }
     }
     (code, receipt)
 }
@@ -2945,6 +3451,17 @@ async fn tunnel_manage(ctx: &Ctx, body: &[u8], remove: bool) -> (u16, Value) {
     if let Some(old) = crate::apply::replay_key(&receipts, &key, &digest) {
         return old;
     }
+    let operation = crate::operations::begin(
+        state_dir,
+        if remove {
+            "tunnel.remove"
+        } else {
+            "tunnel.edit"
+        },
+        Some(&name),
+        Some(&key),
+        unix_now(),
+    );
     let helper_req = crate::tunnel_helper::Request {
         op,
         key: key.clone(),
@@ -2990,7 +3507,25 @@ async fn tunnel_manage(ctx: &Ctx, body: &[u8], remove: bool) -> (u16, Value) {
             receipt_id: receipt["id"].as_str(),
         },
     );
-    (crate::apply::result_code(&receipt), receipt)
+    let code = crate::apply::result_code(&receipt);
+    if let Some(started) = operation {
+        if !started.replayed {
+            let state = if (200..300).contains(&code) {
+                crate::operations::State::Succeeded
+            } else {
+                crate::operations::State::Failed
+            };
+            crate::operations::finish(
+                state_dir,
+                &started.operation.id,
+                state,
+                Some(json!({"http_status": code, "receipt": &receipt})),
+                receipt["result"].as_str().or(receipt["error"].as_str()),
+                unix_now(),
+            );
+        }
+    }
+    (code, receipt)
 }
 
 #[derive(serde::Deserialize)]
@@ -4019,16 +4554,6 @@ fn audit(dir: &Path, ctx: &Ctx, e: AuditEvent<'_>) -> Result<()> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let path = dir.join(AUDIT_FILE);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= AUDIT_MAX_BYTES) {
-        // Bounded growth: keep one previous generation (SA-08). Rename is atomic.
-        std::fs::rename(&path, dir.join(AUDIT_ROTATED))?;
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)?;
     let line = json!({
         "audit_version": 2,
         "ts": ts,
@@ -4044,6 +4569,22 @@ fn audit(dir: &Path, ctx: &Ctx, e: AuditEvent<'_>) -> Result<()> {
         "detail": e.detail,
         "receipt_id": e.receipt_id,
     });
+    append_audit(dir, &line)
+}
+
+/// Append one line, rotating a full file first (SA-08). Rename is atomic, so a reader never sees a
+/// half-written generation.
+fn append_audit(dir: &Path, line: &Value) -> Result<()> {
+    let path = dir.join(AUDIT_FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= AUDIT_MAX_BYTES) {
+        // Bounded growth: keep one previous generation.
+        std::fs::rename(&path, dir.join(AUDIT_ROTATED))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)?;
     writeln!(file, "{line}")?;
     file.sync_data()?;
     Ok(())
@@ -4805,6 +5346,38 @@ fn fleet_enroll_route(ctx: &Ctx, op: &str, body: &[u8]) -> (u16, Value) {
 /// freshness. A node that is Stale or Never shows every measured field as `unknown`, never
 /// its last value. Tunnel state, Integrity and Health stay separate. The hub's own verified
 /// release notice is the only source of "latest" (ADR-0053 section 2).
+/// `GET /v1/operations` and `GET /v1/operations/{id}`: the node's own operation ledger.
+///
+/// The work is recorded here, not in the client, so closing the app or the browser does not lose
+/// the outcome (ADR-0060 decision 4). A missing state directory answers 404; it never invents
+/// records.
+fn operations_route(method: &str, path: &str, query: &str, ctx: &Ctx) -> (u16, Value) {
+    if method != "GET" {
+        return (405, json!({"error": "method not allowed"}));
+    }
+    let Some(dir) = ctx.state_dir.as_ref() else {
+        return (
+            404,
+            json!({"error": "operations are disabled; the agent has no state directory"}),
+        );
+    };
+    if path == "/v1/operations" {
+        if query.is_empty() {
+            return crate::operations::list_json(dir, 50, unix_now());
+        }
+        let filter = match crate::operations::parse_query(query) {
+            Ok(filter) => filter,
+            Err(error) => return (400, json!({"error": error})),
+        };
+        return crate::operations::list_filtered(dir, &filter, unix_now());
+    }
+    let id = path.trim_start_matches("/v1/operations/");
+    if id.contains('/') {
+        return (404, json!({"error": "not found"}));
+    }
+    crate::operations::get_json(dir, id, unix_now())
+}
+
 fn fleet_nodes(ctx: &Ctx) -> Value {
     use crate::fleet::Freshness;
     let now = unix_now();
@@ -7380,6 +7953,370 @@ mod tests {
     async fn get_json(ctx: &Ctx, path: &str) -> (u16, Value) {
         let head = format!("GET {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
         route(&head, b"", ctx).await
+    }
+
+    #[tokio::test]
+    async fn operations_routes_need_the_token_and_the_state_directory() {
+        let dir = std::env::temp_dir().join(format!("baft-agent-ops-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = Ctx::new(sample(), TOKEN.into(), None);
+        ctx.state_dir = Some(dir.clone());
+        let started =
+            crate::operations::begin(&dir, "tunnel.lifecycle", Some("edge"), None, 5).unwrap();
+        crate::operations::finish(
+            &dir,
+            &started.operation.id,
+            crate::operations::State::Succeeded,
+            Some(json!({"result": "started"})),
+            None,
+            6,
+        );
+        let (code, body) = get_json(&ctx, "/v1/operations").await;
+        assert_eq!(code, 200);
+        assert_eq!(body["operations"][0]["state"], "succeeded");
+        let (code, body) =
+            get_json(&ctx, &format!("/v1/operations/{}", started.operation.id)).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["result"]["result"], "started");
+        assert_eq!(get_json(&ctx, "/v1/operations/0000ffff").await.0, 404);
+        assert_eq!(get_json(&ctx, "/v1/operations/not/an/id").await.0, 404);
+        let head = "GET /v1/operations HTTP/1.1\r\nAuthorization: Bearer wrong\r\n\r\n";
+        assert_eq!(route(head, b"", &ctx).await.0, 401);
+        let head = format!("POST /v1/operations HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n");
+        assert_eq!(route(&head, b"{}", &ctx).await.0, 405);
+        let mut bare = Ctx::new(sample(), TOKEN.into(), None);
+        bare.state_dir = None;
+        assert_eq!(get_json(&bare, "/v1/operations").await.0, 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ---- operator sessions and roles (ADR-0061) ----
+
+    const PASSWORD: &str = "correct horse battery";
+
+    fn auth_state(tag: &str) -> (PathBuf, Ctx) {
+        let dir =
+            std::env::temp_dir().join(format!("baft-authz-{tag}-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx::new(sample(), TOKEN.into(), Some(dir.clone()));
+        (dir, ctx)
+    }
+
+    async fn send(ctx: &Ctx, method: &str, target: &str, token: &str, body: &str) -> (u16, Value) {
+        let head = format!("{method} {target} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n");
+        route(&head, body.as_bytes(), ctx).await
+    }
+
+    async fn login_as(ctx: &Ctx, operator: &str, password: &str) -> (u16, Value) {
+        let body = json!({"operator": operator, "password": password}).to_string();
+        send(ctx, "POST", "/v1/auth/login", "", &body).await
+    }
+
+    fn session_of(body: &Value) -> String {
+        body["session"]
+            .as_str()
+            .expect("a session token")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn operator_sessions_are_limited_by_role_and_audited() {
+        use crate::operator_auth::{Role, create_test_account};
+        let (dir, ctx) = auth_state("roles");
+        for (name, role) in [
+            ("owner", Role::Owner),
+            ("view", Role::Viewer),
+            ("admin", Role::Administrator),
+        ] {
+            create_test_account(&dir, name, role, PASSWORD).unwrap();
+        }
+
+        let (code, body) = login_as(&ctx, "view", PASSWORD).await;
+        assert_eq!(code, 200);
+        let viewer = session_of(&body);
+        assert!(viewer.starts_with("btops_"));
+        assert_eq!(body["role"], "viewer");
+
+        // Reads are allowed; management, security and accounts are not.
+        assert_eq!(send(&ctx, "GET", "/v1/history", &viewer, "").await.0, 200);
+        let (code, body) = send(&ctx, "POST", "/v1/tunnel/lifecycle", &viewer, "{}").await;
+        assert_eq!(code, 403);
+        assert_eq!(body["required_role"], "administrator");
+        assert_eq!(body["role"], "viewer");
+        assert_eq!(
+            send(&ctx, "POST", "/v1/policy/apply", &viewer, "{}")
+                .await
+                .0,
+            403
+        );
+        assert_eq!(send(&ctx, "GET", "/v1/operators", &viewer, "").await.0, 403);
+        // The refused action did not run: the ledger is still empty.
+        assert_eq!(
+            crate::operations::list_json(&dir, 10, unix_now()).1["total"],
+            0
+        );
+
+        // whoami describes the session and never repeats its secret.
+        let (code, who) = send(&ctx, "GET", "/v1/auth/whoami", &viewer, "").await;
+        assert_eq!(code, 200);
+        assert_eq!(who["kind"], "operator_session");
+        assert_eq!(who["operator"], "view");
+        assert_eq!(who["permissions"], json!(["read"]));
+        assert!(!who.to_string().contains(&viewer));
+
+        // An administrator manages tunnels, but not accounts or security settings.
+        let admin = session_of(&login_as(&ctx, "admin", PASSWORD).await.1);
+        let (code, _) = send(&ctx, "POST", "/v1/tunnel/lifecycle", &admin, "{}").await;
+        assert_ne!(code, 403);
+        assert_ne!(code, 401);
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators", &admin, "{}").await.0,
+            403
+        );
+        assert_eq!(
+            send(&ctx, "POST", "/v1/policy/apply", &admin, "{}").await.0,
+            403
+        );
+
+        // The audit log names the operator and the route, and holds no password or token.
+        let log = std::fs::read_to_string(dir.join(AUDIT_FILE)).unwrap();
+        assert!(log.contains("\"operator\":\"view\""));
+        assert!(log.contains("POST /v1/tunnel/lifecycle"));
+        assert!(log.contains("\"denied\""));
+        assert!(!log.contains(PASSWORD));
+        assert!(!log.contains(&viewer));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn expired_revoked_and_unknown_sessions_are_refused() {
+        let (dir, ctx) = auth_state("sessions");
+        crate::operator_auth::create_test_account(
+            &dir,
+            "view",
+            crate::operator_auth::Role::Viewer,
+            PASSWORD,
+        )
+        .unwrap();
+
+        // Issued long ago: past its lifetime now.
+        let stale = crate::operator_auth::login(&dir, "view", PASSWORD, 1_000).unwrap();
+        let (code, body) = send(&ctx, "GET", "/v1/history", &stale.token, "").await;
+        assert_eq!(code, 401);
+        assert_eq!(body["reason"], "session_expired");
+
+        // Revoked at logout: refused afterwards, and the revocation is audited.
+        let issued = session_of(&login_as(&ctx, "view", PASSWORD).await.1);
+        assert_eq!(send(&ctx, "GET", "/v1/history", &issued, "").await.0, 200);
+        assert_eq!(
+            send(&ctx, "POST", "/v1/auth/logout", &issued, "").await.0,
+            200
+        );
+        let (code, body) = send(&ctx, "GET", "/v1/history", &issued, "").await;
+        assert_eq!(code, 401);
+        assert_eq!(body["reason"], "session_revoked");
+
+        // A well-formed token that was never issued, and plain garbage.
+        let forged = format!("btops_{}_{}", "0".repeat(16), "0".repeat(64));
+        assert_eq!(send(&ctx, "GET", "/v1/history", &forged, "").await.0, 401);
+        assert_eq!(
+            send(&ctx, "GET", "/v1/history", "not-a-token", "").await.0,
+            401
+        );
+        let log = std::fs::read_to_string(dir.join(AUDIT_FILE)).unwrap();
+        assert!(log.contains("auth.logout"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn renewal_rotates_the_session_secret() {
+        let (dir, ctx) = auth_state("renew");
+        crate::operator_auth::create_test_account(
+            &dir,
+            "ops",
+            crate::operator_auth::Role::Operator,
+            PASSWORD,
+        )
+        .unwrap();
+        let issued = session_of(&login_as(&ctx, "ops", PASSWORD).await.1);
+        let (code, body) = send(&ctx, "POST", "/v1/auth/renew", &issued, "").await;
+        assert_eq!(code, 200);
+        let renewed = session_of(&body);
+        assert_ne!(renewed, issued);
+        assert_eq!(body["operator"], "ops");
+        assert_eq!(send(&ctx, "GET", "/v1/history", &issued, "").await.0, 401);
+        assert_eq!(send(&ctx, "GET", "/v1/history", &renewed, "").await.0, 200);
+        // The agent token is not a session, so it has nothing to renew or end.
+        assert_eq!(send(&ctx, "POST", "/v1/auth/renew", TOKEN, "").await.0, 400);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_role_change_and_a_disable_reach_a_live_session() {
+        let (dir, ctx) = auth_state("change");
+        for (name, role) in [
+            ("root", crate::operator_auth::Role::Owner),
+            ("view", crate::operator_auth::Role::Viewer),
+        ] {
+            crate::operator_auth::create_test_account(&dir, name, role, PASSWORD).unwrap();
+        }
+        let viewer = session_of(&login_as(&ctx, "view", PASSWORD).await.1);
+        assert_eq!(
+            send(&ctx, "POST", "/v1/tunnel/lifecycle", &viewer, "{}")
+                .await
+                .0,
+            403
+        );
+        // The role is read from the account on every request: no re-login needed.
+        let change = json!({"operator": "view", "role": "administrator"}).to_string();
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators/role", TOKEN, &change)
+                .await
+                .0,
+            200
+        );
+        assert_ne!(
+            send(&ctx, "POST", "/v1/tunnel/lifecycle", &viewer, "{}")
+                .await
+                .0,
+            403
+        );
+        // Disabling the account ends its sessions at once.
+        let disable = json!({"operator": "view", "disabled": true}).to_string();
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators/disable", TOKEN, &disable)
+                .await
+                .0,
+            200
+        );
+        let (code, body) = send(&ctx, "GET", "/v1/history", &viewer, "").await;
+        assert_eq!(code, 401);
+        assert_eq!(body["reason"], "account_disabled");
+        let log = std::fs::read_to_string(dir.join(AUDIT_FILE)).unwrap();
+        assert!(log.contains("operator.role") && log.contains("operator.disable"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_agent_token_stays_root_and_login_failures_do_not_leak() {
+        let (dir, ctx) = auth_state("root");
+        crate::operator_auth::create_test_account(
+            &dir,
+            "view",
+            crate::operator_auth::Role::Viewer,
+            PASSWORD,
+        )
+        .unwrap();
+        let (code, who) = send(&ctx, "GET", "/v1/auth/whoami", TOKEN, "").await;
+        assert_eq!(code, 200);
+        assert_eq!(who["kind"], "agent_token");
+        assert_eq!(who["role"], "owner");
+        assert_eq!(who["may_approve_privileged"], true);
+
+        // The token keeps full authority, and has no session to end.
+        let create =
+            json!({"operator": "ops", "role": "operator", "password": PASSWORD}).to_string();
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators", TOKEN, &create).await.0,
+            201
+        );
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators", TOKEN, &create).await.0,
+            409,
+            "a duplicate name is refused"
+        );
+        assert_eq!(
+            send(&ctx, "POST", "/v1/auth/logout", TOKEN, "").await.0,
+            400
+        );
+        // The last owner cannot be demoted.
+        let demote = json!({"operator": "ops", "role": "viewer"}).to_string();
+        assert_eq!(
+            send(&ctx, "POST", "/v1/operators/role", TOKEN, &demote)
+                .await
+                .0,
+            200,
+            "ops is not an owner, so this is allowed"
+        );
+
+        // One fixed answer for a wrong password and an unknown account.
+        let (code, body) = login_as(&ctx, "view", "wrong password 1").await;
+        assert_eq!(
+            (code, body["error"].clone()),
+            (401, json!("invalid credentials"))
+        );
+        let (code, body) = login_as(&ctx, "nobody", PASSWORD).await;
+        assert_eq!(
+            (code, body["error"].clone()),
+            (401, json!("invalid credentials"))
+        );
+        let log = std::fs::read_to_string(dir.join(AUDIT_FILE)).unwrap();
+        assert!(log.contains("auth.login") && log.contains("rejected"));
+        assert!(!log.contains("wrong password 1"));
+
+        // Repeated failures lock the account and say for how long.
+        for _ in 0..5 {
+            let _ = login_as(&ctx, "view", "wrong password 1").await;
+        }
+        let (code, body) = login_as(&ctx, "view", "wrong password 1").await;
+        assert_eq!(code, 429);
+        assert!(body["retry_after_s"].as_u64().unwrap() > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn operations_accept_filters_and_refuse_a_bad_query() {
+        let (dir, ctx) = auth_state("opsquery");
+        let started =
+            crate::operations::begin(&dir, "tunnel.lifecycle", Some("edge"), None, 5).unwrap();
+        crate::operations::finish(
+            &dir,
+            &started.operation.id,
+            crate::operations::State::Succeeded,
+            None,
+            Some("start"),
+            7,
+        );
+        let (code, body) = send(
+            &ctx,
+            "GET",
+            "/v1/operations?state=succeeded&limit=5",
+            TOKEN,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["returned"], 1);
+        assert_eq!(body["operations"][0]["duration_s"], 2);
+        let (code, body) = send(&ctx, "GET", "/v1/operations?state=done", TOKEN, "").await;
+        assert_eq!(code, 400);
+        assert_eq!(body["error"], "unknown operation state");
+        assert_eq!(
+            send(&ctx, "GET", "/v1/operations?limit=0", TOKEN, "")
+                .await
+                .0,
+            400
+        );
+        // A viewer session reads the same ledger through the same contract.
+        crate::operator_auth::create_test_account(
+            &dir,
+            "view",
+            crate::operator_auth::Role::Viewer,
+            PASSWORD,
+        )
+        .unwrap();
+        let viewer = session_of(&login_as(&ctx, "view", PASSWORD).await.1);
+        let (code, body) = send(
+            &ctx,
+            "GET",
+            "/v1/operations?kind=tunnel.lifecycle",
+            &viewer,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["total"], 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
