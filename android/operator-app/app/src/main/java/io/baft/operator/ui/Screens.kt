@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -35,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -45,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import io.baft.operator.core.FieldError
 import io.baft.operator.core.HostKeyPin
 import io.baft.operator.core.LocalForwardPlan
@@ -63,6 +67,7 @@ import io.baft.operator.ui.theme.LocalDarkTheme
 import io.baft.operator.ui.theme.Palette
 import io.baft.operator.ui.theme.StatTile
 import java.util.UUID
+import kotlinx.coroutines.delay
 
 @Composable
 private fun scrollScreen(content: @Composable ColumnScope.() -> Unit) {
@@ -780,20 +785,43 @@ fun TerminalScreen(vm: OperatorViewModel) {
 @Composable
 fun LogsScreen(vm: OperatorViewModel) {
     val strings = LocalStrings.current
+    val clipboard = LocalClipboardManager.current
+    val logText = vm.log.asReversed().joinToString("\n")
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
     scrollScreen {
         Header(
             title = strings.tabLogs,
             subtitle = strings.logsBody,
             trailing = {
-                Text(
-                    text = strings.actionClear,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { vm.clearLog() }
-                        .padding(8.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (copied) strings.copied else strings.actionCopy,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (copied) Palette.Mint else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = logText.isNotEmpty()) {
+                                clipboard.setText(AnnotatedString(logText))
+                                copied = true
+                            }
+                            .padding(8.dp),
+                    )
+                    Text(
+                        text = strings.actionClear,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { vm.clearLog() }
+                            .padding(8.dp),
+                    )
+                }
             },
         )
         GlassCard(
@@ -808,12 +836,14 @@ fun LogsScreen(vm: OperatorViewModel) {
                 )
             } else {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(
-                        text = vm.log.asReversed().joinToString("\n"),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = logText,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }

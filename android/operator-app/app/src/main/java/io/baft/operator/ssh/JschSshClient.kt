@@ -70,7 +70,7 @@ private class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRep
     var observedFingerprint: String? = null
         private set
 
-    override fun check(host: String, key: ByteArray): Int {
+    override fun check(host: String?, key: ByteArray): Int {
         observedFingerprint = HostKeyPin.fingerprint(key)
         return when {
             pin == null -> HostKeyRepository.NOT_INCLUDED
@@ -83,15 +83,18 @@ private class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRep
         throw UnsupportedOperationException("host keys are pinned by the operator, not learned")
     }
 
-    override fun remove(host: String, type: String) = Unit
+    override fun remove(host: String?, type: String?) = Unit
 
-    override fun remove(host: String, type: String, key: ByteArray) = Unit
+    override fun remove(host: String?, type: String?, key: ByteArray) = Unit
 
     override fun getKnownHostsRepositoryID(): String = "baft-operator-pin"
 
     override fun getHostKey(): Array<HostKey> = emptyArray()
 
-    override fun getHostKey(host: String, type: String): Array<HostKey> = emptyArray()
+    // JSch asks this repository for known keys before the key exchange
+    // (prefer_known_host_key_types) and passes a null key type for that lookup. The pin holds one
+    // key and no known-hosts list, so the answer is empty, and a null argument must not crash.
+    override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
 }
 
 /** mwiede/JSch client: pinned host key, password and/or public-key auth, one loopback forward. */
