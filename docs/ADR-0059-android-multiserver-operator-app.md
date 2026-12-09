@@ -2,6 +2,8 @@
 
 Status: **Proposed** (2026-12-09). Product direction approved by the owner in the current HQ session; implementation is staged behind this ADR and its security acceptance. This ADR does not authorize a server connection, installation, host mutation, merge, APK publication, or release.
 
+**Update 2026-12-09 — the A0 *library selection* is accepted; A0 acceptance is not complete.** The owner accepted `com.github.mwiede:jsch` as the primary SSH client and SSHJ as the documented fallback, on the evidence in [PR #731](../lab/android-a0/ssh-library-gate/) and §SSH-library evidence below. The device half of A0 (the same cases on an emulator and a physical device, including Ed25519 without Bouncy Castle) is still open, so no Android compatibility is claimed. First app code is [PR #732](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/732).
+
 ## Context
 
 The owner selected an Android application that can manage multiple independent BAFT-TUNNEL servers, install BAFT-TUNNEL over SSH, manage each installed node, and provide a full SSH terminal behind a separate authentication gate.
@@ -23,7 +25,7 @@ Build **BAFT-TUNNEL Mobile** as a native Android application in an isolated `and
 ## Connection and trust model
 
 1. The operator enters the server address, SSH port and login user, then selects or imports an SSH key.
-2. On first connection, the app displays the SSH host-key fingerprint and requires explicit comparison/confirmation through a trusted out-of-band source (for example, the provider console). No trust-on-first-use, silent acceptance, or `StrictHostKeyChecking=no` equivalent is allowed. A changed key blocks the connection until re-verified.
+2. On first connection, the app displays the SSH host-key fingerprint and requires explicit comparison/confirmation through a trusted out-of-band source (for example, the provider console). No trust-on-first-use, silent acceptance, or `StrictHostKeyChecking=no` equivalent is allowed. A changed key blocks the connection until re-verified. The first app implementation is **stricter** than this step: the pin (a `known_hosts` line or an `SHA256:` fingerprint) is entered before the first connection, and the SSH client refuses any key that does not match it, so no key is ever confirmed and then trusted.
 3. SSH authentication uses the selected host-specific key. Passwords and sudo passwords, if supported, are transient inputs only and are never persisted.
 4. After installation, the app opens an SSH local forward bound only to device loopback, mapping a temporary local port to the server's Agent loopback port. It sends the Agent bearer token only inside that SSH-protected channel.
 5. The installed token is `/var/lib/baft-tunnel-agent/token`, owned by `baft-tunnel-agent` with mode `0600`; the operator guide explicitly requires root to read it. A normal SSH login must therefore be treated as unable to read the token. The first implementation may retrieve it only through an explicit, interactive privilege-escalation step (for example, a narrowly scoped `sudo cat` initiated by the operator, with any sudo prompt handled transiently), or let the operator enter/paste the token obtained through a trusted out-of-band path. Never assume passwordless sudo, persist a sudo password, silently grant a new sudo rule, change token ownership/mode, or add a token-disclosure helper without a separate security-reviewed design. The token must not be printed into general terminal history, placed in a URL or command-line argument, or written to logs; capture must be direct to a protected in-memory field and the encrypted per-server vault. If safe capture cannot be guaranteed, keep the server in SSH-only state and report that Agent pairing is incomplete.
@@ -105,7 +107,31 @@ This is a direct, human-operated SSH session. It does not weaken ADR-0053's rule
 
 The first release is an operator tool for multiple independent nodes, not a Fleet control plane. Real-host testing must use an explicitly registered test host and task-specific owner authorization; the existing LAB pair is not implicitly authorized for mobile testing.
 
-## Initial SSH-library evidence (not a selection)
+Where the stages stand on 2026-12-09: A0 has its library selection but not its device half; A1 is delivered in [PR #732](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/732) as a path-filtered `android` CI job (pinned Gradle and SDK, debug build, 34 JVM unit tests, lint, instrumented-test compile) plus a manual `instrumented` job for the device gate; A2 is in progress there — profiles, host-key pinning, Keystore-sealed storage and the loopback forward exist, while the edit path, the changed-key test on a device and the credential-at-rest test outside the JVM are not done; A3-A6 are not started. The minimum API level is `minSdk = 26` **provisionally**, from the library scan, and stays open until A2/A6 run on devices.
+
+## SSH-library evidence and the A0 selection (2026-12-09)
+
+**Decision (owner, 2026-12-09):** `com.github.mwiede:jsch` is the primary SSH client for the app; SSHJ stays the documented fallback. Capability did not decide it — both candidates passed every check the JVM harness could run — weight and transitive dependencies did.
+
+Facts verified for the pinned artifact before it was written into the build:
+
+| item | value | source |
+|---|---|---|
+| version | `2.28.9`, released 2026-12-02 | Maven Central listing; `jsch-2.28.9.jar` downloaded |
+| coordinates | `com.github.mwiede:jsch:2.28.9` | artifact `pom.xml` |
+| archive | 719,007 bytes, 465 entries | downloaded jar |
+| licence | Revised BSD, BSD (`LICENSE.JZlib.txt`), ISC (`LICENSE.jBCrypt.txt`); no copyleft | `pom.xml` `<licenses>` and the licence files |
+| runtime dependencies | none | `pom.xml` |
+| bytecode | Java 8 base (major 52) plus `META-INF/versions/15` entries for Ed25519/EdDSA in one multi-release jar | class-file versions and entry names |
+| Android platform use | 39 references to `java.nio.file`, 16 to `java.time`, none to `java.awt` | constant-pool scan |
+
+**The limit that came with the decision.** Upstream states that `ssh-ed25519` and `ssh-ed448` require Java 15 or Bouncy Castle, `curve25519-sha256`/`curve448-sha512` require Java 11 or Bouncy Castle, and `chacha20-poly1305@openssh.com` requires Bouncy Castle. Android provides neither Java 15 nor Bouncy Castle. The JVM harness (below) ran on JDK 21, which has native Ed25519, so it does **not** prove an Ed25519 handshake on Android. If the device run fails there, the fix is `org.bouncycastle:bcprov-jdk18on` (Bouncy Castle licence), never a weaker algorithm list: `ssh-rsa`/SHA-1 stays disabled.
+
+The harness in [PR #731](../lab/android-a0/ssh-library-gate/) ran both libraries against two in-process Apache MINA SSHD servers over real `ssh-keygen` material and reported 18 PASS, 0 FAIL, 4 N/A: pinned host key accepted, a different key refused, Ed25519 authentication, RSA-SHA2 authentication, bcrypt-encrypted key accepted and a wrong passphrase refused, PTY allocation, loopback forward byte-exact, and forward cleanup. PTY size reporting and live resize are N/A (the MINA server attaches no tty; neither public API was shown to send a window-change in that run). These results are JVM results, not Android results.
+
+The table of source-level evidence that preceded the decision follows. Its SSHJ row names 0.41.2; the harness measured **0.40.0**, so the measured identifier is recorded here and the evidence is not overstated.
+
+## Initial SSH-library evidence (source review, superseded by the selection above)
 
 The following source-level evidence narrows the A0 spike but does not establish Android suitability or select a dependency:
 
@@ -118,7 +144,7 @@ A0 must compare both on the same emulator and physical device, using the same te
 
 ## Open decisions before implementation
 
-1. Select and audit an Android-compatible SSH library after testing host-key pinning, Ed25519/RSA/ECDSA key compatibility, keyboard-interactive/sudo behavior, PTY, and local port forwarding.
+1. ~~Select and audit an Android-compatible SSH library~~ **Selected 2026-12-09:** mwiede/JSch 2.28.9, SSHJ fallback (see §SSH-library evidence). Still open under A0: the same cases on an emulator and a physical device, including Ed25519 without Bouncy Castle, D8/R8 handling of the multi-release jar, and PTY resize/close.
 2. Set the minimum Android API level based on the selected SSH and Keystore implementation; do not claim arbitrary imported keys are hardware-backed.
 3. Define a safe, fixed way to retrieve the existing Agent token for users whose SSH account requires interactive sudo, without persisting the sudo password.
 4. Validate the exact release bundle and installer flow for both internet-reachable and restricted-connectivity servers.
