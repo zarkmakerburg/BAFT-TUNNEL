@@ -14,6 +14,14 @@ on:
       - 'android/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:
+    # The `android` job always runs on a manual dispatch and builds an installable debug APK.
+    # The device gate (`instrumented`) runs only when `device_tests` is true, because a dispatch
+    # without a device runner would otherwise queue a job that never starts.
+    inputs:
+      device_tests:
+        description: 'Run the instrumented tests on the self-hosted android-device runner'
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -71,6 +79,26 @@ jobs:
       - name: Build the debug APK
         working-directory: android/operator-app
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: Prove the debug APK is signed
+        working-directory: android/operator-app
+        run: |
+          set -eu
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          stat -c '%s bytes  %n' "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
+      - name: Upload the debug APK
+        # A test build for the owner. No release and no release key: the debug keystore signs it, so
+        # it installs directly with `adb install` or a tap, and it is not publishable.
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        with:
+          name: baft-operator-debug-apk
+          path: |
+            android/operator-app/app/build/outputs/apk/debug/app-debug.apk
+            android/operator-app/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: JVM unit tests
         working-directory: android/operator-app
         run: ./gradlew --no-daemon :app:testDebugUnitTest
@@ -93,7 +121,7 @@ jobs:
     # Gate A2: the same code on an emulator and on at least one real device. It runs only by hand
     # on a runner that has that device, because a hosted runner has no emulator. A green run here
     # names the device and the API level in the PR; until then no Android compatibility is claimed.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.device_tests
     runs-on: [self-hosted, android-device]
     timeout-minutes: 45
     steps:
