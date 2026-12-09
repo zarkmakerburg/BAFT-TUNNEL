@@ -46,8 +46,10 @@ package-installed binary; it writes
 
 The one-line install commands in `README.md` and both quickstarts pin `scripts/quick-install.sh` to a
 release tag. The `lab-config` check runs `scripts/check-install-pins.sh`, which fails when a pinned tag
-is missing from the remote or has no published release, and warns when a newer version tag exists. It
-refreshes nothing by itself: bump the pin in the three documents when a release changes the installer.
+is missing from the remote or has no published release. It retries a transient network error and then
+reports a warning instead of failing the job. It also warns when a newer tag **has a published release**;
+a tag without one, such as the burned `v0.6.0`, does not count. It refreshes nothing by itself: bump the
+pin in the three documents when a release changes the installer.
 
 The release body is the curated file `docs/RELEASE_NOTES_<version>.md`, where `<version>` is the tag
 without its leading `v`; a prerelease tag falls back to the base version's file (so `v0.6.0-rc.1`
