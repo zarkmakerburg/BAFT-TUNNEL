@@ -101,6 +101,17 @@ This is a direct, human-operated SSH session. It does not weaken ADR-0053's rule
 
 The first release is an operator tool for multiple independent nodes, not a Fleet control plane. Real-host testing must use an explicitly registered test host and task-specific owner authorization; the existing LAB pair is not implicitly authorized for mobile testing.
 
+## Initial SSH-library evidence (not a selection)
+
+The following source-level evidence narrows the A0 spike but does not establish Android suitability or select a dependency:
+
+| Candidate | Verified upstream evidence | Android-specific risks / unknowns |
+|---|---|---|
+| SSHJ 0.41.2 | Upstream README at tag `v0.41.2` states Java 8+; lists local/remote port forwarding and supported host/user key families including Ed25519 and RSA-SHA2; project license is Apache-2.0. Release `v0.41.2` was published 2026-10-12. | Android Ed25519 issue #1032 (opened 2026-02-18, closed 2026-02-20) was resolved by the reporter correcting their app's Bouncy Castle provider registration, not by evidence that every Android/Conscrypt combination works. Must test provider order and key encoding on supported Android versions. Interactive PTY, keyboard-interactive and local-forward lifecycle must be proven in the prototype. |
+| mwiede/JSch 2.28.9 | Upstream release `jsch-2.28.9` was published 2026-12-02; changelog includes negotiated host-key algorithm enforcement and revoked/wildcard known_hosts handling. Its POM configures Java 8 base bytecode and a multi-release JAR, but the project build selects a JDK 25 toolchain. | The inspected release metadata does not establish Android runtime support. Multi-release class loading, Android D8/R8 behavior, optional native/JNA dependencies, crypto-provider behavior, and PTY/forwarding behavior need an Android build/device spike. JDK 25 is an upstream build-toolchain requirement, not proof that Android runtime requires Java 25. |
+
+A0 must compare both on the same emulator and physical device, using the same test SSH server and fixtures. Required cases include pinned host-key SHA-256 verification, changed/revoked host-key refusal, Ed25519 and RSA-SHA2 authentication, encrypted OpenSSH private keys, keyboard-interactive/sudo prompts, PTY resize/close, loopback-only local forwarding, cancellation, app background/lock teardown, and log/secret redaction. Include license and transitive dependency/SBOM review. Keep the library choice open until all required cases pass on the selected minimum Android API.
+
 ## Open decisions before implementation
 
 1. Select and audit an Android-compatible SSH library after testing host-key pinning, Ed25519/RSA/ECDSA key compatibility, keyboard-interactive/sudo behavior, PTY, and local port forwarding.
