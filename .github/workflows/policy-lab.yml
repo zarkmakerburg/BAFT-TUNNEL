@@ -157,7 +157,7 @@ jobs:
             echo "LAB evidence for this path and window only; mechanism arms are not profile triples; every row appears once per engine, and a noise-tcp row is compared against its tcp-tls twin in the same run; UDP has no arm here and stays NOT TESTED."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         if: always()
         with:
           name: policy-lab-evidence-${{ github.run_id }}

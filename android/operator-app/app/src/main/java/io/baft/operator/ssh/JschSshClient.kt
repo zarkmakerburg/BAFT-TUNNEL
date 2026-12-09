@@ -17,6 +17,14 @@ import java.util.Base64
 
 class SshFailure(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/**
+ * Thrown when the server key is not pinned yet. Nothing was authenticated: the handshake stopped
+ * after the key exchange. The caller shows [fingerprint] to the operator and pins it only after an
+ * explicit confirmation.
+ */
+class HostKeyNotPinned(val fingerprint: String) :
+    Exception("the server host key is not pinned yet: $fingerprint")
+
 /** Holds the live SSH session and its loopback forward to the Agent. */
 class SshConnection internal constructor(
     private val session: Session,
@@ -54,29 +62,42 @@ class ShellChannel(private val channel: ChannelShell) {
 }
 
 /**
- * Fails the handshake unless the server key matches the operator's pin. There is no
- * trust-on-first-use branch and no way to add a key to the repository at runtime.
+ * Accepts the handshake only for the exact pinned key. With no pin the handshake is refused and
+ * the observed fingerprint is recorded, so the operator can verify it. There is no branch that
+ * learns a key and connects in the same step.
  */
-private class PinnedHostKeyRepository(private val pin: HostKeyPin) : HostKeyRepository {
-    override fun check(host: String, key: ByteArray): Int =
-        if (pin.accepts(key)) HostKeyRepository.OK else HostKeyRepository.CHANGED
+internal class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRepository {
+    var observedFingerprint: String? = null
+        private set
+
+    override fun check(host: String?, key: ByteArray): Int {
+        observedFingerprint = HostKeyPin.fingerprint(key)
+        return when {
+            pin == null -> HostKeyRepository.NOT_INCLUDED
+            pin.accepts(key) -> HostKeyRepository.OK
+            else -> HostKeyRepository.CHANGED
+        }
+    }
 
     override fun add(hostkey: HostKey, ui: UserInfo?) {
         throw UnsupportedOperationException("host keys are pinned by the operator, not learned")
     }
 
-    override fun remove(host: String, type: String) = Unit
+    override fun remove(host: String?, type: String?) = Unit
 
-    override fun remove(host: String, type: String, key: ByteArray) = Unit
+    override fun remove(host: String?, type: String?, key: ByteArray) = Unit
 
     override fun getKnownHostsRepositoryID(): String = "baft-operator-pin"
 
     override fun getHostKey(): Array<HostKey> = emptyArray()
 
-    override fun getHostKey(host: String, type: String): Array<HostKey> = emptyArray()
+    // JSch asks this repository for known keys before the key exchange
+    // (prefer_known_host_key_types) and passes a null key type for that lookup. The pin holds one
+    // key and no known-hosts list, so the answer is empty, and a null argument must not crash.
+    override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
 }
 
-/** mwiede/JSch client: pinned host key, public-key auth only, one loopback forward. */
+/** mwiede/JSch client: pinned host key, password and/or public-key auth, one loopback forward. */
 class JschSshClient(private val connectTimeoutMs: Int = 20_000) {
 
     fun connect(profile: ServerProfile, log: (String) -> Unit = {}): SshConnection {
@@ -86,22 +107,43 @@ class JschSshClient(private val connectTimeoutMs: Int = 20_000) {
         }
 
         val jsch = JSch()
-        jsch.hostKeyRepository = PinnedHostKeyRepository(profile.hostKeyPin)
+        val repository = PinnedHostKeyRepository(profile.hostKeyPin)
+        jsch.hostKeyRepository = repository
 
         val session = jsch.getSession(profile.user, profile.host, profile.sshPort)
         session.setConfig("StrictHostKeyChecking", "yes")
-        session.setConfig("PreferredAuthentications", "publickey")
-        session.setConfig("PubkeyAcceptedAlgorithms", "ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ecdsa-sha2-nistp256")
-        session.setConfig("server_host_key", "ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ecdsa-sha2-nistp256")
+        session.setConfig(
+            "PreferredAuthentications",
+            if (profile.usesKey) "publickey,password" else "password",
+        )
+        if (profile.usesKey) {
+            session.setConfig(
+                "PubkeyAcceptedAlgorithms",
+                "ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ecdsa-sha2-nistp256",
+            )
+        }
+        session.setConfig(
+            "server_host_key",
+            "ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ecdsa-sha2-nistp256",
+        )
 
         try {
-            val privateKeyBytes: ByteArray = profile.privateKeyPem.toByteArray(Charsets.UTF_8)
-            val passphraseBytes: ByteArray? = profile.passphrase?.toByteArray(Charsets.UTF_8)
-            // The public half is derived from the private key by JSch.
-            jsch.addIdentity("baft-operator", privateKeyBytes, null as ByteArray?, passphraseBytes)
+            if (profile.usesPassword) {
+                session.setPassword(profile.password!!.toByteArray(Charsets.UTF_8))
+            }
+            if (profile.usesKey) {
+                val privateKeyBytes: ByteArray = profile.privateKeyPem.toByteArray(Charsets.UTF_8)
+                val passphraseBytes: ByteArray? = profile.passphrase?.toByteArray(Charsets.UTF_8)
+                // The public half is derived from the private key by JSch.
+                jsch.addIdentity("baft-operator", privateKeyBytes, null as ByteArray?, passphraseBytes)
+            }
             session.connect(connectTimeoutMs)
         } catch (error: JSchException) {
             session.disconnect()
+            val observed = repository.observedFingerprint
+            if (profile.hostKeyPin == null && observed != null) {
+                throw HostKeyNotPinned(observed)
+            }
             throw SshFailure("SSH connection refused: ${Redaction.line(error.message.orEmpty())}", error)
         }
 
@@ -112,7 +154,8 @@ class JschSshClient(private val connectTimeoutMs: Int = 20_000) {
         val observedBlob = observedKey?.let { hostKey ->
             runCatching { Base64.getDecoder().decode(hostKey.key) }.getOrNull()
         }
-        if (observedBlob == null || !profile.hostKeyPin.accepts(observedBlob)) {
+        val pin = profile.hostKeyPin
+        if (pin == null || observedBlob == null || !pin.accepts(observedBlob)) {
             session.disconnect()
             throw SshFailure("the server host key does not match the stored pin")
         }
@@ -129,8 +172,8 @@ class JschSshClient(private val connectTimeoutMs: Int = 20_000) {
             throw SshFailure("local forward refused: ${Redaction.line(error.message.orEmpty())}", error)
         }
 
-        log("SSH session established; host key ${profile.hostKeyPin.display}")
+        log("SSH session established; host key ${pin.display}")
         log("forward ${plan.bindHost}:$localPort -> ${plan.targetHost}:${plan.targetPort}")
-        return SshConnection(session, localPort, profile.hostKeyPin.display)
+        return SshConnection(session, localPort, pin.display)
     }
 }
