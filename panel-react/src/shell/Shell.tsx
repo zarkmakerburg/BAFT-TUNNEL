@@ -15,12 +15,15 @@ import { Diagnostics } from '../pages/Diagnostics';
 import { Activity } from '../pages/Activity';
 import { AgentPage } from '../pages/Agent';
 import { Fleet } from '../pages/Fleet';
+import { Operations } from '../pages/Operations';
+import { Operators } from '../pages/Operators';
 import { Settings } from '../pages/Settings';
 import { NotificationList } from '../pages/parts';
 
 const PAGES: Record<Route['id'], () => ReactNode> = {
   overview: () => <Overview />, tunnels: () => <Tunnels />, servers: () => <Servers />, fleet: () => <Fleet />, monitoring: () => <Monitoring />,
-  setup: () => <Setup />, diagnostics: () => <Diagnostics />, activity: () => <Activity />, agent: () => <AgentPage />, settings: () => <Settings />,
+  operations: () => <Operations />,
+  setup: () => <Setup />, diagnostics: () => <Diagnostics />, activity: () => <Activity />, agent: () => <AgentPage />, operators: () => <Operators />, settings: () => <Settings />,
 };
 
 class Boundary extends Component<{ label: string; retry: string; children: ReactNode }, { failed: boolean }> {
@@ -45,7 +48,7 @@ function useHash(): string {
 }
 
 export function Shell() {
-  const { t, lang, theme, setTheme, nav, setNav, signOut } = useApp();
+  const { t, lang, theme, setTheme, nav, setNav, signOut, identity, role, can, renew } = useApp();
   const route = routeFromHash(useHash());
   const feed = useFeed(route.needs);
   const [overlay, setOverlay] = useState<null | 'notif' | 'palette' | 'drawer'>(null);
@@ -76,7 +79,9 @@ export function Shell() {
   }, [nav, setNav]);
 
   const navTree = (close?: () => void) => GROUPS.map((g) => {
-    const items = ROUTES.filter((r) => r.group === g);
+    // A page a role cannot open is not listed. The Agent still refuses it on the server.
+    const items = ROUTES.filter((r) => r.group === g && can(r.role ?? 'viewer'));
+    if (items.length === 0) return null;
     return (
       <div className="nav-group" key={g}>
         <div className="nav-h">{t('nav.g.' + g)}</div>
@@ -93,7 +98,7 @@ export function Shell() {
     );
   });
 
-  const cmdItems = ROUTES.filter((r) => t('nav.' + r.id).toLowerCase().includes(q.trim().toLowerCase()));
+  const cmdItems = ROUTES.filter((r) => can(r.role ?? 'viewer') && t('nav.' + r.id).toLowerCase().includes(q.trim().toLowerCase()));
   const body = (): ReactNode => {
     if (feed.loading || !d) return d === null && !feed.loading ? unreachable() : <Skeleton />;
     if (!s) return unreachable();
@@ -101,6 +106,9 @@ export function Shell() {
       return <Banner kind="info" title={t('setup.pending.title')}><p>{t('setup.pending.body', { inst: s.instance ?? '' })}</p><a className="btn primary" href="#/setup">{t('nav.setup')}</a></Banner>;
     }
     const bad = Object.entries(d.meta).filter(([k, v]) => v === 'error' && k !== 'status').map(([k]) => t('ui.src.' + k));
+    if (route.role && !can(route.role)) {
+      return <Banner kind="bad" title={t('auth.err.forbidden')}><p>{t('ui.forbidden.role', { r: t('role.' + route.role) })}</p></Banner>;
+    }
     return (
       <>
         {bad.length > 0 && !setup && (
@@ -132,6 +140,14 @@ export function Shell() {
               <span className="side-id">{c.local_identity ? <Ltr>{c.local_identity}</Ltr> : s?.instance ? <Ltr>{s.instance}</Ltr> : t('unknown')}</span>
               <span className="side-ver">{s ? <Ltr>{'v' + s.version}</Ltr> : '—'}</span>
             </div>
+            {identity && (
+              <div className="side-node">
+                <span className="side-id">{identity.kind === 'operator_session' ? <Ltr>{identity.operator}</Ltr> : t('session.kind.token')}</span>
+                <span className="side-ver"><Pill kind={identity.kind === 'operator_session' ? 'info' : 'ok'}>{role ? t('role.' + role) === 'role.' + role ? role : t('role.' + role) : t('unknown')}</Pill></span>
+                {identity.kind === 'operator_session' && <button type="button" className="ghost icon-btn" title={t('session.renew')} aria-label={t('session.renew')} onClick={() => void renew()}><Icon name="refresh" /></button>}
+                <button type="button" className="ghost icon-btn" title={t('logout')} aria-label={t('logout')} onClick={signOut}><Icon name="logout" /></button>
+              </div>
+            )}
             <button type="button" className="ghost icon-btn collapse" aria-pressed={nav === 'rail'} aria-label={t('ui.nav.collapse')} title={t('ui.nav.collapse')} onClick={() => setNav(nav === 'rail' ? 'full' : 'rail')}><Icon name="panel" className="flip" /></button>
           </div>
         </aside>
@@ -160,7 +176,7 @@ export function Shell() {
           </main>
         </div>
         <nav className="tabbar" aria-label={t('ui.nav.tabs')}>
-          {ROUTES.filter((r) => r.tab).map((r) => (
+          {ROUTES.filter((r) => r.tab && can(r.role ?? 'viewer')).map((r) => (
             <a key={r.id} className="tab" href={`#/${r.id}`} aria-current={r.id === route.id ? 'page' : undefined}><Icon name={r.icon} /><span className="nav-l">{t('nav.' + r.id)}</span></a>
           ))}
           <button type="button" className={`tab tab-more ${!route.tab ? 'on' : ''}`} aria-haspopup="dialog" onClick={() => setOverlay('drawer')}><Icon name="more" /><span className="nav-l">{t('nav.more')}</span></button>
