@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.baft.operator.agent.AgentApiClient
 import io.baft.operator.core.AgentStatusReport
 import io.baft.operator.core.FieldError
+import io.baft.operator.core.ProfileEdits
 import io.baft.operator.core.ProfileValidator
 import io.baft.operator.core.Redaction
 import io.baft.operator.core.ServerProfile
@@ -89,17 +90,13 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     fun saveProfile(profile: ServerProfile): List<FieldError> {
         val errors = ProfileValidator.validate(profile)
         if (errors.isNotEmpty()) return errors
-        profiles = if (profiles.any { it.id == profile.id }) {
-            profiles.map { if (it.id == profile.id) profile else it }
-        } else {
-            profiles + profile
-        }
-        try {
-            repository.save(profiles)
-        } catch (error: Exception) {
-            addLog("profile could not be saved: ${error.javaClass.simpleName}")
+        val next = ProfileEdits.upsert(profiles, profile)
+        val committed = ProfileEdits.commit(next) { repository.save(it) }
+        if (committed == null) {
+            addLog("profile could not be saved: the profile file could not be written")
             return listOf(FieldError("save", "the profile file could not be written"))
         }
+        profiles = committed
         selectedId = profile.id
         addLog("profile saved: ${profile.name} (${profile.user}@${profile.host}:${profile.sshPort})")
         return emptyList()
@@ -107,14 +104,15 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteProfile(id: String) {
         if (session != null && selectedId == id) disconnect()
-        profiles = profiles.filterNot { it.id == id }
-        if (selectedId == id) selectedId = profiles.firstOrNull()?.id
-        try {
-            repository.save(profiles)
-            addLog("profile deleted")
-        } catch (error: Exception) {
-            addLog("profile could not be deleted: ${error.javaClass.simpleName}")
+        val next = ProfileEdits.remove(profiles, id)
+        val committed = ProfileEdits.commit(next) { repository.save(it) }
+        if (committed == null) {
+            addLog("profile could not be deleted: the profile file could not be written")
+            return
         }
+        profiles = committed
+        if (selectedId == id) selectedId = committed.firstOrNull()?.id
+        addLog("profile deleted")
     }
 
     fun deleteAllData() {
