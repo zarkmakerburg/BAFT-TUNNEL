@@ -68,6 +68,8 @@ mod link_policy;
 mod noise;
 #[path = "../src/observe.rs"]
 mod observe;
+#[path = "../src/operations.rs"]
+mod operations;
 #[path = "../src/pair_ca.rs"]
 mod pair_ca;
 #[path = "../src/pair_flow.rs"]
