@@ -71,3 +71,6 @@ Checks that would have caught it, and that apply to every Stable tag:
 3. Confirm a release does not already exist for that version (`gh release view <tag>` should 404) and that
    `git rev-list -n1 <tag>` is the reviewed SHA before pushing.
 4. If a number is already spent, follow the rule above: new patch version, no protection change.
+5. Write `docs/RELEASE_NOTES_<version>.md` on the commit being tagged. `release.yml` publishes that
+   file as the release body and refuses to publish when it is missing, so there is no auto-generated
+   changelog to fall back on.

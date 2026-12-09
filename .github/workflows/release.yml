@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: "Optional release notes (default: auto-generated)"
+        description: "Override the release body (default: docs/RELEASE_NOTES_<version>.md)"
         type: string
         default: ""
       dry_run:
@@ -35,6 +35,7 @@ jobs:
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      notes_file: ${{ steps.curated.outputs.path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
@@ -72,6 +73,35 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+      - name: Require the curated release notes
+        # The release body is the file in the repository, never the auto-generated changelog, so a
+        # release cannot be published without it. Resolved before the build so a missing file fails
+        # in seconds. A manual `notes` input replaces the file for that one run.
+        # On a tag push the dispatch inputs are empty, so `inputs.dry_run` is not a boolean and
+        # `inputs.notes` is blank. The step reads both defensively: it runs unless a dispatch asked
+        # for a dry run, and it requires the file only when no manual override was given.
+        id: curated
+        if: ${{ inputs.dry_run != true }}
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${NOTES:-}" ]]; then
+            echo "release notes: manual notes input supplied; no file needed"
+            exit 0
+          fi
+          version="${TAG#v}"
+          # A prerelease tag (v0.6.0-rc.1) uses its base version's file: RELEASE_NOTES_0.6.0.md.
+          for candidate in "docs/RELEASE_NOTES_${version}.md" "docs/RELEASE_NOTES_${version%%-*}.md"; do
+            if [[ -s "$candidate" ]]; then
+              echo "path=$candidate" >> "$GITHUB_OUTPUT"
+              echo "release notes: $candidate ($(wc -c < "$candidate") bytes)"
+              exit 0
+            fi
+          done
+          echo "::error::no release notes for $TAG; add docs/RELEASE_NOTES_${version}.md — the release body is not auto-generated"
+          exit 1
       - name: Require green required checks for a stable tag
         # Prerelease tags (vX.Y.Z-rc.N) are checked by tag-prerelease.yml before tagging and keep
         # their behaviour. A stable tag is pushed by hand, so check here (audit A-07).
@@ -232,10 +262,17 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
           PRE: ${{ needs.build.outputs.prerelease }}
           NOTES: ${{ inputs.notes }}
+          NOTES_FILE: ${{ needs.build.outputs.notes_file }}
         run: |
           set -euo pipefail
           flags=(--title "$TAG" --target "$(git rev-parse HEAD)")
-          if [ -n "$NOTES" ]; then flags+=(--notes "$NOTES"); else flags+=(--generate-notes); fi
+          if [ -n "$NOTES" ]; then
+            flags+=(--notes "$NOTES")
+          else
+            [[ -n "$NOTES_FILE" && -s "$NOTES_FILE" ]] \
+              || { echo "::error::curated release notes '$NOTES_FILE' are missing at publish time"; exit 1; }
+            flags+=(--notes-file "$NOTES_FILE")
+          fi
           [ "$PRE" = "true" ] && flags+=(--prerelease)
           gh release create "$TAG" dist/* "${flags[@]}"
       - name: Verify the published release through the public quick installer

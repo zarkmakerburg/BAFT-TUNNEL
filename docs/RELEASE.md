@@ -44,6 +44,12 @@ package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
 (GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
 
+The release body is the curated file `docs/RELEASE_NOTES_<version>.md`, where `<version>` is the tag
+without its leading `v`; a prerelease tag falls back to the base version's file (so `v0.6.0-rc.1`
+would use `RELEASE_NOTES_0.6.0.md`). The workflow stops before building when that file is missing or
+empty, so no release is published with an auto-generated changelog. The optional `notes` input of a
+manual run replaces the file for that run only.
+
 Assets per release: the bare binary, the install package
 `baft-tunnel-TAG-linux-x86_64.tar.gz` (binary, `scripts/*.sh`, `scripts/pki/*.sh` without tests,
 `systemd/`, `QUICKSTART.en.md`/`QUICKSTART.fa.md`), the pinned BAFT engine and licences, the
