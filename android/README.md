@@ -71,7 +71,7 @@ Persian also switches the layout to right-to-left.
 | Home | connection phase, local forward, pinned host key, Agent status tiles, warnings |
 | Servers | list, select, delete saved profiles |
 | Terminal | real SSH shell channel over the session; resize is wired but unproven on a device |
-| Logs | redacted in-app log |
+| Logs | redacted in-app log; "Copy" puts the whole list on the clipboard and the text can be selected |
 | Settings | theme (system/light/dark), language (English/Persian), fixed Agent endpoint, delete all local data |
 | Install BAFT | **not implemented** — reached from Settings; the screen says so and sends nothing |
 | Tunnels | tunnel state and warnings from `/v1/status`; no per-tunnel actions yet |
@@ -99,6 +99,9 @@ Layer by layer:
   and every later handshake must match it.
 - `PinnedHostKeyRepository.check` returns `OK` only for the exact pinned key and `CHANGED`
   otherwise; `add` throws, so a key can never be learned at runtime.
+- `PinnedHostKeyRepository.getHostKey` answers a known-host lookup with an empty list, including the
+  null key type JSch 2.28.9 sends from `send_kexinit()`. The pin decides the handshake; that lookup
+  never does. `PinnedHostKeyRepositoryTest` calls it with a null type, so the crash cannot return.
 - `StrictHostKeyChecking=yes`. `ssh-rsa`/SHA-1 is never enabled.
 - The only forward the code can create is `127.0.0.1:<local port>` → `127.0.0.1:18080`
   (`LocalForwardPlan`); another target port is refused.
@@ -142,6 +145,13 @@ export ANDROID_HOME=/path/to/android-sdk     # platform 35, build-tools 35.0.0
 - `:app:assembleDebug` → `app-debug.apk`, 10,157,456 bytes.
 - `:app:testDebugUnitTest` → **34 tests, 0 failures, 0 skipped**.
 - `:app:lintDebug` → no error; one warning (`RedundantLabel`) was fixed.
+
+After the first-connect fix (same day, same toolchain):
+
+- `:app:testDebugUnitTest` → **47 tests, 0 failures, 0 skipped**. The four new cases are in
+  `PinnedHostKeyRepositoryTest`; one calls `getHostKey(host, null)` and `getHostKey(null, null)`.
+- Logs screen: "Copy" writes the whole redacted list to the clipboard and the text is selectable,
+  in English and in Persian.
 
 After the glass UI change (same day, same toolchain):
 

@@ -66,7 +66,7 @@ class ShellChannel(private val channel: ChannelShell) {
  * the observed fingerprint is recorded, so the operator can verify it. There is no branch that
  * learns a key and connects in the same step.
  */
-private class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRepository {
+internal class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRepository {
     var observedFingerprint: String? = null
         private set
 
