@@ -26,7 +26,7 @@ jobs:
             bash -n "$script"
           done
       - name: ShellCheck the interactive menu and the scripts it changes
-        run: shellcheck -S warning scripts/menu.sh scripts/test-menu.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/panel-https.sh
+        run: shellcheck -S warning scripts/menu.sh scripts/test-menu.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/panel-https.sh scripts/check-install-pins.sh
       - name: Test staged install, rollback, and uninstall
         run: bash scripts/test-install.sh
       - name: Test quick installer signature, checksum, download, and archive rejection paths

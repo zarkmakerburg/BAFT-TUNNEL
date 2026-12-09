@@ -15,7 +15,7 @@
 # runs. That is why lag is reported, not blocked.
 set -euo pipefail
 
-ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 REPO_URL="${REPO_URL:-https://github.com/zarkmakerburg/BAFT-TUNNEL}"
 REMOTE="${REMOTE:-origin}"
 ATTEMPTS="${ATTEMPTS:-3}"
@@ -33,21 +33,15 @@ is_transient_status() {
   esac
 }
 
-# Print the HTTP status of a release asset, retrying a transient failure.
+# Print the HTTP status of a release asset. curl retries a transient failure itself: a timeout, a
+# refused connection, or an HTTP 408, 429 or 5xx answer. A 404 is a real answer, not a transient
+# one, so curl returns it at once instead of retrying it three times. --retry counts retries, so
+# ATTEMPTS attempts mean --retry ATTEMPTS-1.
 release_status() {
-  url="$1"
-  attempt=0
-  while :; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -I "$url" 2>/dev/null)" || code=000
-    [ -n "$code" ] || code=000
-    attempt=$((attempt + 1))
-    if ! is_transient_status "$code" || [ "$attempt" -ge "$ATTEMPTS" ]; then
-      printf '%s\n' "$code"
-      return 0
-    fi
-    echo "retry $attempt/$ATTEMPTS: $url answered $code; waiting $((attempt * BACKOFF))s" >&2
-    sleep $((attempt * BACKOFF))
-  done
+  code="$(curl -s -o /dev/null -w '%{http_code}' --head --max-time 20 \
+    --retry "$((ATTEMPTS - 1))" --retry-delay "$BACKOFF" --retry-max-time 60 --retry-connrefused \
+    "$1" 2>/dev/null)" || true
+  printf '%s\n' "${code:-000}"
 }
 
 # Print exists, missing or unknown for a tag. git ls-remote exits 2 when no ref matches.
