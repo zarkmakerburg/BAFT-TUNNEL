@@ -1,0 +1,107 @@
+name: android
+# Android build gate. It is path-filtered, so it is not a required check for `main`; the three
+# required checks stay `rust`, `ubuntu-2204-baseline` and `lab-config` (docs/MERGE_POLICY.md).
+# The emulator / real-device gate is the `instrumented` job below, which only runs by hand.
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # Pinned Android command-line tools. The SHA-256 below is the exact archive this build was
+  # proven against; a changed archive fails the checksum step instead of silently moving the SDK.
+  CMDLINE_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+  CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the JDK the build was proven on
+        run: |
+          set -eu
+          for candidate in \
+            /usr/lib/jvm/temurin-21-jdk-amd64 \
+            /usr/lib/jvm/temurin-17-jdk-amd64 \
+            /usr/lib/jvm/java-21-openjdk-amd64 \
+            /usr/lib/jvm/java-17-openjdk-amd64; do
+            if [ -x "$candidate/bin/java" ]; then
+              echo "JAVA_HOME=$candidate" >> "$GITHUB_ENV"
+              "$candidate/bin/java" -version
+              exit 0
+            fi
+          done
+          echo 'no JDK 21 or 17 on this runner' >&2
+          exit 1
+      - name: Install the pinned Android SDK
+        run: |
+          set -eu
+          sdk="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/commandlinetools.zip"
+          curl --silent --show-error --location --retry 3 --output "$archive" "$CMDLINE_TOOLS_URL"
+          echo "$CMDLINE_TOOLS_SHA256  $archive" | sha256sum --check --strict -
+          mkdir -p "$sdk/cmdline-tools"
+          unzip -q "$archive" -d "$RUNNER_TEMP/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Prove the pinned Gradle version and its checksum
+        working-directory: android/operator-app
+        run: |
+          set -eu
+          ./gradlew --version
+          ./gradlew --version | grep -q 'Gradle 8.11.1'
+          grep -q 'distributionSha256Sum=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6' \
+            gradle/wrapper/gradle-wrapper.properties
+      - name: Build the debug APK
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: JVM unit tests
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+      - name: Android lint
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon :app:lintDebug
+      - name: Compile the instrumented tests (they need a device to run)
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon :app:assembleDebugAndroidTest
+      - name: Upload the test and lint reports when the job fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+        with:
+          name: android-reports
+          path: android/operator-app/app/build/reports
+          if-no-files-found: warn
+          retention-days: 7
+
+  instrumented:
+    # Gate A2: the same code on an emulator and on at least one real device. It runs only by hand
+    # on a runner that has that device, because a hosted runner has no emulator. A green run here
+    # names the device and the API level in the PR; until then no Android compatibility is claimed.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, android-device]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record the device
+        run: adb devices -l
+      - name: Run the instrumented tests on the attached device
+        working-directory: android/operator-app
+        run: ./gradlew --no-daemon :app:connectedDebugAndroidTest
