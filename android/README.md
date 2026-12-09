@@ -73,8 +73,8 @@ Persian also switches the layout to right-to-left.
 | Terminal | real SSH shell channel over the session; resize is wired but unproven on a device |
 | Logs | redacted in-app log; "Copy" puts the whole list on the clipboard and the text can be selected |
 | Settings | theme (system/light/dark), language (English/Persian), fixed Agent endpoint, delete all local data |
-| Install BAFT | **not implemented** — reached from Settings; the screen says so and sends nothing |
-| Tunnels | tunnel state and warnings from `/v1/status`; no per-tunnel actions yet |
+| Install BAFT | the signed install line and the token line, each with Copy; a pasted Agent token; one check of `/v1/health` then `/v1/status` |
+| Tunnels | the host list from `/v1/host/tunnels`; start, stop and restart, peer-address edit and remove for the instance the Agent controls |
 
 Layer by layer:
 
@@ -107,14 +107,25 @@ Layer by layer:
   (`LocalForwardPlan`); another target port is refused.
 - Password, private key, passphrase and Agent token live only in the Keystore-sealed file.
   `ServerProfile` `toString` prints `<redacted>` for them.
+- The app never runs the installer and never asks for a root password. The Install screen only shows
+  the signed `scripts/quick-install.sh` line for a checked instance name; the server administrator
+  runs it. No install is claimed until the Agent answers.
+- The Agent token is pasted by the operator and sealed like the password. A refused token is shown
+  as a refused token, never as an uninstalled Agent, and the token never reaches a log line.
+- Start, stop, restart, peer edit and remove send `"confirm": true` only after an in-app
+  confirmation, one action at a time, each with a fresh idempotency key. Remove also needs the
+  instance name typed again.
+- Those actions act on the one instance the Agent was started with (`--instance`). The other rows
+  from `/v1/host/tunnels` are read-only in this app.
 - Every log line passes `Redaction` first (key material, `password=`, `Bearer …`).
 - `allowBackup=false` plus an explicit `data_extraction_rules.xml` exclusion.
 
 ## Not implemented — do not claim these
 
-Install, uninstall, update, tunnel create/edit/delete, service control, Agent token acquisition
-(the token is pasted by the operator today), multi-tunnel list, SFTP, background service, biometric
-unlock, release signing and any published artifact. A visual check of the new screens on a device
+Install, uninstall, update, tunnel create (the setup plan and apply flow with a peer bundle), service
+control beyond start, stop and restart, Agent token acquisition (the token is pasted by the operator
+today), fleet control, SFTP, background service, biometric unlock, release signing and any published
+artifact. A visual check of the new screens on a device
 or emulator is not done: there is no emulator on the build VM.
 
 ## Gates
@@ -145,6 +156,14 @@ export ANDROID_HOME=/path/to/android-sdk     # platform 35, build-tools 35.0.0
 - `:app:assembleDebug` → `app-debug.apk`, 10,157,456 bytes.
 - `:app:testDebugUnitTest` → **34 tests, 0 failures, 0 skipped**.
 - `:app:lintDebug` → no error; one warning (`RedundantLabel`) was fixed.
+
+After install guidance and tunnel management (same day, same toolchain):
+
+- `:app:testDebugUnitTest` → **68 tests, 0 failures, 0 skipped** (11 model cases, 10 Agent-client
+  cases against a local loopback server, 4 for the pinned repository, plus the earlier suites).
+- `:app:assembleDebug`, `:app:lintDebug` and `:app:assembleDebugAndroidTest` → all pass.
+- The tunnel screens and the dialog copy were not viewed on a device or emulator: there is no
+  emulator on this VM and no physical device.
 
 After the first-connect fix (same day, same toolchain):
 
