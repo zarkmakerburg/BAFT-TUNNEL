@@ -69,10 +69,20 @@ Existing route shapes are not renamed or retyped. New fields are additive.
 | 1b | Record lifecycle/edit/remove as operations; restart marks `interrupted` | tests incl. crash case |
 | 2 | Android: operations page, server list, monitoring from real routes | JVM tests, lint, APK |
 | 3 | Web: operations page, fleet refresh, update page | typecheck, tests, build |
-| 4 | Roles and session tokens at the hub | negative auth tests |
+| 4 | Roles and session tokens on the Agent API | negative auth tests |
 | 5 | Typed fleet jobs (ADR-0045 F-1/F-3) | replay/expiry/rollback tests |
 | 6 | Remote installation (Path B), default off | ADR-0051 H1–H4 container tests |
 | 7 | LAB validation on the two registered hosts | explicit approval window |
+
+## 5a. Slice 1b status (2026-12-09, branch `feat/operator-sessions`, base `d258e3a`)
+
+- Sessions, roles, account routes, per-request audit and the operations filter/page work are
+  implemented on the Agent API ([ADR-0061](../../ADR-0061-operator-sessions-and-roles.md)).
+- Still open in 1b: operator identity inside the producer audit lines, the Android screens, the
+  `panel-react` pages, typed Fleet jobs and the remote installation gate.
+- API shape for the clients: `POST /v1/auth/login`, `GET /v1/auth/whoami`, `POST /v1/auth/logout`,
+  `POST /v1/auth/renew`, `GET|POST /v1/operators*`, and `GET /v1/operations?limit&offset&kind
+  &state&target&since&until`.
 
 ## 6. Blockers
 

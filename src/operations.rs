@@ -50,6 +50,18 @@ impl State {
     pub fn is_final(self) -> bool {
         matches!(self, State::Succeeded | State::Failed | State::Cancelled)
     }
+
+    pub fn parse(value: &str) -> Option<State> {
+        Some(match value {
+            "queued" => State::Queued,
+            "running" => State::Running,
+            "succeeded" => State::Succeeded,
+            "failed" => State::Failed,
+            "cancelled" => State::Cancelled,
+            "interrupted" => State::Interrupted,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,9 +94,161 @@ impl Operation {
             "state": self.state,
             "started_unix": self.started_unix,
             "updated_unix": self.updated_unix,
-            "detail": self.detail,
-            "result": self.result,
+            "duration_s": self.updated_unix.saturating_sub(self.started_unix),
+            // Detail is redacted again on the way out: a record written by an older build may
+            // predate the redaction on the write path.
+            "detail": self.detail.as_deref().map(redact_text),
+            "result": self.result.as_ref().map(redact_value),
         })
+    }
+}
+
+/// Words that introduce a secret in a message. A value that follows one of them is replaced
+/// before anything is written or returned.
+const SECRET_WORDS: [&str; 4] = ["password", "token", "secret", "authorization"];
+
+/// Replace the value of an obvious secret (`token=...`, `password: ...`, `Authorization: Bearer
+/// ...`) with `[redacted]`. Detail text is short and produced by the agent itself; this is a
+/// second line of defence, not the only one.
+pub fn redact_text(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut mask_next = false;
+    for word in text.split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        if mask_next {
+            if lower.trim_end_matches([':', ',', ';']).ends_with("bearer") {
+                out.push(word.to_owned());
+                continue;
+            }
+            out.push("[redacted]".to_owned());
+            mask_next = false;
+            continue;
+        }
+        let marker = SECRET_WORDS.iter().find(|needle| lower.contains(*needle));
+        if marker.is_some() {
+            match word.find(['=', ':']) {
+                Some(at) => {
+                    let (head, tail) = word.split_at(at + 1);
+                    out.push(format!("{head}[redacted]"));
+                    // `token: abc` keeps the value in the next word, so that one goes too.
+                    if tail.is_empty() {
+                        mask_next = true;
+                    }
+                }
+                None => out.push(word.to_owned()),
+            }
+            continue;
+        }
+        out.push(word.to_owned());
+    }
+    out.join(" ")
+}
+
+/// Redact every string inside a result value. A result with many strings is bounded before this
+/// runs (`MAX_RESULT_BYTES`), so the walk is short.
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_text(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        // Keys are redacted too: a structured error may carry a message as its key.
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (redact_text(key), redact_value(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Query of `GET /v1/operations` (ADR-0060 decision 4). Unknown or invalid values are refused
+/// with 400 instead of being ignored silently.
+#[derive(Clone, Debug)]
+pub struct Filter {
+    pub limit: usize,
+    pub offset: usize,
+    pub kind: Option<String>,
+    pub state: Option<State>,
+    pub target: Option<String>,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+}
+
+impl Default for Filter {
+    fn default() -> Filter {
+        Filter {
+            limit: 50,
+            offset: 0,
+            kind: None,
+            state: None,
+            target: None,
+            since: None,
+            until: None,
+        }
+    }
+}
+
+fn parse_unix(value: &str) -> Result<u64, &'static str> {
+    value.parse::<u64>().map_err(|_| "invalid timestamp")
+}
+
+/// Parse `limit`, `offset`, `kind`, `state`, `target`, `since` and `until`. A query without
+/// parameters is the default filter.
+pub fn parse_query(query: &str) -> Result<Filter, &'static str> {
+    let mut filter = Filter::default();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = value.trim();
+        match key {
+            "limit" => {
+                let limit = value.parse::<usize>().map_err(|_| "invalid limit")?;
+                if !(1..=MAX_RECORDS).contains(&limit) {
+                    return Err("limit must be between 1 and 100");
+                }
+                filter.limit = limit;
+            }
+            "offset" => filter.offset = value.parse::<usize>().map_err(|_| "invalid offset")?,
+            "kind" => {
+                if !KINDS.contains(&value) {
+                    return Err("unknown operation kind");
+                }
+                filter.kind = Some(value.to_owned());
+            }
+            "state" => {
+                filter.state = Some(State::parse(value).ok_or("unknown operation state")?);
+            }
+            "target" => {
+                if value.is_empty()
+                    || value.len() > 64
+                    || !value.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err("invalid target filter");
+                }
+                filter.target = Some(value.to_owned());
+            }
+            "since" => filter.since = Some(parse_unix(value)?),
+            "until" => filter.until = Some(parse_unix(value)?),
+            _ => return Err("unknown query parameter"),
+        }
+    }
+    if let (Some(since), Some(until)) = (filter.since, filter.until) {
+        if since > until {
+            return Err("since is after until");
+        }
+    }
+    Ok(filter)
+}
+
+impl Filter {
+    fn matches(&self, record: &Operation) -> bool {
+        let time = record.started_unix;
+        self.kind.as_deref().is_none_or(|k| record.kind == k)
+            && self.state.is_none_or(|s| record.state == s)
+            && self
+                .target
+                .as_deref()
+                .is_none_or(|t| record.target.as_deref() == Some(t))
+            && self.since.is_none_or(|s| time >= s)
+            && self.until.is_none_or(|u| time <= u)
     }
 }
 
@@ -272,30 +436,46 @@ pub fn finish(
     }
     record.state = state;
     record.updated_unix = now;
-    record.detail = bounded_detail(detail);
-    record.result = result.map(bounded);
+    record.detail = bounded_detail(detail).map(|d| redact_text(&d));
+    record.result = result.map(bounded).map(|v| redact_value(&v));
     record.generation = generation();
     save(dir, &records).is_ok()
 }
 
 /// `GET /v1/operations`: newest first, at most `limit` records.
 pub fn list_json(dir: &Path, limit: usize, now: u64) -> (u16, Value) {
+    let filter = Filter {
+        limit: limit.clamp(1, MAX_RECORDS),
+        ..Filter::default()
+    };
+    list_filtered(dir, &filter, now)
+}
+
+/// `GET /v1/operations` with a filter and a page. `total` is the number of records that match the
+/// filter, not the number in the store, so a client can page through a filtered view.
+pub fn list_filtered(dir: &Path, filter: &Filter, now: u64) -> (u16, Value) {
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
     let records = load(dir, now);
-    let total = records.len();
-    let returned: Vec<Value> = records
-        .iter()
-        .rev()
-        .take(limit.clamp(1, MAX_RECORDS))
+    let matching: Vec<&Operation> = records.iter().rev().filter(|r| filter.matches(r)).collect();
+    let total = matching.len();
+    let limit = filter.limit.clamp(1, MAX_RECORDS);
+    let page: Vec<Value> = matching
+        .into_iter()
+        .skip(filter.offset)
+        .take(limit)
         .map(Operation::view)
         .collect();
+    let returned = page.len();
+    let next = filter.offset + returned;
     (
         200,
         json!({
-            "operations": returned,
+            "operations": page,
             "total": total,
-            "returned": returned.len(),
-            "limit": limit.clamp(1, MAX_RECORDS),
+            "returned": returned,
+            "limit": limit,
+            "offset": filter.offset,
+            "next_offset": (next < total).then_some(next),
         }),
     )
 }
@@ -486,6 +666,145 @@ mod tests {
         assert!(begin(&dir, "shell.exec", None, None, 10).is_none());
         assert_eq!(list_json(&dir, 10, 20).1["total"], 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn filters_and_pages_select_the_same_records_in_a_stable_order() {
+        let dir = temp_dir("filter");
+        let a = begin(&dir, "tunnel.lifecycle", Some("edge"), None, 100).unwrap();
+        finish(
+            &dir,
+            &a.operation.id,
+            State::Succeeded,
+            None,
+            Some("start"),
+            110,
+        );
+        let b = begin(&dir, "tunnel.edit", Some("edge"), None, 200).unwrap();
+        finish(
+            &dir,
+            &b.operation.id,
+            State::Failed,
+            Some(json!({"error": "unit refused"})),
+            Some("edit"),
+            220,
+        );
+        let c = begin(&dir, "tunnel.remove", Some("other"), None, 300).unwrap();
+        finish(&dir, &c.operation.id, State::Failed, None, None, 340);
+
+        let by = |filter: Filter| list_filtered(&dir, &filter, 400).1;
+        // Newest first within a filtered view.
+        let failed = by(Filter {
+            state: Some(State::Failed),
+            ..Filter::default()
+        });
+        assert_eq!(failed["total"], 2);
+        assert_eq!(failed["operations"][0]["id"], c.operation.id.as_str());
+        assert_eq!(failed["operations"][1]["id"], b.operation.id.as_str());
+        assert_eq!(
+            by(Filter {
+                target: Some("edge".into()),
+                ..Filter::default()
+            })["total"],
+            2
+        );
+        assert_eq!(
+            by(Filter {
+                kind: Some("tunnel.edit".into()),
+                ..Filter::default()
+            })["total"],
+            1
+        );
+        let window = by(Filter {
+            since: Some(200),
+            until: Some(300),
+            ..Filter::default()
+        });
+        assert_eq!(window["total"], 2);
+
+        // Paging covers every matching record once, in the same order.
+        let mut seen = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = by(Filter {
+                limit: 1,
+                offset,
+                ..Filter::default()
+            });
+            for record in page["operations"].as_array().unwrap() {
+                seen.push(record["id"].as_str().unwrap().to_owned());
+            }
+            match page["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                c.operation.id.clone(),
+                b.operation.id.clone(),
+                a.operation.id.clone()
+            ]
+        );
+        assert_eq!(by(Filter::default())["operations"][0]["duration_s"], 40);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_secret_value_is_redacted_before_it_is_stored_or_read() {
+        let dir = temp_dir("redact");
+        let started = begin(&dir, "tunnel.lifecycle", None, None, 10).unwrap();
+        assert!(finish(
+            &dir,
+            &started.operation.id,
+            State::Failed,
+            Some(json!({"error": "login password=hunter2 refused", "token: abc123": 1})),
+            Some("Authorization: Bearer deadbeef"),
+            20
+        ));
+        let stored = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!stored.contains("hunter2"));
+        assert!(!stored.contains("abc123"));
+        assert!(!stored.contains("deadbeef"));
+        let body = get_json(&dir, &started.operation.id, 30).1;
+        assert!(body["detail"].as_str().unwrap().contains("[redacted]"));
+        assert!(
+            body["result"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("password=[redacted]")
+        );
+        // A record written before redaction existed is redacted on the way out too.
+        let mut doc: Document =
+            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        doc.operations[0].detail = Some("secret: leaked-value".into());
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&doc).unwrap()).unwrap();
+        let body = get_json(&dir, &started.operation.id, 40).1;
+        assert!(!body.to_string().contains("leaked-value"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_query_parser_refuses_what_it_cannot_honour() {
+        let filter = parse_query("limit=2&offset=1&state=failed&kind=tunnel.edit").unwrap();
+        assert_eq!((filter.limit, filter.offset), (2, 1));
+        assert_eq!(filter.state, Some(State::Failed));
+        assert_eq!(parse_query("").unwrap().limit, 50);
+        for bad in [
+            "limit=0",
+            "limit=101",
+            "limit=x",
+            "offset=-1",
+            "state=done",
+            "kind=shell.exec",
+            "target=",
+            "since=later",
+            "since=9&until=8",
+            "unexpected=1",
+        ] {
+            assert!(parse_query(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

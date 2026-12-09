@@ -46,6 +46,8 @@ pub mod noise;
 pub mod observe;
 #[path = "../../src/operations.rs"]
 pub mod operations;
+#[path = "../../src/operator_auth.rs"]
+pub mod operator_auth;
 #[path = "../../src/fleet.rs"]
 #[allow(dead_code)]
 pub mod fleet;
