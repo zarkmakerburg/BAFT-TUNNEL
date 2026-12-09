@@ -646,4 +646,17 @@ Local evidence: the endpoint test is red on the parent (`latest_tag` and command
 **Candidate list / runners-up:** the P2 persisted-history `LongHistory::load` future-bucket fix remains **blocked on #607 merging**; it must reuse the merged `counts_as_current` predicate when it lands, with no duplicate predicate. The diagnostics future-run truth is #609 and the transport-health future evidence is #610; neither is repeated here. PR #596/#602 own the shared systemd resolver topic.
 
 **Limits:** test-level only; no real clock change, Agent/systemd restart, LAB, browser or host execution. Panel rendering of the unchanged `unknown` state was not exercised. The snapshot file is still retained and will become current once `now` reaches it. No merge, release, deploy or host action is part of this checkpoint.
+## 9.17 2026-12-09 — Android operator app and Worker parallel-work boundary
 
+**Owner decision:** BAFT-TUNNEL's ongoing Worker missions and the Android operator-app initiative may proceed in parallel, but must remain isolated.
+
+- **Worker lane:** continue the existing BAFT-TUNNEL product missions under the canonical Issue #2 board and the current project profile. The Worker must not take ownership of the Android app branch or modify its files unless explicitly reassigned.
+- **Android lane:** keep the native Kotlin + Jetpack Compose multi-server operator app as a separate, staged initiative governed by [ADR-0059](ADR-0059-android-multiserver-operator-app.md) and [PR #728](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/728). Use a dedicated branch/worktree and separate commits; do not overlap Worker-owned branches or files.
+- **Shared-repository coordination:** before either lane writes, inspect live branch/PR ownership and exact HEADs. Avoid concurrent edits to the same branch or file. Integrate only through reviewable PRs after exact-head CI and conflict checks; never force-push or discard another worker's changes.
+- **Dependency and scope boundary:** the Android app is an operator client, not a new control plane. Keep the Rust tunnel core unchanged unless a separately reviewed ADR authorizes a core change. Do not mix BAFT or GoldAppOnline work into this repository.
+- **Android gates:** PR #728 remains a draft proposal. Complete A0 threat-model/dependency/device-compatibility gates before app implementation; do not select SSHJ/JSch or start the production app skeleton before evidence satisfies those gates.
+- **Authorization boundary:** this parallel-work decision does not authorize merge, release, APK signing/publication, deployment, LAB execution, or real-host operations. Those remain separate gates with task-specific approval where required.
+
+**Current evidence at entry:** main base SHA cac4e17a69f72d2a74f2596034d01d863129495d; Android proposal PR #728 is open and draft. The observed workflow set on PR head 93732b512982deeeb6906df1dfc163090d7b7042 had three completed-success workflows and one phase1-rust workflow still in progress; therefore exact-head CI is **UNKNOWN / NOT VERIFIED**, not PASS.
+
+**Follow-up:** maintain the Worker lane and Android lane as separately owned workstreams; update this section only when ownership, gates, or verified delivery state changes. The canonical operational handoff and execution log remain Issue #2.
