@@ -50,6 +50,10 @@ The installation wizard is a fixed, allow-listed workflow, not a general remote 
 
 The first implementation must reuse the existing installer and signing trust. If an offline/SFTP artifact-transfer path is needed for hosts that cannot reach GitHub, it must be designed as a separate verified staging mode; never execute an unverified file uploaded by the phone.
 
+### Current installer compatibility boundary
+
+At the v0.6.1 baseline, `scripts/quick-install.sh` explicitly accepts Linux `x86_64/amd64` only, and the published BAFT-TUNNEL release binary/archive are `linux-x86_64`. The mobile preflight must therefore refuse installation on ARM/aarch64, other Linux architectures, and non-Linux targets rather than presenting them as supported. A future architecture becomes installable only after BAFT-TUNNEL publishes a matching signed artifact and the installer/CI acceptance covers it. The quick installer supports a fixed `--register NAME --no-https --no-menu` path for a stable install; registration places the Agent in setup mode and does not pair or start a tunnel. The app must display this as **installed / setup not paired**, never as a connected tunnel. Pairing remains a separately gated follow-up workflow.
+
 ## Server management surface
 
 The first usable version may manage each server independently through the existing local Agent API:
