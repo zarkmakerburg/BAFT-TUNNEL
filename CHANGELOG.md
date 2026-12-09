@@ -4,6 +4,41 @@ Versions are SemVer on the product's own surface. Evidence levels are stated per
 **CI** (hosted workflow), **LAB** (the two registered hosts), **Production** (a user's real deployment). Nothing
 here is a production-readiness claim; `ready` stays Unknown unless independently verified.
 
+## v0.6.1 — 2026-12-08 (Stable, published)
+
+### Changed
+
+- **The product version is `0.6.1`.** `v0.6.0` is a burned tag name — an immutable lightweight tag at
+  `48255eb` with no release — so the first Stable release of the 0.6 line carries the next patch number.
+  Nothing in the product surface changes between `v0.6.0-rc.1` and `v0.6.1`: this is a tag-name
+  correction, **not** a code fix, and it is recorded that way rather than described as a bug fix.
+- **The Prometheus `baft_tunnel_info` metric now reports the crate version instead of a copy.**
+  `src/agent.rs` hardcoded `version="0.6.0"`, so the metric would have kept advertising the previous
+  version after any bump — the same drift that made the stale tag look current. It now reads
+  `env!("CARGO_PKG_VERSION")`, like every other version surface in the agent.
+
+### Notes
+
+- `v0.6.0` is not moved, deleted or re-tagged, and no tag ruleset was modified; the tag keeps its own
+  history and is documented as never released.
+- Preview/experimental status is unchanged: the datagram plane stays opt-in, off by default and Direct
+  only; Reverse, the BAFT engine and stream resume stay Preview.
+
+### Evidence
+
+- Tag: annotated `v0.6.1` on `main` `75c69b155b6c4be525ad69b34328cd6bbc991274` (squash merge of #725, head
+  `544923a` reviewed with all three required checks green).
+- CI on that exact SHA: `rust`, `ubuntu-2204-baseline` and `lab-config` green (jobs 147595821424,
+  147595821350, 147595819967).
+- LAB, both runs `result=pass` with `UDP_LAB_ROWS_VERDICT 1 1 1 1 1 1 1 1 1`: commit mode on the candidate
+  (run [48140595396](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48140595396)) and `release_tag`
+  mode on the published bytes with the installer on both hosts, `baft-tunnel 0.6.1`, `cmp`-identical
+  (run [48145136650](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48145136650)). Both hosts clean.
+- Release: `release.yml` run [48142543303](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48142543303)
+  published eight assets, `prerelease=false`, 2026-12-08T19:32:33Z; `sha256sum -c SHA256SUMS` OK and an
+  independent `cosign verify-blob` returned `Verified OK`.
+- Full record: [docs/RELEASE_NOTES_0.6.1.md](docs/RELEASE_NOTES_0.6.1.md) and [docs/RELEASE.md](docs/RELEASE.md).
+
 ## Unreleased — future-dated evidence hardening (2026-12-05)
 
 ### Changed
