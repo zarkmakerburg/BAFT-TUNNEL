@@ -57,10 +57,11 @@ private enum class Tab(val glyph: Glyph, val label: (Strings) -> String) {
     SERVERS(Glyph.Server, { it.tabServers }),
     TERMINAL(Glyph.Terminal, { it.tabTerminal }),
     LOGS(Glyph.Logs, { it.tabLogs }),
+    MANAGEMENT(Glyph.Shield, { it.tabManagement }),
     SETTINGS(Glyph.Settings, { it.tabSettings }),
 }
 
-private enum class Overlay { NONE, ADD_SERVER, INSTALL, TUNNELS }
+private enum class Overlay { NONE, ADD_SERVER, INSTALL, TUNNELS, OPERATIONS, FLEET, SECURITY }
 
 @Composable
 fun OperatorApp(vm: OperatorViewModel = viewModel()) {
@@ -108,6 +109,9 @@ private fun Shell(vm: OperatorViewModel) {
                 )
                 Overlay.INSTALL -> InstallScreen(vm = vm, onBack = { overlay = Overlay.NONE })
                 Overlay.TUNNELS -> TunnelsScreen(vm = vm, onBack = { overlay = Overlay.NONE })
+                Overlay.OPERATIONS -> OperationsScreen(vm)
+                Overlay.FLEET -> FleetScreen(vm)
+                Overlay.SECURITY -> SecurityScreen(vm)
                 Overlay.NONE -> when (Tab.entries[tab]) {
                     Tab.HOME -> HomeScreen(
                         vm = vm,
@@ -122,6 +126,12 @@ private fun Shell(vm: OperatorViewModel) {
                     )
                     Tab.TERMINAL -> TerminalScreen(vm)
                     Tab.LOGS -> LogsScreen(vm)
+                    Tab.MANAGEMENT -> ManagementScreen(
+                        vm = vm,
+                        onOpenOperations = { overlay = Overlay.OPERATIONS },
+                        onOpenFleet = { overlay = Overlay.FLEET },
+                        onOpenSecurity = { overlay = Overlay.SECURITY },
+                    )
                     Tab.SETTINGS -> SettingsScreen(
                         vm = vm,
                         onOpenInstall = { overlay = Overlay.INSTALL },
