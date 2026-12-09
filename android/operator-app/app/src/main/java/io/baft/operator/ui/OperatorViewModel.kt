@@ -9,11 +9,16 @@ import androidx.lifecycle.viewModelScope
 import io.baft.operator.agent.AgentApiClient
 import io.baft.operator.core.AgentStatusReport
 import io.baft.operator.core.FieldError
+import io.baft.operator.core.HostKeyPin
+import io.baft.operator.core.Lang
 import io.baft.operator.core.ProfileEdits
 import io.baft.operator.core.ProfileValidator
 import io.baft.operator.core.Redaction
 import io.baft.operator.core.ServerProfile
+import io.baft.operator.core.ThemeMode
+import io.baft.operator.data.AppPreferences
 import io.baft.operator.data.ProfileRepository
+import io.baft.operator.ssh.HostKeyNotPinned
 import io.baft.operator.ssh.JschSshClient
 import io.baft.operator.ssh.ShellChannel
 import io.baft.operator.ssh.SshConnection
@@ -41,9 +46,13 @@ data class AgentSnapshot(
     val fetchedAt: String? = null,
 )
 
+/** A server key that the operator has seen but not accepted yet. */
+data class PendingTrust(val profileId: String, val fingerprint: String)
+
 class OperatorViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = ProfileRepository(application)
+    private val preferences = AppPreferences(application)
     private val ssh = JschSshClient()
     private val agentApi = AgentApiClient()
 
@@ -59,6 +68,14 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         private set
     var terminal by mutableStateOf("")
         private set
+    var pendingTrust by mutableStateOf<PendingTrust?>(null)
+        private set
+    var themeMode by mutableStateOf(preferences.themeMode)
+        private set
+    var lang by mutableStateOf(preferences.lang)
+        private set
+    var busy by mutableStateOf(false)
+        private set
 
     private var session: SshConnection? = null
     private var shell: ShellChannel? = null
@@ -70,6 +87,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     init {
         try {
             profiles = repository.load()
+            selectedId = profiles.firstOrNull()?.id
         } catch (error: Exception) {
             addLog("profiles could not be read: ${error.javaClass.simpleName}")
         }
@@ -77,6 +95,16 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     fun select(id: String) {
         selectedId = id
+    }
+
+    fun setTheme(mode: ThemeMode) {
+        themeMode = mode
+        preferences.themeMode = mode
+    }
+
+    fun setLanguage(language: Lang) {
+        lang = language
+        preferences.lang = language
     }
 
     fun addLog(line: String) {
@@ -100,6 +128,13 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         selectedId = profile.id
         addLog("profile saved: ${profile.name} (${profile.user}@${profile.host}:${profile.sshPort})")
         return emptyList()
+    }
+
+    /** Saves the profile and starts the connection. The sign-in form calls this. */
+    fun signIn(profile: ServerProfile): List<FieldError> {
+        val errors = saveProfile(profile)
+        if (errors.isEmpty()) connect()
+        return errors
     }
 
     fun deleteProfile(id: String) {
@@ -136,10 +171,12 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         if (session?.connected == true) disconnect()
         connection = ConnectionState(ConnectionState.Phase.CONNECTING)
         agent = AgentSnapshot()
+        busy = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { ssh.connect(profile) { line -> addLog(line) } }
             }
+            busy = false
             result.onSuccess { opened ->
                 session = opened
                 connection = ConnectionState(
@@ -150,11 +187,36 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
                 addLog("connected; Agent forward on 127.0.0.1:${opened.localForwardPort}")
                 refreshAgent()
             }.onFailure { error ->
-                val message = Redaction.line(error.message ?: error.javaClass.simpleName)
-                connection = ConnectionState(ConnectionState.Phase.FAILED, message = message)
-                addLog("connection failed: $message")
+                if (error is HostKeyNotPinned) {
+                    pendingTrust = PendingTrust(profile.id, error.fingerprint)
+                    connection = ConnectionState()
+                    addLog("first connection to ${profile.host}: the key is not pinned yet")
+                } else {
+                    val message = Redaction.line(error.message ?: error.javaClass.simpleName)
+                    connection = ConnectionState(ConnectionState.Phase.FAILED, message = message)
+                    addLog("connection failed: $message")
+                }
             }
         }
+    }
+
+    /** Pins the key the operator just confirmed, then connects again. */
+    fun trustHostKey() {
+        val pending = pendingTrust ?: return
+        val profile = profiles.firstOrNull { it.id == pending.profileId } ?: run {
+            pendingTrust = null
+            return
+        }
+        val errors = saveProfile(profile.copy(hostKeyPin = HostKeyPin.Fingerprint(pending.fingerprint)))
+        pendingTrust = null
+        if (errors.isEmpty()) {
+            addLog("host key pinned by the operator: ${pending.fingerprint}")
+            connect()
+        }
+    }
+
+    fun dismissTrust() {
+        pendingTrust = null
     }
 
     fun disconnect() {
