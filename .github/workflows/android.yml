@@ -70,7 +70,18 @@ jobs:
             gradle/wrapper/gradle-wrapper.properties
       - name: Build the debug APK
         working-directory: android/operator-app
-        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+        run: |
+          set -eu
+          # Maven Central answers 429 to shared CI addresses under parallel load.
+          # Retry with a pause before failing the job, and limit the worker count.
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --stacktrace --max-workers=2 :app:assembleDebug; then
+              exit 0
+            fi
+            echo "assembleDebug failed on attempt $attempt" >&2
+            sleep $((attempt * 60))
+          done
+          exit 1
       - name: Upload the debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
         with:
