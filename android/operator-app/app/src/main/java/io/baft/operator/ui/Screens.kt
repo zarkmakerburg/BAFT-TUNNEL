@@ -74,7 +74,7 @@ import java.util.UUID
 import kotlinx.coroutines.delay
 
 @Composable
-private fun scrollScreen(content: @Composable ColumnScope.() -> Unit) {
+internal fun scrollScreen(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -86,7 +86,7 @@ private fun scrollScreen(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Header(
+internal fun Header(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,

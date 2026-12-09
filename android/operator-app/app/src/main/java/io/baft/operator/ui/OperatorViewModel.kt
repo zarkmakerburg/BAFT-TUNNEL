@@ -8,20 +8,29 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.baft.operator.agent.AgentApiClient
 import io.baft.operator.agent.AgentApiException
+import io.baft.operator.agent.AgentAnswer
+import io.baft.operator.agent.ManagementApiClient
 import io.baft.operator.core.AgentStatusReport
+import io.baft.operator.core.AuthRules
+import io.baft.operator.core.FleetList
 import io.baft.operator.core.FieldError
 import io.baft.operator.core.HostKeyPin
 import io.baft.operator.core.HostTunnel
 import io.baft.operator.core.LifecycleAction
+import io.baft.operator.core.OperationsFilter
+import io.baft.operator.core.OperationPage
 import io.baft.operator.core.Lang
 import io.baft.operator.core.ProfileEdits
 import io.baft.operator.core.ProfileValidator
+import io.baft.operator.core.Role
+import io.baft.operator.core.SessionGrant
 import io.baft.operator.core.Redaction
 import io.baft.operator.core.ServerProfile
 import io.baft.operator.core.ThemeMode
 import io.baft.operator.core.TunnelReceipt
 import io.baft.operator.core.TunnelRequests
 import io.baft.operator.data.AppPreferences
+import io.baft.operator.data.SessionStore
 import io.baft.operator.data.ProfileRepository
 import io.baft.operator.ssh.HostKeyNotPinned
 import io.baft.operator.ssh.JschSshClient
@@ -30,6 +39,9 @@ import io.baft.operator.ssh.SshConnection
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -69,6 +81,41 @@ data class TunnelsState(
 /** What the Install screen's verify action found. */
 enum class AgentCheck { IDLE, RUNNING, REACHABLE, SETUP_MODE, TOKEN_REFUSED, UNREACHABLE }
 
+/** The operator-session and management state, as the Agent answered it. */
+data class ManagementState(
+    val loading: Boolean = false,
+    val readAt: String? = null,
+    val error: String? = null,
+    val noStore: Boolean = false,
+    val sessionOperator: String? = null,
+    val sessionRole: Role? = null,
+    val sessionExpiresUnix: Long? = null,
+    val sessionBusy: Boolean = false,
+    val sessionError: String? = null,
+    val operations: List<io.baft.operator.core.OperationRecord> = emptyList(),
+    val operationsTotal: Int = 0,
+    val operationsNext: Int? = null,
+    val operationsOffset: Int = 0,
+    val filterKind: String = "",
+    val filterState: String = "",
+    val filterTarget: String = "",
+    val filterFrom: String = "",
+    val filterTo: String = "",
+    val selectedOperation: io.baft.operator.core.OperationRecord? = null,
+    val fleet: FleetList? = null,
+    val fleetError: String? = null,
+    val accounts: List<io.baft.operator.core.OperatorAccount> = emptyList(),
+    val accountsError: String? = null,
+    val accountBusy: String? = null,
+    val accountResult: String? = null,
+    val accountError: String? = null,
+    val accountRevoked: Int? = null,
+    val renewNotice: Boolean = false,
+) {
+    val hasSession: Boolean
+        get() = sessionOperator != null
+}
+
 /** A server key that the operator has seen but not accepted yet. */
 data class PendingTrust(val profileId: String, val fingerprint: String)
 
@@ -103,6 +150,11 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         private set
     var agentCheck by mutableStateOf(AgentCheck.IDLE)
         private set
+    var management by mutableStateOf(ManagementState())
+        private set
+
+    private val sessionStore = SessionStore(application)
+    private var storedSessionActive = false
 
     private var session: SshConnection? = null
     private var shell: ShellChannel? = null
@@ -118,6 +170,17 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         } catch (error: Exception) {
             addLog("profiles could not be read: ${error.javaClass.simpleName}")
         }
+        runCatching { sessionStore.load() }
+            .onSuccess { saved ->
+                if (saved == null) return@onSuccess
+                storedSessionActive = true
+                management = management.copy(
+                    sessionOperator = saved.operator.ifBlank { null },
+                    sessionRole = saved.role,
+                    sessionExpiresUnix = saved.expiresUnix,
+                )
+            }
+            .onFailure { failure -> addLog("session store could not be read: ${failure.javaClass.simpleName}") }
     }
 
     fun select(id: String) {
@@ -181,8 +244,11 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         disconnect()
         try {
             repository.deleteAll()
+            runCatching { sessionStore.clear() }
+            storedSessionActive = false
             profiles = emptyList()
             selectedId = null
+            management = ManagementState()
             addLog("all local data deleted")
         } catch (error: Exception) {
             addLog("data could not be deleted: ${error.javaClass.simpleName}")
@@ -200,6 +266,10 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         agent = AgentSnapshot()
         tunnels = TunnelsState()
         agentCheck = AgentCheck.IDLE
+        management = management.copy(
+            operations = emptyList(), fleet = null, accounts = emptyList(),
+            selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
+        )
         busy = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -215,6 +285,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
                 )
                 addLog("connected; Agent forward on 127.0.0.1:${opened.localForwardPort}")
                 refreshAgent()
+                if (storedSessionActive) refreshSession()
             }.onFailure { error ->
                 if (error is HostKeyNotPinned) {
                     pendingTrust = PendingTrust(profile.id, error.fingerprint)
@@ -256,6 +327,10 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         agent = AgentSnapshot()
         tunnels = TunnelsState()
         agentCheck = AgentCheck.IDLE
+        management = management.copy(
+            operations = emptyList(), fleet = null, accounts = emptyList(),
+            selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
+        )
         addLog("disconnected")
     }
 
@@ -510,6 +585,425 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         terminalJob = null
         runCatching { shell?.close() }
         shell = null
+    }
+
+
+    // ---------------------------------------------------------------------------
+    // Operator sessions and the management reads. The session token, when the
+    // operator signed in as an operator, replaces the Agent token on these
+    // routes. The password never reaches this far: it is sent once by
+    // `signInOperator` and then dropped.
+
+    fun signInOperator(operator: String, password: String) {
+        if (management.sessionBusy) return
+        val name = operator.trim()
+        if (name.isEmpty()) return
+        val port = connection.localPort
+        if (port == null) {
+            management = management.copy(sessionError = "no-forward")
+            addLog("operator sign-in: no live forward")
+            return
+        }
+        management = management.copy(sessionBusy = true, sessionError = null)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().login(port, name, password) }
+                .getOrElse { error ->
+                    addLog("operator sign-in failed: ${error.javaClass.simpleName}")
+                    return@launch
+                }
+            management = management.copy(sessionBusy = false)
+            val grant = answer.value
+            if (answer.status == 200 && AuthRules.accepted(grant, 200)) {
+                acceptGrant(grant)
+                addLog("operator signed in: ${grant?.operator}:${grant?.role}")
+            } else {
+                val failure = AuthRules.failure(answer.status, answer.reason)
+                management = management.copy(sessionError = failure.name)
+                addLog("operator sign-in refused: ${failure.name}")
+            }
+        }
+    }
+
+    fun signOutOperator() {
+        if (management.sessionBusy) return
+        val port = connection.localPort
+        val token = storedCredential()
+        if (port != null && token != null) {
+            management = management.copy(sessionBusy = true)
+            viewModelScope.launch {
+                runCatching { ManagementApiClient().logout(port, token) }
+                runCatching { sessionStore.clear() }
+                storedSessionActive = false
+                management = management.copy(
+                    sessionBusy = false,
+                    sessionOperator = null,
+                    sessionRole = null,
+                    sessionExpiresUnix = null,
+                    sessionError = null,
+                )
+            }
+        } else {
+            runCatching { sessionStore.clear() }
+            storedSessionActive = false
+            management = management.copy(
+                sessionOperator = null, sessionRole = null, sessionExpiresUnix = null, sessionError = null,
+            )
+        }
+        addLog("operator signed out")
+    }
+
+    fun renewSession() {
+        if (management.sessionBusy) return
+        val port = connection.localPort
+        val token = storedCredential() ?: run {
+            management = management.copy(sessionError = "expired")
+            return
+        }
+        if (port == null) {
+            management = management.copy(sessionError = "no-forward")
+            return
+        }
+        management = management.copy(sessionBusy = true, sessionError = null)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().renew(port, token) }
+                .getOrElse { error ->
+                    management = management.copy(sessionBusy = false, sessionError = "other")
+                    addLog("session renewal failed: ${error.javaClass.simpleName}")
+                    return@launch
+                }
+            val grant = answer.value
+            management = management.copy(sessionBusy = false)
+            if (answer.status == 200 && AuthRules.accepted(grant, 200)) {
+                acceptGrant(grant)
+                addLog("session renewed")
+            } else {
+                val failure = AuthRules.failure(answer.status, answer.reason)
+                management = management.copy(sessionError = failure.name)
+                addLog("session renewal refused: ${failure.name}")
+            }
+        }
+    }
+
+    /** Re-reads who the Agent says this credential is; a 401 drops the local session display. */
+    fun refreshSession() {
+        if (management.sessionBusy) return
+        val port = connection.localPort
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
+        if (port == null || credential == null) return
+        management = management.copy(sessionBusy = true)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().whoAmI(port, credential) }.getOrNull()
+            management = management.copy(sessionBusy = false)
+            if (answer == null) {
+                management = management.copy(sessionError = "other")
+                addLog("session read failed")
+                return@launch
+            }
+            if (answer.status == 401 || answer.status == 503) {
+                val failure = AuthRules.failure(answer.status, answer.reason)
+                if (storedSessionActive) {
+                    runCatching { sessionStore.clear() }
+                    storedSessionActive = false
+                    management = management.copy(
+                        sessionOperator = null, sessionRole = null, sessionExpiresUnix = null,
+                    )
+                }
+                management = management.copy(sessionError = failure.name)
+                addLog("session refused by the Agent: ${failure.name}")
+                return@launch
+            }
+            val identity = answer.value
+            if (identity == null) {
+                management = management.copy(sessionError = "other")
+                addLog("identity document not published")
+                return@launch
+            }
+            management = management.copy(
+                sessionOperator = identity.operator ?: identity.kind,
+                sessionRole = identity.roleOrNull,
+                sessionExpiresUnix = identity.expiresUnix,
+                sessionError = null,
+            )
+        }
+    }
+
+    fun refreshOperations(offset: Int? = null) {
+        val filter = currentFilter(offset ?: management.operationsOffset)
+        loadPage(filter, append = offset != null && offset != 0 && management.operations.isNotEmpty())
+    }
+
+    fun applyOperationsFilters(kind: String, state: String, target: String, from: String, to: String) {
+        management = management.copy(
+            filterKind = kind, filterState = state, filterTarget = target, filterFrom = from, filterTo = to,
+            operations = emptyList(), operationsNext = null, operationsOffset = 0,
+        )
+        loadPage(currentFilter(0), append = false)
+    }
+
+    fun moreOperations() {
+        val next = management.operationsNext ?: return
+        loadPage(currentFilter(next), append = true)
+    }
+
+    fun selectOperation(record: io.baft.operator.core.OperationRecord?) {
+        management = management.copy(selectedOperation = record)
+    }
+
+    fun refreshFleet() {
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
+            management = management.copy(fleetError = "no-credential")
+            return
+        }
+        val port = connection.localPort
+        if (port == null) {
+            management = management.copy(fleetError = "no-forward")
+            addLog("fleet read: no live forward")
+            return
+        }
+        if (management.loading) return
+        management = management.copy(loading = true, fleetError = null)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().fleet(port, credential) }.getOrNull()
+            management = management.copy(loading = false, readAt = stamp())
+            when {
+                answer == null -> management = setFleetError("other")
+                answer.status == 503 -> management = management.copy(
+                    fleetError = "no-store", noStore = true,
+                )
+                answer.status == 401 -> management = management.copy(fleetError = "forbidden")
+                answer.value == null -> management = setFleetError("unavailable")
+                else -> {
+                    management = management.copy(fleet = answer.value, fleetError = null)
+                    addLog("fleet read: ${answer.value.nodes.size} node(s)")
+                }
+            }
+        }
+    }
+
+    fun refreshAccounts() {
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
+            management = management.copy(accountsError = "no-credential")
+            return
+        }
+        val port = connection.localPort
+        if (port == null) {
+            management = management.copy(accountsError = "no-forward")
+            return
+        }
+        if (management.loading) return
+        management = management.copy(loading = true, accountsError = null)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().operators(port, credential) }.getOrNull()
+            management = management.copy(loading = false, readAt = stamp())
+            when {
+                answer == null -> management = management.copy(accountsError = "other")
+                answer.status == 503 -> management = management.copy(accountsError = "no-store", noStore = true)
+                answer.status == 401 -> management = management.copy(accountsError = "forbidden")
+                answer.value == null -> management = management.copy(accountsError = "unavailable")
+                else -> {
+                    management = management.copy(accounts = answer.value.operators, accountsError = null)
+                    addLog("account list read: ${answer.value.operators.size}")
+                }
+            }
+        }
+    }
+
+    fun createAccount(operator: String, role: Role, password: String) {
+        if (management.accountBusy != null) return
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
+        val port = connection.localPort
+        if (credential == null || port == null) return
+        val name = operator.trim()
+        if (name.isEmpty()) return
+        management = management.copy(accountBusy = "create", accountError = null, accountResult = null)
+        viewModelScope.launch {
+            val answer = runCatching {
+                ManagementApiClient().createAccount(port, credential, name, role, password)
+            }.getOrNull()
+            accountDone(answer, revoked = 0)
+        }
+    }
+
+    fun changeAccountRole(operator: String, role: Role) =
+        accountChange("role:$operator:$role") { port, credential ->
+            ManagementApiClient().setRole(port, credential, operator, role)
+        }
+
+    fun setAccountDisabled(operator: String, disabled: Boolean) =
+        accountChange("${if (disabled) "disable" else "enable"}:$operator") { port, credential ->
+            ManagementApiClient().setDisabled(port, credential, operator, disabled)
+        }
+
+    fun revokeAccounts(operator: String) =
+        accountChange("revoke:$operator") { port, credential ->
+            ManagementApiClient().revoke(port, credential, operator)
+        }
+
+    /** The expiry the Agent published, shown in the app's time zone. */
+    private fun formatUnix(unix: Long?): String {
+        if (unix == null) return "unknown"
+        val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+            .withZone(ZoneId.systemDefault())
+        return formatter.format(Instant.ofEpochSecond(unix))
+    }
+
+    fun sessionErrorKey(): String? = management.sessionError
+
+    fun formattedExpiry(unix: Long?): String = formatUnix(unix)
+
+    fun formattedTime(unix: Long?): String = formatUnix(unix)
+
+    fun sessionExpiryKind(): AuthRules.Expiry {
+        val now = System.currentTimeMillis() / 1000L
+        return AuthRules.expiry(management.sessionExpiresUnix, now)
+    }
+
+    fun operationStateLabel(state: String, strings: io.baft.operator.ui.i18n.Strings): String = when (state) {
+        "queued" -> strings.opsStateQueued
+        "running" -> strings.opsStateRunning
+        "succeeded" -> strings.opsStateSucceeded
+        "failed" -> strings.opsStateFailed
+        "cancelled" -> strings.opsStateCancelled
+        "interrupted" -> strings.opsStateInterrupted
+        else -> state.ifBlank { strings.unknown }
+    }
+
+    fun roleLabel(role: Role?, strings: io.baft.operator.ui.i18n.Strings): String = when (role) {
+        Role.VIEWER -> strings.roleViewer
+        Role.OPERATOR -> strings.roleOperator
+        Role.ADMINISTRATOR -> strings.roleAdministrator
+        Role.OWNER -> strings.roleOwner
+        null -> strings.unknown
+    }
+
+    fun isLastOwner(account: io.baft.operator.core.OperatorAccount): Boolean {
+        if (account.roleOrNull != Role.OWNER || account.disabled) return false
+        val owners = management.accounts.filter {
+            it.roleOrNull == Role.OWNER && !it.disabled
+        }
+        return owners.size <= 1
+    }
+
+    fun canManageAccounts(): Boolean = management.sessionRole == Role.OWNER
+
+    private fun storedCredential(): String? {
+        if (!storedSessionActive) return null
+        return runCatching { sessionStore.load() }.getOrNull()?.session?.takeIf { it.isNotBlank() }
+    }
+
+    private fun acceptGrant(grant: SessionGrant?) {
+        val token = grant?.session ?: return
+        val name = grant.operator.orEmpty()
+        val role = grant.roleOrNull
+        val expiry = grant.expiresUnix
+        runCatching { sessionStore.save(token, name, role, expiry) }
+            .onSuccess { storedSessionActive = true }
+            .onFailure { addLog("session could not be sealed: ${it.javaClass.simpleName}") }
+        management = management.copy(
+            sessionOperator = name.ifBlank { null },
+            sessionRole = role,
+            sessionExpiresUnix = expiry,
+            sessionError = null,
+        )
+    }
+
+    private fun currentFilter(offset: Int): OperationsFilter {
+        val since = OperationsFilter.fromDate(management.filterFrom)
+        val untilText = management.filterTo
+        val until = OperationsFilter.fromDate(untilText)?.plus(86_400L)
+        return OperationsFilter(
+            kind = management.filterKind.takeIf { it.isNotBlank() },
+            state = management.filterState.takeIf { it.isNotBlank() },
+            target = management.filterTarget.takeIf { it.isNotBlank() },
+            sinceUnix = since,
+            untilUnix = until,
+            limit = 25,
+            offset = offset,
+        )
+    }
+
+    private fun loadPage(filter: OperationsFilter, append: Boolean) {
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
+            management = management.copy(error = "no-credential")
+            return
+        }
+        val port = connection.localPort
+        if (port == null) {
+            management = management.copy(error = "no-forward")
+            addLog("ledger read: no live forward")
+            return
+        }
+        if (management.loading) return
+        management = management.copy(loading = true, error = null)
+        viewModelScope.launch {
+            val answer = runCatching { ManagementApiClient().operations(port, credential, filter) }.getOrNull()
+            management = management.copy(loading = false, readAt = stamp())
+            when {
+                answer == null -> management = management.copy(error = "other")
+                answer.status == 503 -> management = management.copy(error = "no-store", noStore = true)
+                answer.status == 401 -> management = management.copy(error = "forbidden")
+                answer.value == null -> management = management.copy(error = "unavailable")
+                else -> {
+                    val page = answer.value
+                    management = management.copy(
+                        operations = if (append) {
+                            management.operations + page.operations
+                        } else {
+                            page.operations
+                        },
+                        operationsTotal = page.total,
+                        operationsNext = page.nextOffset,
+                        operationsOffset = page.offset,
+                        error = null,
+                    )
+                    addLog("ledger read: ${page.operations.size} record(s)")
+                }
+            }
+        }
+    }
+
+    private fun setFleetError(error: String): ManagementState {
+        addLog("fleet read failed: $error")
+        return management.copy(fleetError = error)
+    }
+
+    private fun accountChange(
+        busyKey: String,
+        action: suspend (Int, String) -> AgentAnswer<io.baft.operator.core.ManagementAnswer>,
+    ) {
+        if (management.accountBusy != null) return
+        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
+        val port = connection.localPort
+        if (credential == null || port == null) return
+        management = management.copy(accountBusy = busyKey, accountError = null, accountResult = null, accountRevoked = null)
+        viewModelScope.launch {
+            val answer = runCatching { action(port, credential) }.getOrNull()
+            accountDone(answer, revoked = answer?.value?.revokedSessions ?: 0)
+        }
+    }
+
+    private fun accountDone(
+        answer: AgentAnswer<io.baft.operator.core.ManagementAnswer>?,
+        revoked: Int,
+    ) {
+        management = management.copy(accountBusy = null)
+        val value = answer?.value
+        when {
+            answer == null -> management = management.copy(accountError = "other")
+            answer.status == 401 -> management = management.copy(accountError = "forbidden")
+            answer.status == 403 -> management = management.copy(accountError = "forbidden")
+            answer.status == 409 -> management = management.copy(
+                accountError = value?.error ?: "conflict",
+            )
+            answer.status == 200 || answer.status == 201 -> management = management.copy(
+                accountResult = value?.error ?: "ok",
+                accountRevoked = if (revoked > 0) revoked else null,
+                accountError = null,
+            )
+            else -> management = management.copy(accountError = value?.error ?: answer.message ?: "other")
+        }
+        addLog("account change answered: ${answer?.status}")
+        refreshAccounts()
     }
 
     override fun onCleared() {
