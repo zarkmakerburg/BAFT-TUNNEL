@@ -210,10 +210,14 @@ jobs:
           attempt=1
           while :; do
             echo "== gradle build attempt $attempt" | tee -a "$log"
-            if ./gradlew --no-daemon --stacktrace --max-workers=2 \
+            # A bounded build: a stalled download must fail the step with the log, never hang for an hour.
+            if timeout --signal=TERM --kill-after=120 1500 \
+                 ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
                  :app:assembleDebug :app:assembleDebugAndroidTest >>"$log" 2>&1; then
               break
             fi
+            echo "gradle build attempt $attempt ended (exit $?); last 40 log lines:" | tee -a "$log"
+            tail -40 "$log" | tee -a "$log"
             if [ "$attempt" -ge 3 ]; then
               echo '::error::the Gradle build failed three times; the log is in the evidence artifact'
               tail -80 "$log" || true
@@ -231,7 +235,8 @@ jobs:
         run: |
           set -eu
           apk="app/build/outputs/apk/debug/app-debug.apk"
-          sha256sum "$apk"
+          # Kept in the evidence artifact, so the APK digest can be quoted from the file, not the console.
+          sha256sum "$apk" | tee "${GITHUB_WORKSPACE}/apk-sha256.txt"
           adb install -r -t "$apk"
           adb shell pm list packages | grep -i baft || true
       - name: Run the instrumented tests on the emulator
@@ -242,7 +247,9 @@ jobs:
           set -eu
           log="$RUNNER_TEMP/gradle-test.log"
           status=0
-          ./gradlew --no-daemon --stacktrace \
+          # Bounded, for the same reason as the build: the step must end with a result and a log.
+          timeout --signal=TERM --kill-after=120 2400 \
+            ./gradlew --no-daemon --stacktrace --console=plain \
             -Pandroid.testInstrumentationRunnerArguments.baftAgentPort="$AGENT_PORT" \
             -Pandroid.testInstrumentationRunnerArguments.baftAgentToken="$AGENT_TOKEN" \
             :app:connectedDebugAndroidTest >>"$log" 2>&1 || status=$?
@@ -301,6 +308,7 @@ jobs:
             health.json
             gradle-build.log
             gradle-test.log
+            apk-sha256.txt
           if-no-files-found: ignore
           retention-days: 14
       - name: Stop the emulator and the Agent
