@@ -3,6 +3,11 @@
 **Evidence level: LOCAL SIMULATION + CI (hosted runner). Not LAB, not Stable, not Production, not
 independently reviewed.**
 
+**Current interpretation (2026-12-11):** the measurements below retain their recorded baselines.
+The behaviour summary includes the later P1-R2 reload fix; P1-R1 remains an open owner decision.
+Acceptance follows [SECURITY_ACCEPTANCE_POLICY.md](SECURITY_ACCEPTANCE_POLICY.md): independent
+reviewer sign-off is not a gate, while technical evidence and residual-risk disposition remain required.
+
 Scope: on `main` `b64ab8566d9ff4d32ba3a76b89918f888f83e55d` (the PR #669 squash merge), establish by
 execution — not by reading code — what happens to a session's authorization in three situations:
 
@@ -20,14 +25,19 @@ UNKNOWN for that reason.
 | Case | Behaviour | Where the test lives |
 |---|---|---|
 | Revocation mid-session (Direct/TLS) | **The live session is not re-evaluated.** It keeps carrying byte-exact on the credential it presented at handshake, indefinitely; there is no time bound. Every *new* establishment is refused. | `tunnel::tests::revoked_peer_keeps_carrying_on_the_live_direct_session_and_the_next_establishment_is_refused` |
-| Revocation mid-flow (datagram) | The established flow keeps carrying (a live session is not re-evaluated), and a CRL pushed onto a **running** plane applies to the handshakes that start after it, without a restart — fixed after this pass measured the gap; see [P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md). | `udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart` |
-| Revoked peer, fresh establishment | Refused on both planes, with the refusal attributed to the secure channel and no peer/bytes. | the first name above (Direct/TLS) and `udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane` (datagram) |
-| Stale credential replay | A credential saved before the revocation cannot be replayed after it: refused at the secure channel, no session created. | `tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it` |
+| Revocation mid-flow (datagram) | The established flow keeps carrying (a live session is not re-evaluated), and a CRL pushed onto a **running** plane applies to handshakes that start after the plane observes and loads it, without a restart — fixed after this pass measured the gap; see [P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md). | `udp_relay::tests::simulated_crl_pushed_under_a_live_flow_applies_to_new_handshakes_without_a_restart` |
+| Revoked peer, fresh establishment | Refused on both planes, with no usable session or forwarded bytes. The Direct/TLS diagnostic tier depends on alert timing; see §2.1 and P1-R3. | the first name above (Direct/TLS) and `udp_relay::tests::simulated_revoked_client_certificate_is_refused_by_the_datagram_plane` (datagram) |
+| Stale credential replay | A credential saved before revocation cannot establish a new session after it. Refusal is deterministic; its Direct/TLS diagnostic tier is not. | `tunnel::tests::credentials_saved_before_a_revocation_cannot_be_replayed_after_it` |
 
-The reason the answers differ per plane is structural, not an oversight to hide: rustls verifies a peer
-certificate **at handshake time**, and the tunnel multiplexes every forwarded connection as a stream on
-that one session, so there is no second authorization decision to fail closed at. The datagram plane
-builds its `WebPkiClientVerifier` once in `serve` and keeps it for the process's life.
+Both planes verify peer certificates **at handshake time** and do not re-evaluate established
+sessions. The TCP tunnel multiplexes forwarded connections as streams on one session, so opening a
+new stream does not perform another certificate check. For new handshakes, the TCP acceptor checks
+its PKI files per accepted connection; the datagram serving plane polls its files on a 250 ms
+cadence and rebuilds its server configuration when they change, refusing new handshakes if the changed
+material does not load. Its forwarding half checks the files when it dials. This cadence is not a
+hard real-time revocation bound: handshakes already started use their existing configuration, and
+established sessions retain the P1-R1 boundary. The former process-lifetime datagram verifier was
+P1-R2, fixed in [P1_UDP_CRL_FRESHNESS.md](P1_UDP_CRL_FRESHNESS.md).
 
 ## 1. What was measured
 
@@ -169,7 +179,7 @@ CRL at each new *stream* on a session (fail closed at the next authorization poi
 streams alone), (b) cap session age and force a re-handshake, or (c) keep handshake-only authorization
 and rely on restart. None of these is implemented here; this document does not claim one.
 
-**P1-R2 (Low, fixed and evidenced locally; not reviewed closed).** The datagram plane's verifier was
+**P1-R2 (Low, fixed and evidenced locally; technical disposition remains open).** The datagram plane's verifier was
 built at `serve` start, so a CRL push did not apply until the plane restarted: `--no-restart` reached
 the TCP carrier and silently not this plane. The plane now follows its files (a 250 ms tick rebuilding
 `quinn::ServerConfig`, fail closed while changed material does not load) and its forwarding half
