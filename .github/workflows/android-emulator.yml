@@ -137,8 +137,8 @@ jobs:
       - name: Save the logcat and the device state
         if: always()
         run: |
-          adb logcat -d > "$RUNNER_TEMP/logcat.txt" || true
-          adb shell getprop > "$RUNNER_TEMP/getprop.txt" || true
+          timeout 90 adb -s emulator-5554 logcat -d > "$RUNNER_TEMP/logcat.txt" || true
+          timeout 20 adb -s emulator-5554 shell getprop > "$RUNNER_TEMP/getprop.txt" || true
           cp "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/logcat.txt" "$RUNNER_TEMP/getprop.txt" "${GITHUB_WORKSPACE}/" || true
           tail -40 "$RUNNER_TEMP/logcat.txt" || true
       - name: Upload the test reports, logcat and device state
@@ -157,5 +157,5 @@ jobs:
       - name: Stop the emulator
         if: always()
         run: |
-          adb emu kill || true
-          adb kill-server || true
+          timeout 30 adb -s emulator-5554 emu kill || true
+          timeout 20 adb kill-server || true
