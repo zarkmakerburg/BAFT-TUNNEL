@@ -3,7 +3,6 @@ package io.baft.operator
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -29,12 +28,13 @@ import org.junit.runner.RunWith
  * overlay and nothing else. These tests start [MainActivity] itself, so they read what the app does
  * on a device.
  *
- * The clock is manual on purpose. The app draws a background animation that never ends, so a test
- * that waits for the screen to fall idle waits forever. Every step here advances the clock by hand
- * instead: the test moves time, the screen draws one frame, the test reads the result.
+ * The class is deliberately small and does no waiting of its own: no `waitForIdle`, no sleeps, no
+ * retry loop. Each step reads the screen the app has already built. A manual clock was tried first
+ * and removed: with `mainClock.autoAdvance = false` the first interaction that syncs with the
+ * framework never returns, so the test hung instead of failing.
  */
 @RunWith(AndroidJUnit4::class)
-class InstallNavClockInstrumentedTest {
+class InstallNavInstrumentedTest {
 
     @get:Rule
     val rule = createEmptyComposeRule()
@@ -61,32 +61,17 @@ class InstallNavClockInstrumentedTest {
         )
     }
 
-    /** Starts the activity, then stops time so the endless background animation cannot block us. */
-    private fun launch(): ActivityScenario<MainActivity> {
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
-        // One read of the real screen tells the rule that a hierarchy exists, so the clock can be held.
-        rule.onAllNodes(hasText(strings.tabHome), useUnmergedTree = true).fetchSemanticsNodes()
-        rule.mainClock.autoAdvance = false
-        frames()
-        return scenario
-    }
+    private fun launch(): ActivityScenario<MainActivity> = ActivityScenario.launch(MainActivity::class.java)
 
-    /** One frame is all the screen needs to show the state that the last action asked for. */
-    private fun frames(count: Int = 3) {
-        repeat(count) { rule.mainClock.advanceTimeByFrame() }
-    }
-
-    /** Chooses a bottom-bar item or a button by its text, then lets the screen draw one frame. */
+    /** Chooses a bottom-bar item or a button by its text. */
     private fun tap(label: String) {
         val node = rule.onNodeWithText(label)
         runCatching { node.performScrollTo() }
         node.performClick()
-        frames()
     }
 
     private fun back(scenario: ActivityScenario<MainActivity>) {
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        frames()
     }
 
     /** The Install screen always shows this heading while it is open, and nothing else does. */
@@ -158,7 +143,6 @@ class InstallNavClockInstrumentedTest {
             openInstall()
 
             rule.onAllNodes(hasSetTextAction())[0].performTextReplacement("edge1")
-            frames()
             rule.onNodeWithText("edge1").assertIsDisplayed()
 
             tap(strings.tabHome)
