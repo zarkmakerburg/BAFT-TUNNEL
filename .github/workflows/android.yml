@@ -21,6 +21,8 @@ env:
   # proven against; a changed archive fails the checksum step instead of silently moving the SDK.
   CMDLINE_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
   CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+  # Bump this when the contents of the Gradle cache change shape, so an old archive is not read back.
+  GRADLE_CACHE_VERSION: v1
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -60,6 +62,25 @@ jobs:
           "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Restore the pinned Gradle dependency cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache v6.1.0
+        with:
+          # The same key inputs and paths as the emulator gate (android-emulator.yml), so one
+          # archive serves both workflows. Only download paths are cached: no build output, no
+          # transforms, no credentials. A changed catalog makes a new key; the prefix still
+          # restores the nearest older archive, which is a full archive restore, not a delta.
+          key: >-
+            gradle-${{ env.GRADLE_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles(
+            'android/operator-app/gradle/libs.versions.toml',
+            'android/operator-app/build.gradle.kts',
+            'android/operator-app/settings.gradle.kts',
+            'android/operator-app/app/build.gradle.kts',
+            'android/operator-app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ env.GRADLE_CACHE_VERSION }}-${{ runner.os }}-
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
       - name: Prove the pinned Gradle version and its checksum
         working-directory: android/operator-app
         run: |
