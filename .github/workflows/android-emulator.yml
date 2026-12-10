@@ -198,7 +198,34 @@ jobs:
           adb -s emulator-5554 reverse --list
       - name: Build the debug APK and the test APK from this commit
         working-directory: android/operator-app
-        run: ./gradlew --no-daemon --stacktrace --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+        env:
+          # A cold runner fetches its whole dependency graph; a short network stall must not
+          # cost the run. Slow but finite timeouts, then a bounded retry that reuses the cache.
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.http.connectionTimeout=60000
+            -Dorg.gradle.internal.http.socketTimeout=180000
+        run: |
+          set -eu
+          log="$RUNNER_TEMP/gradle-build.log"
+          attempt=1
+          while :; do
+            echo "== gradle build attempt $attempt" | tee -a "$log"
+            if ./gradlew --no-daemon --stacktrace --max-workers=2 \
+                 :app:assembleDebug :app:assembleDebugAndroidTest >>"$log" 2>&1; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo '::error::the Gradle build failed three times; the log is in the evidence artifact'
+              tail -80 "$log" || true
+              cp "$log" "${GITHUB_WORKSPACE}/gradle-build.log"
+              exit 1
+            fi
+            echo "attempt $attempt failed (most likely a transient repository error); retrying"
+            attempt=$((attempt + 1))
+            sleep 20
+          done
+          grep -E '^BUILD SUCCESSFUL' "$log" || true
+          cp "$log" "${GITHUB_WORKSPACE}/gradle-build.log"
       - name: Record the installed APK digest
         working-directory: android/operator-app
         run: |
@@ -213,10 +240,15 @@ jobs:
           AGENT_TOKEN: ${{ env.AGENT_TOKEN }}
         run: |
           set -eu
+          log="$RUNNER_TEMP/gradle-test.log"
+          status=0
           ./gradlew --no-daemon --stacktrace \
             -Pandroid.testInstrumentationRunnerArguments.baftAgentPort="$AGENT_PORT" \
             -Pandroid.testInstrumentationRunnerArguments.baftAgentToken="$AGENT_TOKEN" \
-            :app:connectedDebugAndroidTest
+            :app:connectedDebugAndroidTest >>"$log" 2>&1 || status=$?
+          tail -40 "$log" || true
+          cp "$log" "${GITHUB_WORKSPACE}/gradle-test.log"
+          exit "$status"
       - name: Summarise the instrumented results
         if: always()
         run: |
@@ -267,7 +299,9 @@ jobs:
             dumpsys-package.txt
             agent.log
             health.json
-          if-no-files-found: warn
+            gradle-build.log
+            gradle-test.log
+          if-no-files-found: ignore
           retention-days: 14
       - name: Stop the emulator and the Agent
         if: always()
