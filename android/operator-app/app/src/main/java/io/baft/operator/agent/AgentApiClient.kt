@@ -58,6 +58,46 @@ class AgentApiClient(
             ?: throw AgentApiException("the tunnel list is not the published document")
     }
 
+    /** `GET /v1/engines`: the discovered catalog. Null on failure is never a fake catalog. */
+    suspend fun engines(forwardedPort: Int, token: String): io.baft.operator.core.EnginesCatalog? = withContext(dispatcher) {
+        try {
+            val body = call(forwardedPort, "GET", "/v1/engines", token, null, timeoutMs)
+            io.baft.operator.core.EnginesJson.parse(body)
+        } catch (_: AgentApiException) {
+            null
+        }
+    }
+
+    /** `GET /v1/geo`: country only, never the address. Null on failure. */
+    suspend fun geo(forwardedPort: Int, token: String): io.baft.operator.core.GeoReport? = withContext(dispatcher) {
+        try {
+            val body = call(forwardedPort, "GET", "/v1/geo", token, null, timeoutMs)
+            io.baft.operator.core.GeoJson.parse(body)
+        } catch (_: AgentApiException) {
+            null
+        }
+    }
+
+    /** `GET /v1/diagnostics`: the stored report. Null when the Agent has none. */
+    suspend fun diagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport? = withContext(dispatcher) {
+        try {
+            val body = call(forwardedPort, "GET", "/v1/diagnostics", token, null, timeoutMs)
+            io.baft.operator.core.DiagnosticsJson.parse(body)
+        } catch (_: AgentApiException) {
+            null
+        }
+    }
+
+    /** `POST /v1/diagnostics`: runs the tiers. Null when the Agent cannot run them. */
+    suspend fun runDiagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport? = withContext(dispatcher) {
+        try {
+            val body = call(forwardedPort, "POST", "/v1/diagnostics", token, "{}", actionTimeoutMs)
+            io.baft.operator.core.DiagnosticsJson.parse(body)
+        } catch (_: AgentApiException) {
+            null
+        }
+    }
+
     suspend fun lifecycle(forwardedPort: Int, token: String, body: String): TunnelReceipt =
         action(forwardedPort, token, "/v1/tunnel/lifecycle", body)
 
