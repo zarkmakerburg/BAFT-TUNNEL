@@ -22,7 +22,11 @@ env:
   CMDLINE_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
   CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
   # Bump this when the contents of the Gradle cache change shape, so an old archive is not read back.
-  GRADLE_CACHE_VERSION: v1
+  # v2: the archive now also holds the lint graph. Lint resolves an extra graph (lint-gradle and
+  # its detached configuration) that the emulator build never downloads, so the v1 archive lacked
+  # it and lint fetched it live (post-merge run 48573483916 attempt 1 hit Maven Central HTTP 429).
+  # See the fetch step in the android job.
+  GRADLE_CACHE_VERSION: v2
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -81,6 +85,20 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper/dists
+      - name: Fetch the whole dependency graph, lint included
+        working-directory: android/operator-app
+        # The android job restores the shared archive, then build/test/lint/compile download
+        # lines into modules-2. Cache entries are immutable and an exact hit never re-saves,
+        # so once the v2 archive is written it can only be written by a run whose restore
+        # missed the exact v2 key. That is this step's job on the first v2 run: after the
+        # restore (which may have restored the v1 archive by prefix), assembleDebug fills the
+        # build graph, then lintDebug fills the lint graph that the emulator build never
+        # downloads and that caused the HTTP 429 in run 48573483916 attempt 1.
+        # The post step of the restore step then saves the enriched modules-2 under the v2
+        # key. Lint stays the real gate below; this fetch is not a verdict.
+        run: |
+          set -eu
+          ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:lintDebug
       - name: Prove the pinned Gradle version and its checksum
         working-directory: android/operator-app
         run: |
