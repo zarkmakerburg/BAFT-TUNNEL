@@ -863,8 +863,13 @@ LOSS_STATE_IRAN="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; p
 LOSS_PROBE="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("probe_loss"))')"
 LOSS_REASONS="$(printf '%s\n' "$LOSS_HEALTH" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("reasons")))')"
 echo "TH_LOSS_ARM state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE reasons=$LOSS_REASONS observed_probe_verdict=$LOSS_PROBE_OK"
-[[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
-(( LOSS_PROBE_OK )) || { echo 'heavy loss never reported unavailable for probe loss' >&2; exit 1; }
+# The expectation of this arm IS the unit's own verdict: heavy loss must read "unavailable" with a
+# probe-loss reason. Printing only that state in the summary made a passing arm look like an arm that
+# never measured anything, so the arm now states its own PASS/FAIL token next to the state it saw.
+[[ "$LOSS_STATE_IRAN" == "unavailable" ]] || { echo "TH_LOSS_ARM_VERDICT=FAIL reason=state-$LOSS_STATE_IRAN expected=unavailable" >&2; echo "heavy loss did not report unavailable: $LOSS_STATE_IRAN" >&2; exit 1; }
+(( LOSS_PROBE_OK )) || { echo 'TH_LOSS_ARM_VERDICT=FAIL reason=no-probe-loss-verdict expected=unavailable-with-probe-loss-reason' >&2; echo 'heavy loss never reported unavailable for probe loss' >&2; exit 1; }
+LOSS_VERDICT=PASS
+echo "TH_LOSS_ARM_VERDICT=PASS expected=unavailable observed_state=$LOSS_STATE_IRAN probe_loss=$LOSS_PROBE"
 ssh_host iran "tc qdisc del dev lo root" || true
 wait "$LOSS_LOAD_JOB" || true
 cat "$LOCAL_TMP/loss-load.out" || true
@@ -873,13 +878,21 @@ sleep 30
 echo "TH_FAILURE_INJECTED unit=$RELAY_UNIT"
 ssh_host iran "systemctl stop '$RELAY_UNIT'"
 LEFT=0
+CUT_ATTEMPTS=0
+CUT_STATE=none
 for attempt in {1..12}; do
   sleep 5
   state="$(read_health iran | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
   echo "TH_AFTER_CUT attempt=$attempt state=$state"
+  CUT_ATTEMPTS=$attempt
+  CUT_STATE=$state
   if [[ "$state" != healthy && "$state" != authenticated ]]; then LEFT=1; break; fi
 done
-(( LEFT )) || { echo 'health still reports healthy/authenticated with the carrier cut' >&2; exit 1; }
+# Same rule as the heavy-loss arm: the negative control must say PASS or FAIL itself, because the state
+# it wants (anything but healthy/authenticated) looks like "no result" when it is printed alone.
+(( LEFT )) || { echo "TH_CUT_ARM_VERDICT=FAIL reason=state-$CUT_STATE after_attempts=$CUT_ATTEMPTS expected=not-healthy-or-authenticated" >&2; echo 'health still reports healthy/authenticated with the carrier cut' >&2; exit 1; }
+CUT_VERDICT=PASS
+echo "TH_CUT_ARM_VERDICT=PASS expected=not-healthy-or-authenticated observed_state=$CUT_STATE after_attempts=$CUT_ATTEMPTS"
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
@@ -914,5 +927,5 @@ if failed:
     raise SystemExit(1)
 print("TH_RESOURCES_VERDICT=pass samples=%d" % len(rows))
 PYRES
-echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state resources=pass"
-echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"
+echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_VERDICT heavy_loss_state=$LOSS_STATE_IRAN after_cut=$CUT_VERDICT after_cut_state=$CUT_STATE resources=pass"
+echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_VERDICT heavy_loss_state=$LOSS_STATE_IRAN after_cut=$CUT_VERDICT after_cut_state=$CUT_STATE"
