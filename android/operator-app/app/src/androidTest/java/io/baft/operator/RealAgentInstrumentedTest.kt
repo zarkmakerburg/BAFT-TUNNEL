@@ -201,13 +201,19 @@ class RealAgentInstrumentedTest {
             client.whoAmI(port(), token).status,
         )
 
-        // Revocation ends sessions; only disabling the account stops a new sign in.
+        // Revocation ends sessions; only disabling the account stops a new sign in. A sign-in for a
+        // disabled account gets the Agent's one fixed answer, on purpose: it never says whether an
+        // account exists, so the reason is BAD_CREDENTIALS and not DISABLED.
         val disabled = client.setDisabled(port(), agentToken(), operator, true)
         assertEquals("disabling answers 200: ${disabled.message}", 200, disabled.status)
         val refused = client.login(port(), operator, password)
         assertEquals("a disabled account is refused", 401, refused.status)
         assertNull("no session is offered", refused.value?.session)
-        assertEquals(AuthRules.Failure.DISABLED, AuthRules.failure(refused.status, refused.reason))
+        assertEquals(
+            "the Agent gives one fixed answer",
+            AuthRules.Failure.BAD_CREDENTIALS,
+            AuthRules.failure(refused.status, refused.reason),
+        )
 
         // Leave the account usable, so a later run of this class starts from the same state.
         val enabled = client.setDisabled(port(), agentToken(), operator, false)
