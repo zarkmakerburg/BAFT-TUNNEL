@@ -1,15 +1,15 @@
 package io.baft.operator
 
 import android.app.Application
-import android.accessibilityservice.AccessibilityService
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.baft.operator.core.Lang
 import io.baft.operator.core.ServerProfile
+import io.baft.operator.ui.InstallFailure
 import io.baft.operator.ui.InstallStage
 import io.baft.operator.ui.OperatorApp
 import io.baft.operator.ui.OperatorViewModel
@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
 class UiInstallNavInstrumentedTest {
 
     @get:Rule
-    val rule = createComposeRule()
+    val rule = createAndroidComposeRule<MainActivity>()
 
     private val strings = stringsFor(Lang.EN)
 
@@ -55,6 +55,10 @@ class UiInstallNavInstrumentedTest {
         return vm
     }
 
+    /**
+     * Opens the Install screen. The Settings tab keeps a button with the same label, so the screen
+     * itself is recognised by its own heading, not by the text that opened it.
+     */
     private fun openInstall(vm: OperatorViewModel) {
         rule.setContent { OperatorApp(vm) }
         rule.waitForIdle()
@@ -62,7 +66,11 @@ class UiInstallNavInstrumentedTest {
         rule.waitForIdle()
         rule.onNodeWithText(strings.installTitle).performClick()
         rule.waitForIdle()
-        rule.onNodeWithText(strings.installTitle).assertIsDisplayed()
+        rule.onNodeWithText(strings.installAutoTitle).assertIsDisplayed()
+    }
+
+    private fun assertInstallScreenClosed() {
+        rule.onNodeWithText(strings.installAutoTitle).assertDoesNotExist()
     }
 
     @Test
@@ -82,11 +90,11 @@ class UiInstallNavInstrumentedTest {
             rule.waitForIdle()
             rule.onNodeWithText(strings.installTitle).performClick()
             rule.waitForIdle()
-            rule.onNodeWithText(strings.installTitle).assertIsDisplayed()
+            rule.onNodeWithText(strings.installAutoTitle).assertIsDisplayed()
 
             rule.onNodeWithText(label).performClick()
             rule.waitForIdle()
-            rule.onNodeWithText(strings.installTitle).assertDoesNotExist()
+            assertInstallScreenClosed()
         }
     }
 
@@ -95,11 +103,10 @@ class UiInstallNavInstrumentedTest {
         val vm = viewModelWithAServer()
         openInstall(vm)
 
-        InstrumentationRegistry.getInstrumentation().uiAutomation
-            .performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
 
-        rule.onNodeWithText(strings.installTitle).assertDoesNotExist()
+        assertInstallScreenClosed()
         rule.onNodeWithText(strings.settingsBody).assertIsDisplayed()
     }
 
@@ -108,35 +115,43 @@ class UiInstallNavInstrumentedTest {
         val vm = viewModelWithAServer()
         openInstall(vm)
 
-        // No SSH session here, so this check ends in the screen's own "connect first" state.
-        rule.onNodeWithText(strings.installCheckServer).performClick()
+        vm.setInstallInstance("edge1")
         rule.waitForIdle()
-        assertEquals(InstallStage.FAILED, vm.install.stage)
-        rule.onNodeWithText(strings.installFailureNoSession).assertIsDisplayed()
+        rule.onNodeWithText("edge1").assertIsDisplayed()
 
         rule.onNodeWithText(strings.tabHome).performClick()
         rule.waitForIdle()
-        rule.onNodeWithText(strings.installFailureNoSession).assertDoesNotExist()
+        assertInstallScreenClosed()
 
         rule.onNodeWithText(strings.tabSettings).performClick()
         rule.waitForIdle()
         rule.onNodeWithText(strings.installTitle).performClick()
         rule.waitForIdle()
 
-        assertEquals("the install state lives in the view model, not in the screen", InstallStage.FAILED, vm.install.stage)
-        rule.onNodeWithText(strings.installFailureNoSession).assertIsDisplayed()
+        assertEquals(
+            "the install state lives in the view model, not in the screen",
+            "edge1",
+            vm.install.instance,
+        )
+        rule.onNodeWithText("edge1").assertIsDisplayed()
     }
 
     @Test
-    fun anInstallNeverStartsFromTheCheckButton() {
+    fun aCheckWithoutASessionSaysSoAndStartsNothing() {
         val vm = viewModelWithAServer()
         openInstall(vm)
 
-        rule.onNodeWithText(strings.installCheckServer).performClick()
+        // No SSH session is open in this test, so the screen must say what is missing.
+        assertEquals(InstallStage.DISCONNECTED, vm.install.stage)
+        rule.onNodeWithText(strings.installFailureNoSession).assertIsDisplayed()
+
+        vm.checkInstallTarget()
         rule.waitForIdle()
 
-        assertEquals("checking the server must not install anything", InstallStage.FAILED, vm.install.stage)
+        assertEquals(InstallStage.DISCONNECTED, vm.install.stage)
+        assertEquals(InstallFailure.NO_SESSION, vm.install.failure)
         assertFalse(vm.install.busy)
+        assertEquals("a check must not install anything", 0, vm.install.steps.size)
     }
 
     @Test
