@@ -36,13 +36,32 @@ data class ExecResult(
     val ok: Boolean get() = !timedOut && exitCode == 0
 }
 
+/** The transport boundary used by the operator; every session owns exactly one Agent forward. */
+interface SshClient {
+    fun connect(profile: ServerProfile, log: (String) -> Unit = {}): SshSession
+}
+
+interface SshSession {
+    val localForwardPort: Int
+    val hostKeyFingerprint: String
+    val connected: Boolean
+    fun exec(
+        command: String,
+        timeoutMs: Int = 120_000,
+        maxBytes: Int = 512_000,
+        onLine: (String) -> Unit = {},
+    ): ExecResult
+    fun openShell(cols: Int = 100, rows: Int = 30): ShellChannel
+    fun close()
+}
+
 /** Holds the live SSH session and its loopback forward to the Agent. */
 class SshConnection internal constructor(
     private val session: Session,
-    val localForwardPort: Int,
-    val hostKeyFingerprint: String,
-) {
-    val connected: Boolean get() = session.isConnected
+    override val localForwardPort: Int,
+    override val hostKeyFingerprint: String,
+) : SshSession {
+    override val connected: Boolean get() = session.isConnected
 
     /**
      * Runs one command on the server over this session and returns what it printed.
@@ -50,11 +69,11 @@ class SshConnection internal constructor(
      * The command is built by [io.baft.operator.core.AgentInstaller] from a checked instance name;
      * no field text is joined to it. Output is capped so a chatty command cannot fill the memory.
      */
-    fun exec(
+    override fun exec(
         command: String,
-        timeoutMs: Int = 120_000,
-        maxBytes: Int = 512_000,
-        onLine: (String) -> Unit = {},
+        timeoutMs: Int,
+        maxBytes: Int,
+        onLine: (String) -> Unit,
     ): ExecResult {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
@@ -114,7 +133,7 @@ class SshConnection internal constructor(
         }
     }.also { it.isDaemon = true; it.start() }
 
-    fun openShell(cols: Int = 100, rows: Int = 30): ShellChannel {
+    override fun openShell(cols: Int, rows: Int): ShellChannel {
         val channel = session.openChannel("shell") as ChannelShell
         channel.setPty(true)
         channel.setPtyType("xterm-256color", cols, rows, 0, 0)
@@ -122,7 +141,7 @@ class SshConnection internal constructor(
         return ShellChannel(channel)
     }
 
-    fun close() {
+    override fun close() {
         if (session.isConnected) session.disconnect()
     }
 }
@@ -179,9 +198,9 @@ internal class PinnedHostKeyRepository(private val pin: HostKeyPin?) : HostKeyRe
 }
 
 /** mwiede/JSch client: pinned host key, password and/or public-key auth, one loopback forward. */
-class JschSshClient(private val connectTimeoutMs: Int = 20_000) {
+class JschSshClient(private val connectTimeoutMs: Int = 20_000) : SshClient {
 
-    fun connect(profile: ServerProfile, log: (String) -> Unit = {}): SshConnection {
+    override fun connect(profile: ServerProfile, log: (String) -> Unit): SshConnection {
         val plan = when (val result = LocalForwardPlan.plan(profile.localForwardPort)) {
             is LocalForwardPlan.Result.Ok -> result.plan
             is LocalForwardPlan.Result.Refused -> throw SshFailure(result.reason)

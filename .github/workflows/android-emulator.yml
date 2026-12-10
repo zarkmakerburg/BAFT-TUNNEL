@@ -5,9 +5,16 @@ name: android-emulator
 # kept. A pass here is emulator evidence, not physical-device evidence; the real-device job stays
 # `instrumented` in android.yml.
 on:
+  pull_request:
+    paths:
+      - 'android/operator-app/**'
+      - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: android-emulator-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 env:
   CMDLINE_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
   CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
