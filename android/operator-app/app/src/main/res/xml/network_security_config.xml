@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Agent API is a plain HTTP service on the device's own loopback, reached through the SSH
+  forward, so cleartext is allowed for 127.0.0.1 only. Every other destination keeps the platform
+  default: cleartext refused. Without this file Android 9 and later refused the loopback call and
+  the app could not read or change anything on the Agent.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

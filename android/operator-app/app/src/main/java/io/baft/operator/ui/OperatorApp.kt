@@ -71,14 +71,9 @@ fun OperatorApp(vm: OperatorViewModel = viewModel()) {
         ThemeMode.DARK -> true
     }
     val lang: Lang = vm.lang
-    val strings = remember(lang) { stringsFor(lang) }
 
     BaftTheme(dark = dark) {
-        CompositionLocalProvider(
-            LocalStrings provides strings,
-            LocalLang provides lang,
-            LocalLayoutDirection provides if (lang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-        ) {
+        OperatorLocale(lang) {
             SystemBars(dark)
             LiquidBackdrop {
                 if (vm.profiles.isEmpty()) {
@@ -90,6 +85,22 @@ fun OperatorApp(vm: OperatorViewModel = viewModel()) {
             ConnectionTrustDialog(vm)
         }
     }
+}
+
+/**
+ * The one place that turns a language into its strings and its layout direction. Every screen is
+ * rendered inside it, so a right-to-left language reaches the whole app and an emulator test can
+ * read the same decision the app makes.
+ */
+@Composable
+fun OperatorLocale(lang: Lang, content: @Composable () -> Unit) {
+    val strings = remember(lang) { stringsFor(lang) }
+    CompositionLocalProvider(
+        LocalStrings provides strings,
+        LocalLang provides lang,
+        LocalLayoutDirection provides if (lang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        content = content,
+    )
 }
 
 @Composable
