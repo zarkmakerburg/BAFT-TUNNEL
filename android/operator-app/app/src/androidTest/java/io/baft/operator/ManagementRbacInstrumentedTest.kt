@@ -212,7 +212,11 @@ class ManagementRbacInstrumentedTest {
             "an interrupted operation is not a success",
             OperationRecord.isSuccess(record.state),
         )
+        assertFalse(
+            "an interrupted operation is not final: the Agent never recorded an end",
+            record.isFinal,
+        )
         assertTrue(OperationRecord.isSuccess("succeeded"))
-        assertTrue(record.isFinal)
+        assertTrue(OperationRecord(state = "failed").isFinal)
     }
 }

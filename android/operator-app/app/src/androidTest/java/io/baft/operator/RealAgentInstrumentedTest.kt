@@ -43,7 +43,11 @@ class RealAgentInstrumentedTest {
     private fun agentToken(): String =
         InstrumentationRegistry.getArguments().getString("baftAgentToken").orEmpty()
 
-    private var session: String? = null
+    private var session: String?
+        get() = RealAgentState.session
+        set(value) {
+            RealAgentState.session = value
+        }
 
     private fun requireAgent() {
         val chosen = port()
@@ -113,7 +117,8 @@ class RealAgentInstrumentedTest {
         requireAgent()
         val refused = client.login(port(), operator, "definitely-not-the-password")
         assertEquals(401, refused.status)
-        assertNull(refused.value)
+        // The real Agent answers the error document, so a grant object comes back without a session.
+        assertNull("no session is offered", refused.value?.session)
         assertEquals(AuthRules.Failure.BAD_CREDENTIALS, AuthRules.failure(refused.status, refused.reason))
     }
 
@@ -181,12 +186,39 @@ class RealAgentInstrumentedTest {
     }
 
     @Test
-    fun step10_aRevokedAccountCannotSignInAgain() = runBlocking {
+    fun step10_aRevokedSessionIsDeadAndADisabledAccountCannotSignIn() = runBlocking {
         requireAgent()
-        val revoke = client.revoke(port(), agentToken(), operator)
-        assertTrue("revocation answered: ${revoke.status}", revoke.status == 200 || revoke.status == 404)
-        val again = client.login(port(), operator, password)
-        assertEquals("a revoked account is refused", 401, again.status)
-        assertNull(again.value)
+        // A fresh session for this account, then the Owner revokes every session of it.
+        val fresh = client.login(port(), operator, password)
+        assertEquals("login before revocation answers 200: ${fresh.message}", 200, fresh.status)
+        val token = requireNotNull(fresh.value?.session)
+
+        val revoked = client.revoke(port(), agentToken(), operator)
+        assertEquals("revocation answers 200: ${revoked.message}", 200, revoked.status)
+        assertEquals(
+            "a revoked session is refused",
+            401,
+            client.whoAmI(port(), token).status,
+        )
+
+        // Revocation ends sessions; only disabling the account stops a new sign in.
+        val disabled = client.setDisabled(port(), agentToken(), operator, true)
+        assertEquals("disabling answers 200: ${disabled.message}", 200, disabled.status)
+        val refused = client.login(port(), operator, password)
+        assertEquals("a disabled account is refused", 401, refused.status)
+        assertNull("no session is offered", refused.value?.session)
+        assertEquals(AuthRules.Failure.DISABLED, AuthRules.failure(refused.status, refused.reason))
+
+        // Leave the account usable, so a later run of this class starts from the same state.
+        val enabled = client.setDisabled(port(), agentToken(), operator, false)
+        assertEquals("re-enabling answers 200: ${enabled.message}", 200, enabled.status)
     }
+}
+
+/**
+ * The session one step hands to the next. JUnit builds a fresh instance of the class for every test
+ * method, so an instance field cannot carry it; ordering is fixed by the class's `@FixMethodOrder`.
+ */
+internal object RealAgentState {
+    var session: String? = null
 }

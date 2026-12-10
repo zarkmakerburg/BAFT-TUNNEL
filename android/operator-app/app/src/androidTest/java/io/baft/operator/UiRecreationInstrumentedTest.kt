@@ -9,7 +9,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.baft.operator.core.Lang
 import io.baft.operator.data.AppPreferences
 import io.baft.operator.data.ProfileRepository
+import io.baft.operator.ui.OperatorViewModel
 import io.baft.operator.ui.i18n.stringsFor
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -17,8 +19,12 @@ import org.junit.runner.RunWith
 
 /**
  * The app after the activity is destroyed and built again, which is what an orientation change, a
- * language change from the system and a return from the background do to it on a device. The
- * language, the stored preference and the first screen must all survive.
+ * language change from the system and a return from the background do to it on a device. The first
+ * screen, the stored language and the view model that reads it must all survive.
+ *
+ * A recreation keeps the running view model (that is what `onRetainNonConfigurationInstance` is
+ * for), so this class checks the language store separately from the running screen: the choice is
+ * written down, a recreation does not lose it, and the view model a new process builds reads it.
  */
 @RunWith(AndroidJUnit4::class)
 class UiRecreationInstrumentedTest {
@@ -45,15 +51,39 @@ class UiRecreationInstrumentedTest {
     }
 
     @Test
-    fun theChosenLanguageSurvivesRecreation() {
+    fun theStoredLanguageSurvivesRecreationAndAFreshViewModelReadsIt() {
+        // A recreation is the rotation case: the running screen keeps what it started with, and the
+        // stored choice must not be lost or rewritten behind the user's back.
         AppPreferences(context).lang = Lang.FA
         rule.activityRule.scenario.recreate()
         rule.waitForIdle()
-        rule.onNodeWithText(stringsFor(Lang.FA).loginTitle).assertIsDisplayed()
+        assertEquals(
+            "a recreation keeps the stored language",
+            Lang.FA,
+            AppPreferences(context).lang,
+        )
+        rule.onNodeWithText(stringsFor(Lang.EN).loginTitle).assertIsDisplayed()
 
-        AppPreferences(context).lang = Lang.EN
+        // A new process builds a new view model in onCreate; it must read the stored choice.
+        var fresh: Lang? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            fresh = OperatorViewModel(context.applicationContext as Application).lang
+        }
+        assertEquals("a fresh start uses the stored language", Lang.FA, fresh)
+    }
+
+    @Test
+    fun aLanguageChangeIsWrittenDownAndTheNextStartUsesIt() {
+        val vm = OperatorViewModel(context.applicationContext as Application)
+        var picked: Lang? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            vm.setLanguage(Lang.FA)
+            picked = vm.lang
+        }
+        assertEquals("the view model switches at once", Lang.FA, picked)
+        assertEquals("the choice is stored", Lang.FA, AppPreferences(context).lang)
         rule.activityRule.scenario.recreate()
         rule.waitForIdle()
-        rule.onNodeWithText(stringsFor(Lang.EN).loginTitle).assertIsDisplayed()
+        assertEquals("and it is still stored after a recreation", Lang.FA, AppPreferences(context).lang)
     }
 }

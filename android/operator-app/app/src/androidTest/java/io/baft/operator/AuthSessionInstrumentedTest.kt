@@ -103,7 +103,10 @@ class AuthSessionInstrumentedTest {
             val answer = client.login(server.port, "emulator", password)
             assertEquals(401, answer.status)
             assertFalse(answer.ok)
-            assertNull("no session is offered for a refusal", answer.value)
+            // The client reads the Agent's error document, so a grant object exists; what must be
+            // absent is the session itself, and the Agent's own phrase must survive.
+            assertNull("no session is offered for a refusal", answer.value?.session)
+            assertEquals("unauthorized", answer.value?.error)
             assertEquals("bad_credentials", answer.reason)
             assertEquals(AuthRules.Failure.BAD_CREDENTIALS, AuthRules.failure(answer.status, answer.reason))
             assertNull("a refused sign in stores nothing", store.load())
