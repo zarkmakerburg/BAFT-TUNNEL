@@ -6,836 +6,831 @@ import io.baft.operator.core.Lang
 /**
  * Every visible text of the app, in one place. Both languages must fill every field, so a missing
  * translation is a compile error and not an untranslated label on a screen.
+ *
+ * Each field is a plain property filled once by the language below it. A single constructor with
+ * one argument per text exceeds what the Android runtime verifier accepts, and the app failed to
+ * start with it on API 35 (Verifier rejected class io.baft.operator.ui.i18n.StringsKt).
  */
-data class Strings(
-    val appName: String,
-    val tagline: String,
+class Strings {
+    var appName: String = ""
+    var tagline: String = ""
+    var tabHome: String = ""
+    var tabServers: String = ""
+    var tabTerminal: String = ""
+    var tabLogs: String = ""
+    var tabSettings: String = ""
+    var loginTitle: String = ""
+    var loginSubtitle: String = ""
+    var addServerTitle: String = ""
+    var addServerSubtitle: String = ""
+    var fieldName: String = ""
+    var fieldServer: String = ""
+    var fieldPort: String = ""
+    var fieldUser: String = ""
+    var fieldPassword: String = ""
+    var fieldPin: String = ""
+    var fieldKey: String = ""
+    var fieldPassphrase: String = ""
+    var fieldToken: String = ""
+    var fieldLocalPort: String = ""
+    var fieldPinHint: String = ""
+    var fieldKeyHint: String = ""
+    var fieldTokenHint: String = ""
+    var showAdvanced: String = ""
+    var hideAdvanced: String = ""
+    var showPassword: String = ""
+    var hidePassword: String = ""
+    var signIn: String = ""
+    var saveServer: String = ""
+    var working: String = ""
+    var noteSealed: String = ""
+    var optional: String = ""
+    var errorName: String = ""
+    var errorHost: String = ""
+    var errorPort: String = ""
+    var errorUser: String = ""
+    var errorCredential: String = ""
+    var errorLocalPort: String = ""
+    var errorPin: String = ""
+    var errorSave: String = ""
+    var trustTitle: String = ""
+    var trustBody: String = ""
+    var trustAction: String = ""
+    var trustNote: String = ""
+    var cancel: String = ""
+    var homeSubtitle: String = ""
+    var noServerTitle: String = ""
+    var noServerBody: String = ""
+    var addServer: String = ""
+    var statusDisconnected: String = ""
+    var statusConnecting: String = ""
+    var statusConnected: String = ""
+    var statusFailed: String = ""
+    var labelConnection: String = ""
+    var labelLocalForward: String = ""
+    var labelHostKey: String = ""
+    var labelAgentVersion: String = ""
+    var labelEngine: String = ""
+    var labelListener: String = ""
+    var labelTunnel: String = ""
+    var labelReadAt: String = ""
+    var warnings: String = ""
+    var actionConnect: String = ""
+    var actionDisconnect: String = ""
+    var actionReadAgent: String = ""
+    var actionOpenLogs: String = ""
+    var agentTitle: String = ""
+    var agentEmpty: String = ""
+    var clientNote: String = ""
+    var serversBody: String = ""
+    var serversEmpty: String = ""
+    var actionSelect: String = ""
+    var actionSelected: String = ""
+    var actionDelete: String = ""
+    var actionAddServer: String = ""
+    var actionBack: String = ""
+    var terminalBody: String = ""
+    var actionOpenShell: String = ""
+    var actionCloseShell: String = ""
+    var actionSend: String = ""
+    var fieldInput: String = ""
+    var terminalEmpty: String = ""
+    var terminalNote: String = ""
+    var logsBody: String = ""
+    var actionCopy: String = ""
+    var copied: String = ""
+    var actionClear: String = ""
+    var logsEmpty: String = ""
+    var logsNote: String = ""
+    var settingsBody: String = ""
+    var appearance: String = ""
+    var themeSystem: String = ""
+    var themeLight: String = ""
+    var themeDark: String = ""
+    var language: String = ""
+    var langEnglish: String = ""
+    var langPersian: String = ""
+    var securityTitle: String = ""
+    var securityBody: String = ""
+    var labelAgentEndpoint: String = ""
+    var labelLocalBind: String = ""
+    var dataTitle: String = ""
+    var deleteAllBody: String = ""
+    var actionDeleteAll: String = ""
+    var aboutTitle: String = ""
+    var versionLabel: String = ""
+    var installTitle: String = ""
+    var installBody: String = ""
+    var installStepsTitle: String = ""
+    var installStepOne: String = ""
+    var installStepTwo: String = ""
+    var installStepThree: String = ""
+    var installCommandLabel: String = ""
+    var installInstanceField: String = ""
+    var installInstanceHint: String = ""
+    var installTokenLabel: String = ""
+    var installTokenHint: String = ""
+    var installTokenSave: String = ""
+    var installAdminNote: String = ""
+    var installVerify: String = ""
+    var installVerifyRunning: String = ""
+    var installVerifyReachable: String = ""
+    var installVerifySetup: String = ""
+    var installVerifyTokenRefused: String = ""
+    var installVerifyUnreachable: String = ""
+    var tunnelsTitle: String = ""
+    var tunnelsBody: String = ""
+    var tunnelsRefresh: String = ""
+    var tunnelsEmpty: String = ""
+    var tunnelsCurrent: String = ""
+    var tunnelsActive: String = ""
+    var tunnelsStopped: String = ""
+    var tunnelsEnabled: String = ""
+    var tunnelsSub: String = ""
+    var actionStart: String = ""
+    var actionStop: String = ""
+    var actionRestart: String = ""
+    var actionEdit: String = ""
+    var actionRemove: String = ""
+    var actionRefresh: String = ""
+    var confirm: String = ""
+    var tunnelConfirmTitle: String = ""
+    var tunnelEditTitle: String = ""
+    var tunnelPeerHost: String = ""
+    var tunnelBackupHosts: String = ""
+    var tunnelRemoveTitle: String = ""
+    var tunnelRemoveBody: String = ""
+    var tunnelRemoveField: String = ""
+    var tunnelBusy: String = ""
+    var tunnelResult: String = ""
+    var tunnelReplayed: String = ""
+    var errorNoForward: String = ""
+    var tabManagement: String = ""
+    var managementBody: String = ""
+    var navOperations: String = ""
+    var navFleet: String = ""
+    var navSecurity: String = ""
+    var navOperators: String = ""
+    var fieldOperator: String = ""
+    var fieldOperatorPassword: String = ""
+    var operatorSignIn: String = ""
+    var operatorSignOut: String = ""
+    var operatorSignInNote: String = ""
+    var labelOperator: String = ""
+    var labelRole: String = ""
+    var labelSession: String = ""
+    var labelSessionExpiry: String = ""
+    var roleViewer: String = ""
+    var roleOperator: String = ""
+    var roleAdministrator: String = ""
+    var roleOwner: String = ""
+    var sessionNone: String = ""
+    var sessionLive: String = ""
+    var sessionRenewSoon: String = ""
+    var sessionExpired: String = ""
+    var sessionUnknownExpiry: String = ""
+    var actionRenew: String = ""
+    var actionRefreshSession: String = ""
+    var authErrBadCredentials: String = ""
+    var authErrExpired: String = ""
+    var authErrRevoked: String = ""
+    var authErrDisabled: String = ""
+    var authErrForbidden: String = ""
+    var authErrLocked: String = ""
+    var authErrNoStore: String = ""
+    var authErrOther: String = ""
+    var authNoStore: String = ""
+    var authNoForward: String = ""
+    var opsTitle: String = ""
+    var opsBody: String = ""
+    var opsRefresh: String = ""
+    var opsEmpty: String = ""
+    var opsEmptyFilter: String = ""
+    var opsLoading: String = ""
+    var opsUnavailable: String = ""
+    var opsNoForward: String = ""
+    var opsFilterKind: String = ""
+    var opsFilterState: String = ""
+    var opsFilterTarget: String = ""
+    var opsFilterFrom: String = ""
+    var opsFilterTo: String = ""
+    var opsActionFilterNo: String = ""
+    var opsActionFilterYes: String = ""
+    var opsStateQueued: String = ""
+    var opsStateRunning: String = ""
+    var opsStateSucceeded: String = ""
+    var opsStateFailed: String = ""
+    var opsStateCancelled: String = ""
+    var opsStateInterrupted: String = ""
+    var opsDuration: String = ""
+    var opsNext: String = ""
+    var opsDetail: String = ""
+    var opsDetailWindow: String = ""
+    var opsStarted: String = ""
+    var opsUpdated: String = ""
+    var opsTarget: String = ""
+    var opsKind: String = ""
+    var opsId: String = ""
+    var opsResult: String = ""
+    var opsInterruptedNote: String = ""
+    var opsFailedNote: String = ""
+    var opsSelectKind: String = ""
+    var opsDateHint: String = ""
+    var fleetTitle: String = ""
+    var fleetBody: String = ""
+    var fleetEmpty: String = ""
+    var fleetLoading: String = ""
+    var fleetUnavailable: String = ""
+    var fleetNoForward: String = ""
+    var fleetRefresh: String = ""
+    var fleetHub: String = ""
+    var fleetHubNote: String = ""
+    var fleetOffer: String = ""
+    var fleetInstances: String = ""
+    var fleetLive: String = ""
+    var fleetStale: String = ""
+    var fleetUnknown: String = ""
+    var fleetLatest: String = ""
+    var secTitle: String = ""
+    var secBody: String = ""
+    var secRefresh: String = ""
+    var secLoading: String = ""
+    var secUnavailable: String = ""
+    var secNoForward: String = ""
+    var secDisabled: String = ""
+    var secLocked: String = ""
+    var secActive: String = ""
+    var secCreated: String = ""
+    var secChangeRole: String = ""
+    var actionDisable: String = ""
+    var actionEnable: String = ""
+    var actionRevoke: String = ""
+    var secConfirmDisable: String = ""
+    var secConfirmEnable: String = ""
+    var secConfirmRole: String = ""
+    var secConfirmRevoke: String = ""
+    var secBusy: String = ""
+    var secResult: String = ""
+    var secError: String = ""
+    var secRevoked: String = ""
+    var secLastOwnerNote: String = ""
+    var secCreateTitle: String = ""
+    var secCreateBody: String = ""
+    var secPasswordHint: String = ""
+    var secCreate: String = ""
+    var secClose: String = ""
+    var secForbidden: String = ""
+    var secNoStore: String = ""
+    var unknown: String = ""
+}
 
-    val tabHome: String,
-    val tabServers: String,
-    val tabTerminal: String,
-    val tabLogs: String,
-    val tabSettings: String,
+/** The English texts: the instance the app and the tests read. */
+val English: Strings = Strings().apply {
+    appName = "BAFT Operator"
+    tagline = "Multi-server control, sealed on your device."
+    tabHome = "Home"
+    tabServers = "Servers"
+    tabTerminal = "Terminal"
+    tabLogs = "Logs"
+    tabSettings = "Settings"
+    loginTitle = "Sign in to your server"
+    loginSubtitle = "Enter the server address, user name and password. The key is optional."
+    addServerTitle = "Add server"
+    addServerSubtitle = "The same sign-in fields. The new server stays on this device."
+    fieldName = "Profile name"
+    fieldServer = "Server address"
+    fieldPort = "SSH port"
+    fieldUser = "User name"
+    fieldPassword = "Password"
+    fieldPin = "Host key pin"
+    fieldKey = "Private key"
+    fieldPassphrase = "Key passphrase"
+    fieldToken = "Agent API token"
+    fieldLocalPort = "Local forward port (0 = auto)"
+    fieldPinHint = "Paste the known_hosts line or SHA256:... Leave it empty to verify the key on the first connection."
+    fieldKeyHint = "OpenSSH or PEM private key. Leave it empty to use the password."
+    fieldTokenHint = "Reads Agent status through the SSH forward."
+    showAdvanced = "Advanced"
+    hideAdvanced = "Hide advanced"
+    showPassword = "Show"
+    hidePassword = "Hide"
+    signIn = "Sign in"
+    saveServer = "Save server"
+    working = "Working"
+    noteSealed = "The password, key and token are sealed with the Android Keystore."
+    optional = "optional"
+    errorName = "Enter a name."
+    errorHost = "Enter a server name or address without spaces."
+    errorPort = "The port must be 1 to 65535."
+    errorUser = "Enter a plain Linux user name."
+    errorCredential = "Enter a password or a private key."
+    errorLocalPort = "The local port must be 0 to 65535."
+    errorPin = "Paste a known_hosts line or a SHA256 fingerprint."
+    errorSave = "The server could not be saved."
+    trustTitle = "Verify this server"
+    trustBody = "This server key is not pinned yet. Compare this fingerprint with the server console:\n\n%s\n\nTrust it only if both values match."
+    trustAction = "Trust and connect"
+    trustNote = "The pin stops a later key swap."
+    cancel = "Cancel"
+    homeSubtitle = "One server at a time, through one sealed tunnel."
+    noServerTitle = "No server yet"
+    noServerBody = "Add a server to sign in."
+    addServer = "Add server"
+    statusDisconnected = "Disconnected"
+    statusConnecting = "Connecting"
+    statusConnected = "Connected"
+    statusFailed = "Failed"
+    labelConnection = "Connection"
+    labelLocalForward = "Local forward"
+    labelHostKey = "Host key"
+    labelAgentVersion = "Agent version"
+    labelEngine = "Engine"
+    labelListener = "Listener accepting"
+    labelTunnel = "Tunnel state"
+    labelReadAt = "Read at"
+    warnings = "Warnings"
+    actionConnect = "Connect"
+    actionDisconnect = "Disconnect"
+    actionReadAgent = "Read agent"
+    actionOpenLogs = "Open logs"
+    agentTitle = "Agent status"
+    agentEmpty = "Connect to read the Agent status."
+    clientNote = "This app is a client. It runs no tunnel engine and opens no public port."
+    serversBody = "Saved servers on this device. Tap one to use it."
+    serversEmpty = "No saved server."
+    actionSelect = "Use"
+    actionSelected = "Selected"
+    actionDelete = "Delete"
+    actionAddServer = "Add server"
+    actionBack = "Back"
+    terminalBody = "A shell on the selected server through the SSH session."
+    actionOpenShell = "Open shell"
+    actionCloseShell = "Close"
+    actionSend = "Send"
+    fieldInput = "Command"
+    terminalEmpty = "No output yet."
+    terminalNote = "The shell runs on the server. Terminal resize is not proven on a device yet."
+    logsBody = "Redacted events from this app."
+    actionCopy = "Copy"
+    copied = "Copied"
+    actionClear = "Clear"
+    logsEmpty = "No event yet."
+    logsNote = "Secrets are removed before a line reaches this list."
+    settingsBody = "Look and feel, security and local data."
+    appearance = "Appearance"
+    themeSystem = "System"
+    themeLight = "Light"
+    themeDark = "Dark"
+    language = "Language"
+    langEnglish = "English"
+    langPersian = "Persian"
+    securityTitle = "Security"
+    securityBody = "The Agent address is fixed on purpose. The app never asks for a public address and never opens a new port."
+    labelAgentEndpoint = "Agent endpoint"
+    labelLocalBind = "Local bind"
+    dataTitle = "Local data"
+    deleteAllBody = "Remove the sealed profile file and close the connection."
+    actionDeleteAll = "Delete all local data"
+    aboutTitle = "About"
+    versionLabel = "Version"
+    installTitle = "Install BAFT"
+    installBody = "The app never runs the installer. Copy the command below and run it on the server as the administrator. The installer checks the signed release before it writes anything."
+    installStepsTitle = "Steps"
+    installStepOne = "Connect to the server in this app first. The command uses the SSH port and user above."
+    installStepTwo = "Run the command as root. It installs BAFT and starts the Agent on 127.0.0.1:18080."
+    installStepThree = "Read the token on the server and paste it here. The app then uses it for every Agent call."
+    installCommandLabel = "Install command"
+    installInstanceField = "Instance name"
+    installInstanceHint = "1-63 letters, digits, _ or -"
+    installTokenLabel = "Agent token"
+    installTokenHint = "Read it on the server with the command above, then paste it here. It is sealed on this device."
+    installTokenSave = "Save token"
+    installAdminNote = "The command must be run by the server administrator. The app sends no install command and asks for no root password."
+    installVerify = "Check the Agent"
+    installVerifyRunning = "Checking…"
+    installVerifyReachable = "The Agent answers and accepts the token."
+    installVerifySetup = "The Agent answers, but no tunnel is set up yet."
+    installVerifyTokenRefused = "The Agent refused the token. Paste the current one."
+    installVerifyUnreachable = "Nothing answers on the forward. The Agent is not installed or not running."
+    tunnelsTitle = "Tunnels"
+    tunnelsBody = "Tunnels on this host, read from the Agent through the SSH forward."
+    tunnelsRefresh = "Refresh"
+    tunnelsEmpty = "The Agent reports no tunnel on this host."
+    tunnelsCurrent = "current"
+    tunnelsActive = "active"
+    tunnelsStopped = "stopped"
+    tunnelsEnabled = "enabled at boot"
+    tunnelsSub = "service state"
+    actionStart = "Start"
+    actionStop = "Stop"
+    actionRestart = "Restart"
+    actionEdit = "Edit"
+    actionRemove = "Remove"
+    actionRefresh = "Refresh"
+    confirm = "Confirm"
+    tunnelConfirmTitle = "Send %s to %s?"
+    tunnelEditTitle = "Peer addresses"
+    tunnelPeerHost = "Primary peer address"
+    tunnelBackupHosts = "Backup addresses, one per line (up to 3)"
+    tunnelRemoveTitle = "Remove this tunnel"
+    tunnelRemoveBody = "The Agent stops the service and moves its files to a backup. Type the instance name to continue."
+    tunnelRemoveField = "Instance name"
+    tunnelBusy = "Waiting for the Agent…"
+    tunnelResult = "Agent result: %s"
+    tunnelReplayed = " (already done)"
+    errorNoForward = "No live forward. Connect to the server first."
+    tabManagement = "Manage"
+    managementBody = "Session, operations, fleet nodes and operator accounts. Everything is read from the Agent and decided by the Agent."
+    navOperations = "Operations"
+    navFleet = "Fleet"
+    navSecurity = "Security"
+    navOperators = "Operators"
+    fieldOperator = "Operator name"
+    fieldOperatorPassword = "Operator password"
+    operatorSignIn = "Sign in as operator"
+    operatorSignOut = "Sign out of the Agent"
+    operatorSignInNote = "The password is sent once to the Agent and is never stored on this device. The session is sealed with the Android Keystore."
+    labelOperator = "Operator"
+    labelRole = "Role"
+    labelSession = "Session"
+    labelSessionExpiry = "Expires"
+    roleViewer = "Viewer"
+    roleOperator = "Operator"
+    roleAdministrator = "Administrator"
+    roleOwner = "Owner"
+    sessionNone = "None"
+    sessionLive = "Live"
+    sessionRenewSoon = "Expires soon — renew it"
+    sessionExpired = "Expired"
+    sessionUnknownExpiry = "Unknown — the Agent gave no expiry"
+    actionRenew = "Renew session"
+    actionRefreshSession = "Re-read session"
+    authErrBadCredentials = "Wrong operator name or password."
+    authErrExpired = "The session expired. Sign in again."
+    authErrRevoked = "The session was revoked on the Agent. Sign in again."
+    authErrDisabled = "This operator account is disabled on the Agent."
+    authErrForbidden = "The Agent forbids this action for your role."
+    authErrLocked = "Too many failed attempts. The Agent is locking this account for a time."
+    authErrNoStore = "The Agent cannot open its operator store. Nothing was read or changed."
+    authErrOther = "The Agent did not answer as expected."
+    authNoStore = "The Agent has no operator store yet. Agent-token sign-in still works."
+    authNoForward = "No live forward. Connect to the server first."
+    opsTitle = "Operations"
+    opsBody = "The ledger the Agent keeps of every action it ran. Nothing here is invented by this app."
+    opsRefresh = "Refresh"
+    opsEmpty = "The Agent has recorded no operation yet."
+    opsEmptyFilter = "No operation matches these filters."
+    opsLoading = "Reading the ledger…"
+    opsUnavailable = "The Agent did not give an operations list."
+    opsNoForward = "Connect to the server to read the ledger."
+    opsFilterKind = "Kind"
+    opsFilterState = "State"
+    opsFilterTarget = "Target contains"
+    opsFilterFrom = "From date (YYYY-MM-DD)"
+    opsFilterTo = "To date (YYYY-MM-DD)"
+    opsActionFilterNo = "Clear filters"
+    opsActionFilterYes = "Apply filters"
+    opsStateQueued = "Queued"
+    opsStateRunning = "Running"
+    opsStateSucceeded = "Succeeded"
+    opsStateFailed = "Failed"
+    opsStateCancelled = "Cancelled"
+    opsStateInterrupted = "Interrupted"
+    opsDuration = "Duration"
+    opsNext = "Next page"
+    opsDetail = "Details"
+    opsDetailWindow = "Window"
+    opsStarted = "Started"
+    opsUpdated = "Updated"
+    opsTarget = "Target"
+    opsKind = "Kind"
+    opsId = "ID"
+    opsResult = "Recorded result"
+    opsInterruptedNote = "Interrupted: the Agent stopped before the work finished. It is not a success; check the server before you act again."
+    opsFailedNote = "Failed: the Agent recorded a refusal. The recorded result below is the Agent's own text."
+    opsSelectKind = "All kinds"
+    opsDateHint = "Empty means no date bound. A date that is not YYYY-MM-DD is ignored."
+    fleetTitle = "Fleet"
+    fleetBody = "Nodes the Agent knows about, as it reported them. A stale node is shown without measured fields."
+    fleetEmpty = "The Agent knows no node yet."
+    fleetLoading = "Reading the fleet…"
+    fleetUnavailable = "The Agent did not give a fleet list."
+    fleetNoForward = "Connect to the server to read the fleet."
+    fleetRefresh = "Refresh"
+    fleetHub = "Hub listener"
+    fleetHubNote = "Configured on this Agent, accepting connections."
+    fleetOffer = "Pending enrollment"
+    fleetInstances = "Instances"
+    fleetLive = "live"
+    fleetStale = "stale"
+    fleetUnknown = "unknown"
+    fleetLatest = "Latest release"
+    secTitle = "Operators"
+    secBody = "Operator accounts on this Agent. Only an owner changes them, and the Agent decides every change."
+    secRefresh = "Refresh"
+    secLoading = "Reading the accounts…"
+    secUnavailable = "The Agent did not give an account list."
+    secNoForward = "Connect to the server to read the accounts."
+    secDisabled = "disabled"
+    secLocked = "locked"
+    secActive = "sessions"
+    secCreated = "Created"
+    secChangeRole = "Change role"
+    actionDisable = "Disable"
+    actionEnable = "Enable"
+    actionRevoke = "Revoke sessions"
+    secConfirmDisable = "Disable %s? Their sessions stop at once."
+    secConfirmEnable = "Enable %s?"
+    secConfirmRole = "Give %s the role %s?"
+    secConfirmRevoke = "End every session of %s?"
+    secBusy = "Waiting for the Agent…"
+    secResult = "The Agent accepted the change."
+    secError = "The Agent refused: %s"
+    secRevoked = "Sessions ended: %s"
+    secLastOwnerNote = "This is the last enabled owner. The Agent will refuse to demote or disable it."
+    secCreateTitle = "New operator account"
+    secCreateBody = "The password is sent once to the Agent and is never stored on this device."
+    secPasswordHint = "At least 12 characters."
+    secCreate = "Create account"
+    secClose = "Close"
+    secForbidden = "Your role cannot manage accounts. Sign in as an owner."
+    secNoStore = "The Agent has no operator store yet."
+    unknown = "unknown"
+}
 
-    val loginTitle: String,
-    val loginSubtitle: String,
-    val addServerTitle: String,
-    val addServerSubtitle: String,
-    val fieldName: String,
-    val fieldServer: String,
-    val fieldPort: String,
-    val fieldUser: String,
-    val fieldPassword: String,
-    val fieldPin: String,
-    val fieldKey: String,
-    val fieldPassphrase: String,
-    val fieldToken: String,
-    val fieldLocalPort: String,
-    val fieldPinHint: String,
-    val fieldKeyHint: String,
-    val fieldTokenHint: String,
-    val showAdvanced: String,
-    val hideAdvanced: String,
-    val showPassword: String,
-    val hidePassword: String,
-    val signIn: String,
-    val saveServer: String,
-    val working: String,
-    val noteSealed: String,
-    val optional: String,
-
-    val errorName: String,
-    val errorHost: String,
-    val errorPort: String,
-    val errorUser: String,
-    val errorCredential: String,
-    val errorLocalPort: String,
-    val errorPin: String,
-    val errorSave: String,
-
-    val trustTitle: String,
-    val trustBody: String,
-    val trustAction: String,
-    val trustNote: String,
-    val cancel: String,
-
-    val homeSubtitle: String,
-    val noServerTitle: String,
-    val noServerBody: String,
-    val addServer: String,
-    val statusDisconnected: String,
-    val statusConnecting: String,
-    val statusConnected: String,
-    val statusFailed: String,
-    val labelConnection: String,
-    val labelLocalForward: String,
-    val labelHostKey: String,
-    val labelAgentVersion: String,
-    val labelEngine: String,
-    val labelListener: String,
-    val labelTunnel: String,
-    val labelReadAt: String,
-    val warnings: String,
-    val actionConnect: String,
-    val actionDisconnect: String,
-    val actionReadAgent: String,
-    val actionOpenLogs: String,
-    val agentTitle: String,
-    val agentEmpty: String,
-    val clientNote: String,
-
-    val serversBody: String,
-    val serversEmpty: String,
-    val actionSelect: String,
-    val actionSelected: String,
-    val actionDelete: String,
-    val actionAddServer: String,
-    val actionBack: String,
-
-    val terminalBody: String,
-    val actionOpenShell: String,
-    val actionCloseShell: String,
-    val actionSend: String,
-    val fieldInput: String,
-    val terminalEmpty: String,
-    val terminalNote: String,
-
-    val logsBody: String,
-    val actionCopy: String,
-    val copied: String,
-    val actionClear: String,
-    val logsEmpty: String,
-    val logsNote: String,
-
-    val settingsBody: String,
-    val appearance: String,
-    val themeSystem: String,
-    val themeLight: String,
-    val themeDark: String,
-    val language: String,
-    val langEnglish: String,
-    val langPersian: String,
-    val securityTitle: String,
-    val securityBody: String,
-    val labelAgentEndpoint: String,
-    val labelLocalBind: String,
-    val dataTitle: String,
-    val deleteAllBody: String,
-    val actionDeleteAll: String,
-    val aboutTitle: String,
-    val versionLabel: String,
-
-    val installTitle: String,
-    val installBody: String,
-    val installStepsTitle: String,
-    val installStepOne: String,
-    val installStepTwo: String,
-    val installStepThree: String,
-    val installCommandLabel: String,
-    val installInstanceField: String,
-    val installInstanceHint: String,
-    val installTokenLabel: String,
-    val installTokenHint: String,
-    val installTokenSave: String,
-    val installAdminNote: String,
-    val installVerify: String,
-    val installVerifyRunning: String,
-    val installVerifyReachable: String,
-    val installVerifySetup: String,
-    val installVerifyTokenRefused: String,
-    val installVerifyUnreachable: String,
-    val tunnelsTitle: String,
-    val tunnelsBody: String,
-    val tunnelsRefresh: String,
-    val tunnelsEmpty: String,
-    val tunnelsCurrent: String,
-    val tunnelsActive: String,
-    val tunnelsStopped: String,
-    val tunnelsEnabled: String,
-    val tunnelsSub: String,
-    val actionStart: String,
-    val actionStop: String,
-    val actionRestart: String,
-    val actionEdit: String,
-    val actionRemove: String,
-    val actionRefresh: String,
-    val confirm: String,
-    val tunnelConfirmTitle: String,
-    val tunnelEditTitle: String,
-    val tunnelPeerHost: String,
-    val tunnelBackupHosts: String,
-    val tunnelRemoveTitle: String,
-    val tunnelRemoveBody: String,
-    val tunnelRemoveField: String,
-    val tunnelBusy: String,
-    val tunnelResult: String,
-    val tunnelReplayed: String,
-    val errorNoForward: String,
-
-    val tabManagement: String,
-    val managementBody: String,
-    val navOperations: String,
-    val navFleet: String,
-    val navSecurity: String,
-    val navOperators: String,
-    val fieldOperator: String,
-    val fieldOperatorPassword: String,
-    val operatorSignIn: String,
-    val operatorSignOut: String,
-    val operatorSignInNote: String,
-    val labelOperator: String,
-    val labelRole: String,
-    val labelSession: String,
-    val labelSessionExpiry: String,
-    val roleViewer: String,
-    val roleOperator: String,
-    val roleAdministrator: String,
-    val roleOwner: String,
-    val sessionNone: String,
-    val sessionLive: String,
-    val sessionRenewSoon: String,
-    val sessionExpired: String,
-    val sessionUnknownExpiry: String,
-    val actionRenew: String,
-    val actionRefreshSession: String,
-    val authErrBadCredentials: String,
-    val authErrExpired: String,
-    val authErrRevoked: String,
-    val authErrDisabled: String,
-    val authErrForbidden: String,
-    val authErrLocked: String,
-    val authErrNoStore: String,
-    val authErrOther: String,
-    val authNoStore: String,
-    val authNoForward: String,
-    val opsTitle: String,
-    val opsBody: String,
-    val opsRefresh: String,
-    val opsEmpty: String,
-    val opsEmptyFilter: String,
-    val opsLoading: String,
-    val opsUnavailable: String,
-    val opsNoForward: String,
-    val opsFilterKind: String,
-    val opsFilterState: String,
-    val opsFilterTarget: String,
-    val opsFilterFrom: String,
-    val opsFilterTo: String,
-    val opsActionFilterNo: String,
-    val opsActionFilterYes: String,
-    val opsStateQueued: String,
-    val opsStateRunning: String,
-    val opsStateSucceeded: String,
-    val opsStateFailed: String,
-    val opsStateCancelled: String,
-    val opsStateInterrupted: String,
-    val opsDuration: String,
-    val opsNext: String,
-    val opsDetail: String,
-    val opsDetailWindow: String,
-    val opsStarted: String,
-    val opsUpdated: String,
-    val opsTarget: String,
-    val opsKind: String,
-    val opsId: String,
-    val opsResult: String,
-    val opsInterruptedNote: String,
-    val opsFailedNote: String,
-    val opsSelectKind: String,
-    val opsDateHint: String,
-    val fleetTitle: String,
-    val fleetBody: String,
-    val fleetEmpty: String,
-    val fleetLoading: String,
-    val fleetUnavailable: String,
-    val fleetNoForward: String,
-    val fleetRefresh: String,
-    val fleetHub: String,
-    val fleetHubNote: String,
-    val fleetOffer: String,
-    val fleetInstances: String,
-    val fleetLive: String,
-    val fleetStale: String,
-    val fleetUnknown: String,
-    val fleetLatest: String,
-    val secTitle: String,
-    val secBody: String,
-    val secRefresh: String,
-    val secLoading: String,
-    val secUnavailable: String,
-    val secNoForward: String,
-    val secDisabled: String,
-    val secLocked: String,
-    val secActive: String,
-    val secCreated: String,
-    val secChangeRole: String,
-    val actionDisable: String,
-    val actionEnable: String,
-    val actionRevoke: String,
-    val secConfirmDisable: String,
-    val secConfirmEnable: String,
-    val secConfirmRole: String,
-    val secConfirmRevoke: String,
-    val secBusy: String,
-    val secResult: String,
-    val secError: String,
-    val secRevoked: String,
-    val secLastOwnerNote: String,
-    val secCreateTitle: String,
-    val secCreateBody: String,
-    val secPasswordHint: String,
-    val secCreate: String,
-    val secClose: String,
-    val secForbidden: String,
-    val secNoStore: String,
-    val unknown: String,
-)
-
-val English = Strings(
-    appName = "BAFT Operator",
-    tagline = "Multi-server control, sealed on your device.",
-    tabHome = "Home",
-    tabServers = "Servers",
-    tabTerminal = "Terminal",
-    tabLogs = "Logs",
-    tabSettings = "Settings",
-    loginTitle = "Sign in to your server",
-    loginSubtitle = "Enter the server address, user name and password. The key is optional.",
-    addServerTitle = "Add server",
-    addServerSubtitle = "The same sign-in fields. The new server stays on this device.",
-    fieldName = "Profile name",
-    fieldServer = "Server address",
-    fieldPort = "SSH port",
-    fieldUser = "User name",
-    fieldPassword = "Password",
-    fieldPin = "Host key pin",
-    fieldKey = "Private key",
-    fieldPassphrase = "Key passphrase",
-    fieldToken = "Agent API token",
-    fieldLocalPort = "Local forward port (0 = auto)",
-    fieldPinHint = "Paste the known_hosts line or SHA256:... Leave it empty to verify the key on the first connection.",
-    fieldKeyHint = "OpenSSH or PEM private key. Leave it empty to use the password.",
-    fieldTokenHint = "Reads Agent status through the SSH forward.",
-    showAdvanced = "Advanced",
-    hideAdvanced = "Hide advanced",
-    showPassword = "Show",
-    hidePassword = "Hide",
-    signIn = "Sign in",
-    saveServer = "Save server",
-    working = "Working",
-    noteSealed = "The password, key and token are sealed with the Android Keystore.",
-    optional = "optional",
-    errorName = "Enter a name.",
-    errorHost = "Enter a server name or address without spaces.",
-    errorPort = "The port must be 1 to 65535.",
-    errorUser = "Enter a plain Linux user name.",
-    errorCredential = "Enter a password or a private key.",
-    errorLocalPort = "The local port must be 0 to 65535.",
-    errorPin = "Paste a known_hosts line or a SHA256 fingerprint.",
-    errorSave = "The server could not be saved.",
-    trustTitle = "Verify this server",
-    trustBody = "This server key is not pinned yet. Compare this fingerprint with the server console:\n\n%s\n\nTrust it only if both values match.",
-    trustAction = "Trust and connect",
-    trustNote = "The pin stops a later key swap.",
-    cancel = "Cancel",
-    homeSubtitle = "One server at a time, through one sealed tunnel.",
-    noServerTitle = "No server yet",
-    noServerBody = "Add a server to sign in.",
-    addServer = "Add server",
-    statusDisconnected = "Disconnected",
-    statusConnecting = "Connecting",
-    statusConnected = "Connected",
-    statusFailed = "Failed",
-    labelConnection = "Connection",
-    labelLocalForward = "Local forward",
-    labelHostKey = "Host key",
-    labelAgentVersion = "Agent version",
-    labelEngine = "Engine",
-    labelListener = "Listener accepting",
-    labelTunnel = "Tunnel state",
-    labelReadAt = "Read at",
-    warnings = "Warnings",
-    actionConnect = "Connect",
-    actionDisconnect = "Disconnect",
-    actionReadAgent = "Read agent",
-    actionOpenLogs = "Open logs",
-    agentTitle = "Agent status",
-    agentEmpty = "Connect to read the Agent status.",
-    clientNote = "This app is a client. It runs no tunnel engine and opens no public port.",
-    serversBody = "Saved servers on this device. Tap one to use it.",
-    serversEmpty = "No saved server.",
-    actionSelect = "Use",
-    actionSelected = "Selected",
-    actionDelete = "Delete",
-    actionAddServer = "Add server",
-    actionBack = "Back",
-    terminalBody = "A shell on the selected server through the SSH session.",
-    actionOpenShell = "Open shell",
-    actionCloseShell = "Close",
-    actionSend = "Send",
-    fieldInput = "Command",
-    terminalEmpty = "No output yet.",
-    terminalNote = "The shell runs on the server. Terminal resize is not proven on a device yet.",
-    logsBody = "Redacted events from this app.",
-    actionCopy = "Copy",
-    copied = "Copied",
-    actionClear = "Clear",
-    logsEmpty = "No event yet.",
-    logsNote = "Secrets are removed before a line reaches this list.",
-    settingsBody = "Look and feel, security and local data.",
-    appearance = "Appearance",
-    themeSystem = "System",
-    themeLight = "Light",
-    themeDark = "Dark",
-    language = "Language",
-    langEnglish = "English",
-    langPersian = "Persian",
-    securityTitle = "Security",
-    securityBody = "The Agent address is fixed on purpose. The app never asks for a public address and never opens a new port.",
-    labelAgentEndpoint = "Agent endpoint",
-    labelLocalBind = "Local bind",
-    dataTitle = "Local data",
-    deleteAllBody = "Remove the sealed profile file and close the connection.",
-    actionDeleteAll = "Delete all local data",
-    aboutTitle = "About",
-    versionLabel = "Version",
-    installTitle = "Install BAFT",
-    installBody = "The app never runs the installer. Copy the command below and run it on the server as the administrator. The installer checks the signed release before it writes anything.",
-    installStepsTitle = "Steps",
-    installStepOne = "Connect to the server in this app first. The command uses the SSH port and user above.",
-    installStepTwo = "Run the command as root. It installs BAFT and starts the Agent on 127.0.0.1:18080.",
-    installStepThree = "Read the token on the server and paste it here. The app then uses it for every Agent call.",
-    installCommandLabel = "Install command",
-    installInstanceField = "Instance name",
-    installInstanceHint = "1-63 letters, digits, _ or -",
-    installTokenLabel = "Agent token",
-    installTokenHint = "Read it on the server with the command above, then paste it here. It is sealed on this device.",
-    installTokenSave = "Save token",
-    installAdminNote = "The command must be run by the server administrator. The app sends no install command and asks for no root password.",
-    installVerify = "Check the Agent",
-    installVerifyRunning = "Checking…",
-    installVerifyReachable = "The Agent answers and accepts the token.",
-    installVerifySetup = "The Agent answers, but no tunnel is set up yet.",
-    installVerifyTokenRefused = "The Agent refused the token. Paste the current one.",
-    installVerifyUnreachable = "Nothing answers on the forward. The Agent is not installed or not running.",
-    tunnelsTitle = "Tunnels",
-    tunnelsBody = "Tunnels on this host, read from the Agent through the SSH forward.",
-    tunnelsRefresh = "Refresh",
-    tunnelsEmpty = "The Agent reports no tunnel on this host.",
-    tunnelsCurrent = "current",
-    tunnelsActive = "active",
-    tunnelsStopped = "stopped",
-    tunnelsEnabled = "enabled at boot",
-    tunnelsSub = "service state",
-    actionStart = "Start",
-    actionStop = "Stop",
-    actionRestart = "Restart",
-    actionEdit = "Edit",
-    actionRemove = "Remove",
-    actionRefresh = "Refresh",
-    confirm = "Confirm",
-    tunnelConfirmTitle = "Send %s to %s?",
-    tunnelEditTitle = "Peer addresses",
-    tunnelPeerHost = "Primary peer address",
-    tunnelBackupHosts = "Backup addresses, one per line (up to 3)",
-    tunnelRemoveTitle = "Remove this tunnel",
-    tunnelRemoveBody = "The Agent stops the service and moves its files to a backup. Type the instance name to continue.",
-    tunnelRemoveField = "Instance name",
-    tunnelBusy = "Waiting for the Agent…",
-    tunnelResult = "Agent result: %s",
-    tunnelReplayed = " (already done)",
-    errorNoForward = "No live forward. Connect to the server first.",
-    tabManagement = "Manage",
-    managementBody = "Session, operations, fleet nodes and operator accounts. Everything is read from the Agent and decided by the Agent.",
-    navOperations = "Operations",
-    navFleet = "Fleet",
-    navSecurity = "Security",
-    navOperators = "Operators",
-    fieldOperator = "Operator name",
-    fieldOperatorPassword = "Operator password",
-    operatorSignIn = "Sign in as operator",
-    operatorSignOut = "Sign out of the Agent",
-    operatorSignInNote = "The password is sent once to the Agent and is never stored on this device. The session is sealed with the Android Keystore.",
-    labelOperator = "Operator",
-    labelRole = "Role",
-    labelSession = "Session",
-    labelSessionExpiry = "Expires",
-    roleViewer = "Viewer",
-    roleOperator = "Operator",
-    roleAdministrator = "Administrator",
-    roleOwner = "Owner",
-    sessionNone = "None",
-    sessionLive = "Live",
-    sessionRenewSoon = "Expires soon — renew it",
-    sessionExpired = "Expired",
-    sessionUnknownExpiry = "Unknown — the Agent gave no expiry",
-    actionRenew = "Renew session",
-    actionRefreshSession = "Re-read session",
-    authErrBadCredentials = "Wrong operator name or password.",
-    authErrExpired = "The session expired. Sign in again.",
-    authErrRevoked = "The session was revoked on the Agent. Sign in again.",
-    authErrDisabled = "This operator account is disabled on the Agent.",
-    authErrForbidden = "The Agent forbids this action for your role.",
-    authErrLocked = "Too many failed attempts. The Agent is locking this account for a time.",
-    authErrNoStore = "The Agent cannot open its operator store. Nothing was read or changed.",
-    authErrOther = "The Agent did not answer as expected.",
-    authNoStore = "The Agent has no operator store yet. Agent-token sign-in still works.",
-    authNoForward = "No live forward. Connect to the server first.",
-    opsTitle = "Operations",
-    opsBody = "The ledger the Agent keeps of every action it ran. Nothing here is invented by this app.",
-    opsRefresh = "Refresh",
-    opsEmpty = "The Agent has recorded no operation yet.",
-    opsEmptyFilter = "No operation matches these filters.",
-    opsLoading = "Reading the ledger…",
-    opsUnavailable = "The Agent did not give an operations list.",
-    opsNoForward = "Connect to the server to read the ledger.",
-    opsFilterKind = "Kind",
-    opsFilterState = "State",
-    opsFilterTarget = "Target contains",
-    opsFilterFrom = "From date (YYYY-MM-DD)",
-    opsFilterTo = "To date (YYYY-MM-DD)",
-    opsActionFilterNo = "Clear filters",
-    opsActionFilterYes = "Apply filters",
-    opsStateQueued = "Queued",
-    opsStateRunning = "Running",
-    opsStateSucceeded = "Succeeded",
-    opsStateFailed = "Failed",
-    opsStateCancelled = "Cancelled",
-    opsStateInterrupted = "Interrupted",
-    opsDuration = "Duration",
-    opsNext = "Next page",
-    opsDetail = "Details",
-    opsDetailWindow = "Window",
-    opsStarted = "Started",
-    opsUpdated = "Updated",
-    opsTarget = "Target",
-    opsKind = "Kind",
-    opsId = "ID",
-    opsResult = "Recorded result",
-    opsInterruptedNote = "Interrupted: the Agent stopped before the work finished. It is not a success; check the server before you act again.",
-    opsFailedNote = "Failed: the Agent recorded a refusal. The recorded result below is the Agent's own text.",
-    opsSelectKind = "All kinds",
-    opsDateHint = "Empty means no date bound. A date that is not YYYY-MM-DD is ignored.",
-    fleetTitle = "Fleet",
-    fleetBody = "Nodes the Agent knows about, as it reported them. A stale node is shown without measured fields.",
-    fleetEmpty = "The Agent knows no node yet.",
-    fleetLoading = "Reading the fleet…",
-    fleetUnavailable = "The Agent did not give a fleet list.",
-    fleetNoForward = "Connect to the server to read the fleet.",
-    fleetRefresh = "Refresh",
-    fleetHub = "Hub listener",
-    fleetHubNote = "Configured on this Agent, accepting connections.",
-    fleetOffer = "Pending enrollment",
-    fleetInstances = "Instances",
-    fleetLive = "live",
-    fleetStale = "stale",
-    fleetUnknown = "unknown",
-    fleetLatest = "Latest release",
-    secTitle = "Operators",
-    secBody = "Operator accounts on this Agent. Only an owner changes them, and the Agent decides every change.",
-    secRefresh = "Refresh",
-    secLoading = "Reading the accounts…",
-    secUnavailable = "The Agent did not give an account list.",
-    secNoForward = "Connect to the server to read the accounts.",
-    secDisabled = "disabled",
-    secLocked = "locked",
-    secActive = "sessions",
-    secCreated = "Created",
-    secChangeRole = "Change role",
-    actionDisable = "Disable",
-    actionEnable = "Enable",
-    actionRevoke = "Revoke sessions",
-    secConfirmDisable = "Disable %s? Their sessions stop at once.",
-    secConfirmEnable = "Enable %s?",
-    secConfirmRole = "Give %s the role %s?",
-    secConfirmRevoke = "End every session of %s?",
-    secBusy = "Waiting for the Agent…",
-    secResult = "The Agent accepted the change.",
-    secError = "The Agent refused: %s",
-    secRevoked = "Sessions ended: %s",
-    secLastOwnerNote = "This is the last enabled owner. The Agent will refuse to demote or disable it.",
-    secCreateTitle = "New operator account",
-    secCreateBody = "The password is sent once to the Agent and is never stored on this device.",
-    secPasswordHint = "At least 12 characters.",
-    secCreate = "Create account",
-    secClose = "Close",
-    secForbidden = "Your role cannot manage accounts. Sign in as an owner.",
-    secNoStore = "The Agent has no operator store yet.",
-    unknown = "unknown",
-)
-
-val Persian = Strings(
-    appName = "اپراتور BAFT",
-    tagline = "کنترل چند سرور، امن روی دستگاه شما.",
-    tabHome = "خانه",
-    tabServers = "سرورها",
-    tabTerminal = "ترمینال",
-    tabLogs = "گزارش‌ها",
-    tabSettings = "تنظیمات",
-    loginTitle = "ورود به سرور",
-    loginSubtitle = "نشانی سرور، نام کاربری و رمز را وارد کنید. کلید اختیاری است.",
-    addServerTitle = "افزودن سرور",
-    addServerSubtitle = "همان فیلدهای ورود. سرور جدید روی این دستگاه می‌ماند.",
-    fieldName = "نام پروفایل",
-    fieldServer = "نشانی سرور",
-    fieldPort = "درگاه SSH",
-    fieldUser = "نام کاربری",
-    fieldPassword = "رمز عبور",
-    fieldPin = "پین کلید میزبان",
-    fieldKey = "کلید خصوصی",
-    fieldPassphrase = "رمز کلید",
-    fieldToken = "توکن API عامل",
-    fieldLocalPort = "درگاه فوروارد محلی (۰ = خودکار)",
-    fieldPinHint = "خط known_hosts یا SHA256:... را بچسبانید. برای بررسی کلید در نخستین اتصال، خالی بگذارید.",
-    fieldKeyHint = "کلید خصوصی OpenSSH یا PEM. برای استفاده از رمز، خالی بگذارید.",
-    fieldTokenHint = "وضعیت عامل را از طریق فوروارد SSH می‌خواند.",
-    showAdvanced = "پیشرفته",
-    hideAdvanced = "بستن پیشرفته",
-    showPassword = "نمایش",
-    hidePassword = "پنهان",
-    signIn = "ورود",
-    saveServer = "ذخیره سرور",
-    working = "در حال انجام",
-    noteSealed = "رمز، کلید و توکن با Keystore اندروید رمزنگاری می‌شوند.",
-    optional = "اختیاری",
-    errorName = "نام را وارد کنید.",
-    errorHost = "نام یا نشانی سرور را بدون فاصله وارد کنید.",
-    errorPort = "درگاه باید بین ۱ تا ۶۵۵۳۵ باشد.",
-    errorUser = "یک نام کاربری لینوکسی ساده وارد کنید.",
-    errorCredential = "رمز عبور یا کلید خصوصی را وارد کنید.",
-    errorLocalPort = "درگاه محلی باید بین ۰ تا ۶۵۵۳۵ باشد.",
-    errorPin = "خط known_hosts یا اثر انگشت SHA256 را وارد کنید.",
-    errorSave = "ذخیره سرور انجام نشد.",
-    trustTitle = "تأیید این سرور",
-    trustBody = "کلید این سرور هنوز پین نشده است. این اثر انگشت را با کنسول سرور بسنجید:\n\n%s\n\nفقط وقتی هر دو یکسان بود اعتماد کنید.",
-    trustAction = "اعتماد و اتصال",
-    trustNote = "پین کردن کلید از تعویض کلید در آینده جلوگیری می‌کند.",
-    cancel = "انصراف",
-    homeSubtitle = "هر بار یک سرور، از یک تونل امن.",
-    noServerTitle = "هنوز سروری نیست",
-    noServerBody = "برای ورود یک سرور اضافه کنید.",
-    addServer = "افزودن سرور",
-    statusDisconnected = "قطع",
-    statusConnecting = "در حال اتصال",
-    statusConnected = "متصل",
-    statusFailed = "ناموفق",
-    labelConnection = "اتصال",
-    labelLocalForward = "فوروارد محلی",
-    labelHostKey = "کلید میزبان",
-    labelAgentVersion = "نسخه عامل",
-    labelEngine = "موتور",
-    labelListener = "پذیرش شنونده",
-    labelTunnel = "وضعیت تونل",
-    labelReadAt = "زمان خواندن",
-    warnings = "هشدارها",
-    actionConnect = "اتصال",
-    actionDisconnect = "قطع اتصال",
-    actionReadAgent = "خواندن عامل",
-    actionOpenLogs = "بازکردن گزارش‌ها",
-    agentTitle = "وضعیت عامل",
-    agentEmpty = "برای خواندن وضعیت عامل متصل شوید.",
-    clientNote = "این برنامه فقط کلاینت است. موتور تونل اجرا نمی‌کند و درگاه عمومی باز نمی‌کند.",
-    serversBody = "سرورهای ذخیره‌شده روی این دستگاه. برای استفاده یکی را بزنید.",
-    serversEmpty = "سروری ذخیره نشده است.",
-    actionSelect = "انتخاب",
-    actionSelected = "انتخاب‌شده",
-    actionDelete = "حذف",
-    actionAddServer = "افزودن سرور",
-    actionBack = "بازگشت",
-    terminalBody = "پوسته روی سرور انتخاب‌شده، از طریق نشست SSH.",
-    actionOpenShell = "بازکردن پوسته",
-    actionCloseShell = "بستن",
-    actionSend = "ارسال",
-    fieldInput = "دستور",
-    terminalEmpty = "هنوز خروجی نیست.",
-    terminalNote = "پوسته روی سرور اجرا می‌شود. تغییر اندازه ترمینال هنوز روی دستگاه آزمایش نشده است.",
-    logsBody = "رویدادهای پاک‌سازی‌شده این برنامه.",
-    actionCopy = "کپی",
-    copied = "کپی شد",
-    actionClear = "پاک کردن",
-    logsEmpty = "هنوز رویدادی نیست.",
-    logsNote = "رازها پیش از رسیدن به این فهرست حذف می‌شوند.",
-    settingsBody = "ظاهر، امنیت و داده‌های محلی.",
-    appearance = "ظاهر",
-    themeSystem = "سیستم",
-    themeLight = "روشن",
-    themeDark = "تیره",
-    language = "زبان",
-    langEnglish = "انگلیسی",
-    langPersian = "فارسی",
-    securityTitle = "امنیت",
-    securityBody = "نشانی عامل عمداً ثابت است. برنامه هرگز نشانی عمومی نمی‌خواهد و درگاه جدید باز نمی‌کند.",
-    labelAgentEndpoint = "نقطه پایانی عامل",
-    labelLocalBind = "اتصال محلی",
-    dataTitle = "داده‌های محلی",
-    deleteAllBody = "فایل رمزنگاری‌شده پروفایل حذف و اتصال بسته می‌شود.",
-    actionDeleteAll = "حذف همه داده‌های محلی",
-    aboutTitle = "درباره",
-    versionLabel = "نسخه",
-    installTitle = "نصب BAFT",
-    installBody = "برنامه هیچ نصبی انجام نمی‌دهد. دستور زیر را کپی کنید و روی سرور به‌عنوان مدیر اجرا کنید. نصب‌کننده پیش از هر تغییری بستهٔ امضاشده را بررسی می‌کند.",
-    installStepsTitle = "مراحل",
-    installStepOne = "نخست در همین برنامه به سرور وصل شوید. دستور از درگاه و کاربر SSH همین پروفایل استفاده می‌کند.",
-    installStepTwo = "دستور را با کاربر root اجرا کنید. BAFT نصب می‌شود و عامل روی 127.0.0.1:18080 بالا می‌آید.",
-    installStepThree = "توکن را روی سرور بخوانید و در همین صفحه بچسبانید. برنامه از آن برای همهٔ درخواست‌های عامل استفاده می‌کند.",
-    installCommandLabel = "دستور نصب",
-    installInstanceField = "نام نمونه",
-    installInstanceHint = "۱ تا ۶۳ حرف، رقم، _ یا -",
-    installTokenLabel = "توکن عامل",
-    installTokenHint = "با دستور بالا روی سرور بخوانید و اینجا بچسبانید. روی این دستگاه رمزنگاری می‌شود.",
-    installTokenSave = "ذخیرهٔ توکن",
-    installAdminNote = "دستور باید توسط مدیر سرور اجرا شود. برنامه هیچ دستور نصبی نمی‌فرستد و رمز root نمی‌خواهد.",
-    installVerify = "بررسی عامل",
-    installVerifyRunning = "در حال بررسی…",
-    installVerifyReachable = "عامل پاسخ می‌دهد و توکن را می‌پذیرد.",
-    installVerifySetup = "عامل پاسخ می‌دهد، ولی هنوز تونلی ساخته نشده است.",
-    installVerifyTokenRefused = "عامل توکن را رد کرد. توکن کنونی را بچسبانید.",
-    installVerifyUnreachable = "چیزی روی فوروارد پاسخ نمی‌دهد. عامل نصب یا اجرا نشده است.",
-    tunnelsTitle = "تونل‌ها",
-    tunnelsBody = "تونل‌های این میزبان، از طریق فوروارد SSH از عامل خوانده می‌شوند.",
-    tunnelsRefresh = "تازه‌سازی",
-    tunnelsEmpty = "عامل می‌گوید روی این میزبان تونلی نیست.",
-    tunnelsCurrent = "کنونی",
-    tunnelsActive = "فعال",
-    tunnelsStopped = "متوقف",
-    tunnelsEnabled = "فعال در بوت",
-    tunnelsSub = "وضعیت سرویس",
-    actionStart = "شروع",
-    actionStop = "توقف",
-    actionRestart = "راه‌اندازی دوباره",
-    actionEdit = "ویرایش",
-    actionRemove = "حذف",
-    actionRefresh = "تازه‌سازی",
-    confirm = "تأیید",
-    tunnelConfirmTitle = "«%s» برای «%s» فرستاده شود؟",
-    tunnelEditTitle = "نشانی‌های همتا",
-    tunnelPeerHost = "نشانی همتای اصلی",
-    tunnelBackupHosts = "نشانی‌های پشتیبان، هر کدام در یک خط (حداکثر ۳)",
-    tunnelRemoveTitle = "حذف این تونل",
-    tunnelRemoveBody = "عامل سرویس را متوقف می‌کند و فایل‌هایش را به نسخهٔ پشتیبان منتقل می‌کند. برای ادامه نام نمونه را بنویسید.",
-    tunnelRemoveField = "نام نمونه",
-    tunnelBusy = "در انتظار پاسخ عامل…",
-    tunnelResult = "نتیجهٔ عامل: %s",
-    tunnelReplayed = " (پیش‌تر انجام شده)",
-    errorNoForward = "فوروارد فعال نیست. نخست به سرور وصل شوید.",
-    tabManagement = "مدیریت",
-    managementBody = "نشست، عملیات، گره‌های ناوگان و حساب‌های اپراتور. همه‌چیز از عامل خوانده و توسط عامل تصمیم‌گیری می‌شود.",
-    navOperations = "عملیات",
-    navFleet = "ناوگان",
-    navSecurity = "امنیت",
-    navOperators = "اپراتورها",
-    fieldOperator = "نام اپراتور",
-    fieldOperatorPassword = "رمز اپراتور",
-    operatorSignIn = "ورود به‌عنوان اپراتور",
-    operatorSignOut = "خروج از عامل",
-    operatorSignInNote = "رمز فقط یک بار برای عامل فرستاده می‌شود و روی این دستگاه ذخیره نمی‌شود. نشست با Keystore اندروید رمزنگاری می‌شود.",
-    labelOperator = "اپراتور",
-    labelRole = "نقش",
-    labelSession = "نشست",
-    labelSessionExpiry = "انقضا",
-    roleViewer = "بیننده",
-    roleOperator = "اپراتور",
-    roleAdministrator = "مدیر سیستم",
-    roleOwner = "مالک",
-    sessionNone = "ندارد",
-    sessionLive = "فعال",
-    sessionRenewSoon = "به‌زودی منقضی می‌شود — تمدید کنید",
-    sessionExpired = "منقضی شده",
-    sessionUnknownExpiry = "نامعلوم — عامل زمان انقضایی نداده است",
-    actionRenew = "تمدید نشست",
-    actionRefreshSession = "خواندن دوباره نشست",
-    authErrBadCredentials = "نام اپراتور یا رمز درست نیست.",
-    authErrExpired = "نشست منقضی شده است. دوباره وارد شوید.",
-    authErrRevoked = "نشست روی عامل لغو شده است. دوباره وارد شوید.",
-    authErrDisabled = "این حساب اپراتور روی عامل غیرفعال است.",
-    authErrForbidden = "عامل این کار را برای نقش شما ممنوع کرده است.",
-    authErrLocked = "تلاش‌های ناموفق زیاد است. عامل این حساب را مدتی قفل می‌کند.",
-    authErrNoStore = "عامل نمی‌تواند مخزن اپراتورها را باز کند. چیزی خوانده یا تغییر نکرده است.",
-    authErrOther = "عامل به‌صورت مورد انتظار پاسخ نداد.",
-    authNoStore = "عامل هنوز مخزن اپراتور ندارد. ورود با توکن عامل همچنان کار می‌کند.",
-    authNoForward = "فوروارد فعال نیست. نخست به سرور وصل شوید.",
-    opsTitle = "عملیات",
-    opsBody = "دفتری که عامل از هر اقدام اجراشده نگه می‌دارد. هیچ‌چیز اینجا ساختهٔ این برنامه نیست.",
-    opsRefresh = "تازه‌سازی",
-    opsEmpty = "عامل هنوز هیچ عملیاتی ثبت نکرده است.",
-    opsEmptyFilter = "هیچ عملیاتی با این پالایه‌ها جور نیست.",
-    opsLoading = "در حال خواندن دفتر…",
-    opsUnavailable = "عامل فهرست عملیات نداد.",
-    opsNoForward = "برای خواندن دفتر به سرور وصل شوید.",
-    opsFilterKind = "گونه",
-    opsFilterState = "وضعیت",
-    opsFilterTarget = "هدف شامل",
-    opsFilterFrom = "از تاریخ (YYYY-MM-DD)",
-    opsFilterTo = "تا تاریخ (YYYY-MM-DD)",
-    opsActionFilterNo = "پاک کردن پالایه‌ها",
-    opsActionFilterYes = "اعمال پالایه‌ها",
-    opsStateQueued = "در صف",
-    opsStateRunning = "در حال اجرا",
-    opsStateSucceeded = "موفق",
-    opsStateFailed = "ناموفق",
-    opsStateCancelled = "لغوشده",
-    opsStateInterrupted = "نیمه‌کاره",
-    opsDuration = "مدت",
-    opsNext = "صفحه بعد",
-    opsDetail = "جزئیات",
-    opsDetailWindow = "بازه",
-    opsStarted = "شروع",
-    opsUpdated = "به‌روزرسانی",
-    opsTarget = "هدف",
-    opsKind = "گونه",
-    opsId = "شناسه",
-    opsResult = "نتیجهٔ ثبت‌شده",
-    opsInterruptedNote = "نیمه‌کاره: عامل پیش از پایان کار متوقف شد. موفق نیست؛ پیش از اقدام دوباره، سرور را بررسی کنید.",
-    opsFailedNote = "ناموفق: عامل یک رد ثبت کرده است. نتیجهٔ ثبت‌شده در پایین متن خود عامل است.",
-    opsSelectKind = "همهٔ گونه‌ها",
-    opsDateHint = "خالی یعنی بدون کران تاریخ. تاریخی که به شکل YYYY-MM-DD نباشد نادیده گرفته می‌شود.",
-    fleetTitle = "ناوگان",
-    fleetBody = "گره‌هایی که عامل می‌شناسد، همان‌گونه که گزارش داده است. گره کهنه بدون فیلدهای اندازه‌گیری‌شده نشان داده می‌شود.",
-    fleetEmpty = "عامل هنوز گرهی نمی‌شناسد.",
-    fleetLoading = "در حال خواندن ناوگان…",
-    fleetUnavailable = "عامل فهرست ناوگان نداد.",
-    fleetNoForward = "برای خواندن ناوگان به سرور وصل شوید.",
-    fleetRefresh = "تازه‌سازی",
-    fleetHub = "شنوندهٔ هاب",
-    fleetHubNote = "روی همین عامل پیکربندی شده و اتصال می‌پذیرد.",
-    fleetOffer = "ثبت‌نام در انتظار",
-    fleetInstances = "نمونه‌ها",
-    fleetLive = "زنده",
-    fleetStale = "کهنه",
-    fleetUnknown = "نامعلوم",
-    fleetLatest = "تازه‌ترین نسخه",
-    secTitle = "اپراتورها",
-    secBody = "حساب‌های اپراتور روی این عامل. فقط مالک آن‌ها را تغییر می‌دهد و عامل دربارهٔ هر تغییر تصمیم می‌گیرد.",
-    secRefresh = "تازه‌سازی",
-    secLoading = "در حال خواندن حساب‌ها…",
-    secUnavailable = "عامل فهرست حساب‌ها نداد.",
-    secNoForward = "برای خواندن حساب‌ها به سرور وصل شوید.",
-    secDisabled = "غیرفعال",
-    secLocked = "قفل",
-    secActive = "نشست",
-    secCreated = "ساخته شده",
-    secChangeRole = "تغییر نقش",
-    actionDisable = "غیرفعال",
-    actionEnable = "فعال",
-    actionRevoke = "لغو نشست‌ها",
-    secConfirmDisable = "«%s» غیرفعال شود؟ نشست‌هایش فوراً تمام می‌شوند.",
-    secConfirmEnable = "«%s» فعال شود؟",
-    secConfirmRole = "نقش «%s» برابر «%s» شود؟",
-    secConfirmRevoke = "همهٔ نشست‌های «%s» تمام شود؟",
-    secBusy = "در انتظار پاسخ عامل…",
-    secResult = "عامل تغییر را پذیرفت.",
-    secError = "عامل رد کرد: %s",
-    secRevoked = "نشست‌های تمام‌شده: %s",
-    secLastOwnerNote = "این آخرین مالک فعال است. عامل تغییر نقش یا غیرفعال کردنش را رد می‌کند.",
-    secCreateTitle = "حساب اپراتور تازه",
-    secCreateBody = "رمز فقط یک بار برای عامل فرستاده می‌شود و روی این دستگاه ذخیره نمی‌شود.",
-    secPasswordHint = "دست‌کم ۱۲ نویسه.",
-    secCreate = "ساختن حساب",
-    secClose = "بستن",
-    secForbidden = "نقش شما نمی‌تواند حساب‌ها را مدیریت کند. به‌عنوان مالک وارد شوید.",
-    secNoStore = "عامل هنوز مخزن اپراتور ندارد.",
-    unknown = "نامعلوم",
-)
+/** The Persian texts. */
+val Persian: Strings = Strings().apply {
+    appName = "اپراتور BAFT"
+    tagline = "کنترل چند سرور، امن روی دستگاه شما."
+    tabHome = "خانه"
+    tabServers = "سرورها"
+    tabTerminal = "ترمینال"
+    tabLogs = "گزارش‌ها"
+    tabSettings = "تنظیمات"
+    loginTitle = "ورود به سرور"
+    loginSubtitle = "نشانی سرور، نام کاربری و رمز را وارد کنید. کلید اختیاری است."
+    addServerTitle = "افزودن سرور"
+    addServerSubtitle = "همان فیلدهای ورود. سرور جدید روی این دستگاه می‌ماند."
+    fieldName = "نام پروفایل"
+    fieldServer = "نشانی سرور"
+    fieldPort = "درگاه SSH"
+    fieldUser = "نام کاربری"
+    fieldPassword = "رمز عبور"
+    fieldPin = "پین کلید میزبان"
+    fieldKey = "کلید خصوصی"
+    fieldPassphrase = "رمز کلید"
+    fieldToken = "توکن API عامل"
+    fieldLocalPort = "درگاه فوروارد محلی (۰ = خودکار)"
+    fieldPinHint = "خط known_hosts یا SHA256:... را بچسبانید. برای بررسی کلید در نخستین اتصال، خالی بگذارید."
+    fieldKeyHint = "کلید خصوصی OpenSSH یا PEM. برای استفاده از رمز، خالی بگذارید."
+    fieldTokenHint = "وضعیت عامل را از طریق فوروارد SSH می‌خواند."
+    showAdvanced = "پیشرفته"
+    hideAdvanced = "بستن پیشرفته"
+    showPassword = "نمایش"
+    hidePassword = "پنهان"
+    signIn = "ورود"
+    saveServer = "ذخیره سرور"
+    working = "در حال انجام"
+    noteSealed = "رمز، کلید و توکن با Keystore اندروید رمزنگاری می‌شوند."
+    optional = "اختیاری"
+    errorName = "نام را وارد کنید."
+    errorHost = "نام یا نشانی سرور را بدون فاصله وارد کنید."
+    errorPort = "درگاه باید بین ۱ تا ۶۵۵۳۵ باشد."
+    errorUser = "یک نام کاربری لینوکسی ساده وارد کنید."
+    errorCredential = "رمز عبور یا کلید خصوصی را وارد کنید."
+    errorLocalPort = "درگاه محلی باید بین ۰ تا ۶۵۵۳۵ باشد."
+    errorPin = "خط known_hosts یا اثر انگشت SHA256 را وارد کنید."
+    errorSave = "ذخیره سرور انجام نشد."
+    trustTitle = "تأیید این سرور"
+    trustBody = "کلید این سرور هنوز پین نشده است. این اثر انگشت را با کنسول سرور بسنجید:\n\n%s\n\nفقط وقتی هر دو یکسان بود اعتماد کنید."
+    trustAction = "اعتماد و اتصال"
+    trustNote = "پین کردن کلید از تعویض کلید در آینده جلوگیری می‌کند."
+    cancel = "انصراف"
+    homeSubtitle = "هر بار یک سرور، از یک تونل امن."
+    noServerTitle = "هنوز سروری نیست"
+    noServerBody = "برای ورود یک سرور اضافه کنید."
+    addServer = "افزودن سرور"
+    statusDisconnected = "قطع"
+    statusConnecting = "در حال اتصال"
+    statusConnected = "متصل"
+    statusFailed = "ناموفق"
+    labelConnection = "اتصال"
+    labelLocalForward = "فوروارد محلی"
+    labelHostKey = "کلید میزبان"
+    labelAgentVersion = "نسخه عامل"
+    labelEngine = "موتور"
+    labelListener = "پذیرش شنونده"
+    labelTunnel = "وضعیت تونل"
+    labelReadAt = "زمان خواندن"
+    warnings = "هشدارها"
+    actionConnect = "اتصال"
+    actionDisconnect = "قطع اتصال"
+    actionReadAgent = "خواندن عامل"
+    actionOpenLogs = "بازکردن گزارش‌ها"
+    agentTitle = "وضعیت عامل"
+    agentEmpty = "برای خواندن وضعیت عامل متصل شوید."
+    clientNote = "این برنامه فقط کلاینت است. موتور تونل اجرا نمی‌کند و درگاه عمومی باز نمی‌کند."
+    serversBody = "سرورهای ذخیره‌شده روی این دستگاه. برای استفاده یکی را بزنید."
+    serversEmpty = "سروری ذخیره نشده است."
+    actionSelect = "انتخاب"
+    actionSelected = "انتخاب‌شده"
+    actionDelete = "حذف"
+    actionAddServer = "افزودن سرور"
+    actionBack = "بازگشت"
+    terminalBody = "پوسته روی سرور انتخاب‌شده، از طریق نشست SSH."
+    actionOpenShell = "بازکردن پوسته"
+    actionCloseShell = "بستن"
+    actionSend = "ارسال"
+    fieldInput = "دستور"
+    terminalEmpty = "هنوز خروجی نیست."
+    terminalNote = "پوسته روی سرور اجرا می‌شود. تغییر اندازه ترمینال هنوز روی دستگاه آزمایش نشده است."
+    logsBody = "رویدادهای پاک‌سازی‌شده این برنامه."
+    actionCopy = "کپی"
+    copied = "کپی شد"
+    actionClear = "پاک کردن"
+    logsEmpty = "هنوز رویدادی نیست."
+    logsNote = "رازها پیش از رسیدن به این فهرست حذف می‌شوند."
+    settingsBody = "ظاهر، امنیت و داده‌های محلی."
+    appearance = "ظاهر"
+    themeSystem = "سیستم"
+    themeLight = "روشن"
+    themeDark = "تیره"
+    language = "زبان"
+    langEnglish = "انگلیسی"
+    langPersian = "فارسی"
+    securityTitle = "امنیت"
+    securityBody = "نشانی عامل عمداً ثابت است. برنامه هرگز نشانی عمومی نمی‌خواهد و درگاه جدید باز نمی‌کند."
+    labelAgentEndpoint = "نقطه پایانی عامل"
+    labelLocalBind = "اتصال محلی"
+    dataTitle = "داده‌های محلی"
+    deleteAllBody = "فایل رمزنگاری‌شده پروفایل حذف و اتصال بسته می‌شود."
+    actionDeleteAll = "حذف همه داده‌های محلی"
+    aboutTitle = "درباره"
+    versionLabel = "نسخه"
+    installTitle = "نصب BAFT"
+    installBody = "برنامه هیچ نصبی انجام نمی‌دهد. دستور زیر را کپی کنید و روی سرور به‌عنوان مدیر اجرا کنید. نصب‌کننده پیش از هر تغییری بستهٔ امضاشده را بررسی می‌کند."
+    installStepsTitle = "مراحل"
+    installStepOne = "نخست در همین برنامه به سرور وصل شوید. دستور از درگاه و کاربر SSH همین پروفایل استفاده می‌کند."
+    installStepTwo = "دستور را با کاربر root اجرا کنید. BAFT نصب می‌شود و عامل روی 127.0.0.1:18080 بالا می‌آید."
+    installStepThree = "توکن را روی سرور بخوانید و در همین صفحه بچسبانید. برنامه از آن برای همهٔ درخواست‌های عامل استفاده می‌کند."
+    installCommandLabel = "دستور نصب"
+    installInstanceField = "نام نمونه"
+    installInstanceHint = "۱ تا ۶۳ حرف، رقم، _ یا -"
+    installTokenLabel = "توکن عامل"
+    installTokenHint = "با دستور بالا روی سرور بخوانید و اینجا بچسبانید. روی این دستگاه رمزنگاری می‌شود."
+    installTokenSave = "ذخیرهٔ توکن"
+    installAdminNote = "دستور باید توسط مدیر سرور اجرا شود. برنامه هیچ دستور نصبی نمی‌فرستد و رمز root نمی‌خواهد."
+    installVerify = "بررسی عامل"
+    installVerifyRunning = "در حال بررسی…"
+    installVerifyReachable = "عامل پاسخ می‌دهد و توکن را می‌پذیرد."
+    installVerifySetup = "عامل پاسخ می‌دهد، ولی هنوز تونلی ساخته نشده است."
+    installVerifyTokenRefused = "عامل توکن را رد کرد. توکن کنونی را بچسبانید."
+    installVerifyUnreachable = "چیزی روی فوروارد پاسخ نمی‌دهد. عامل نصب یا اجرا نشده است."
+    tunnelsTitle = "تونل‌ها"
+    tunnelsBody = "تونل‌های این میزبان، از طریق فوروارد SSH از عامل خوانده می‌شوند."
+    tunnelsRefresh = "تازه‌سازی"
+    tunnelsEmpty = "عامل می‌گوید روی این میزبان تونلی نیست."
+    tunnelsCurrent = "کنونی"
+    tunnelsActive = "فعال"
+    tunnelsStopped = "متوقف"
+    tunnelsEnabled = "فعال در بوت"
+    tunnelsSub = "وضعیت سرویس"
+    actionStart = "شروع"
+    actionStop = "توقف"
+    actionRestart = "راه‌اندازی دوباره"
+    actionEdit = "ویرایش"
+    actionRemove = "حذف"
+    actionRefresh = "تازه‌سازی"
+    confirm = "تأیید"
+    tunnelConfirmTitle = "«%s» برای «%s» فرستاده شود؟"
+    tunnelEditTitle = "نشانی‌های همتا"
+    tunnelPeerHost = "نشانی همتای اصلی"
+    tunnelBackupHosts = "نشانی‌های پشتیبان، هر کدام در یک خط (حداکثر ۳)"
+    tunnelRemoveTitle = "حذف این تونل"
+    tunnelRemoveBody = "عامل سرویس را متوقف می‌کند و فایل‌هایش را به نسخهٔ پشتیبان منتقل می‌کند. برای ادامه نام نمونه را بنویسید."
+    tunnelRemoveField = "نام نمونه"
+    tunnelBusy = "در انتظار پاسخ عامل…"
+    tunnelResult = "نتیجهٔ عامل: %s"
+    tunnelReplayed = " (پیش‌تر انجام شده)"
+    errorNoForward = "فوروارد فعال نیست. نخست به سرور وصل شوید."
+    tabManagement = "مدیریت"
+    managementBody = "نشست، عملیات، گره‌های ناوگان و حساب‌های اپراتور. همه‌چیز از عامل خوانده و توسط عامل تصمیم‌گیری می‌شود."
+    navOperations = "عملیات"
+    navFleet = "ناوگان"
+    navSecurity = "امنیت"
+    navOperators = "اپراتورها"
+    fieldOperator = "نام اپراتور"
+    fieldOperatorPassword = "رمز اپراتور"
+    operatorSignIn = "ورود به‌عنوان اپراتور"
+    operatorSignOut = "خروج از عامل"
+    operatorSignInNote = "رمز فقط یک بار برای عامل فرستاده می‌شود و روی این دستگاه ذخیره نمی‌شود. نشست با Keystore اندروید رمزنگاری می‌شود."
+    labelOperator = "اپراتور"
+    labelRole = "نقش"
+    labelSession = "نشست"
+    labelSessionExpiry = "انقضا"
+    roleViewer = "بیننده"
+    roleOperator = "اپراتور"
+    roleAdministrator = "مدیر سیستم"
+    roleOwner = "مالک"
+    sessionNone = "ندارد"
+    sessionLive = "فعال"
+    sessionRenewSoon = "به‌زودی منقضی می‌شود — تمدید کنید"
+    sessionExpired = "منقضی شده"
+    sessionUnknownExpiry = "نامعلوم — عامل زمان انقضایی نداده است"
+    actionRenew = "تمدید نشست"
+    actionRefreshSession = "خواندن دوباره نشست"
+    authErrBadCredentials = "نام اپراتور یا رمز درست نیست."
+    authErrExpired = "نشست منقضی شده است. دوباره وارد شوید."
+    authErrRevoked = "نشست روی عامل لغو شده است. دوباره وارد شوید."
+    authErrDisabled = "این حساب اپراتور روی عامل غیرفعال است."
+    authErrForbidden = "عامل این کار را برای نقش شما ممنوع کرده است."
+    authErrLocked = "تلاش‌های ناموفق زیاد است. عامل این حساب را مدتی قفل می‌کند."
+    authErrNoStore = "عامل نمی‌تواند مخزن اپراتورها را باز کند. چیزی خوانده یا تغییر نکرده است."
+    authErrOther = "عامل به‌صورت مورد انتظار پاسخ نداد."
+    authNoStore = "عامل هنوز مخزن اپراتور ندارد. ورود با توکن عامل همچنان کار می‌کند."
+    authNoForward = "فوروارد فعال نیست. نخست به سرور وصل شوید."
+    opsTitle = "عملیات"
+    opsBody = "دفتری که عامل از هر اقدام اجراشده نگه می‌دارد. هیچ‌چیز اینجا ساختهٔ این برنامه نیست."
+    opsRefresh = "تازه‌سازی"
+    opsEmpty = "عامل هنوز هیچ عملیاتی ثبت نکرده است."
+    opsEmptyFilter = "هیچ عملیاتی با این پالایه‌ها جور نیست."
+    opsLoading = "در حال خواندن دفتر…"
+    opsUnavailable = "عامل فهرست عملیات نداد."
+    opsNoForward = "برای خواندن دفتر به سرور وصل شوید."
+    opsFilterKind = "گونه"
+    opsFilterState = "وضعیت"
+    opsFilterTarget = "هدف شامل"
+    opsFilterFrom = "از تاریخ (YYYY-MM-DD)"
+    opsFilterTo = "تا تاریخ (YYYY-MM-DD)"
+    opsActionFilterNo = "پاک کردن پالایه‌ها"
+    opsActionFilterYes = "اعمال پالایه‌ها"
+    opsStateQueued = "در صف"
+    opsStateRunning = "در حال اجرا"
+    opsStateSucceeded = "موفق"
+    opsStateFailed = "ناموفق"
+    opsStateCancelled = "لغوشده"
+    opsStateInterrupted = "نیمه‌کاره"
+    opsDuration = "مدت"
+    opsNext = "صفحه بعد"
+    opsDetail = "جزئیات"
+    opsDetailWindow = "بازه"
+    opsStarted = "شروع"
+    opsUpdated = "به‌روزرسانی"
+    opsTarget = "هدف"
+    opsKind = "گونه"
+    opsId = "شناسه"
+    opsResult = "نتیجهٔ ثبت‌شده"
+    opsInterruptedNote = "نیمه‌کاره: عامل پیش از پایان کار متوقف شد. موفق نیست؛ پیش از اقدام دوباره، سرور را بررسی کنید."
+    opsFailedNote = "ناموفق: عامل یک رد ثبت کرده است. نتیجهٔ ثبت‌شده در پایین متن خود عامل است."
+    opsSelectKind = "همهٔ گونه‌ها"
+    opsDateHint = "خالی یعنی بدون کران تاریخ. تاریخی که به شکل YYYY-MM-DD نباشد نادیده گرفته می‌شود."
+    fleetTitle = "ناوگان"
+    fleetBody = "گره‌هایی که عامل می‌شناسد، همان‌گونه که گزارش داده است. گره کهنه بدون فیلدهای اندازه‌گیری‌شده نشان داده می‌شود."
+    fleetEmpty = "عامل هنوز گرهی نمی‌شناسد."
+    fleetLoading = "در حال خواندن ناوگان…"
+    fleetUnavailable = "عامل فهرست ناوگان نداد."
+    fleetNoForward = "برای خواندن ناوگان به سرور وصل شوید."
+    fleetRefresh = "تازه‌سازی"
+    fleetHub = "شنوندهٔ هاب"
+    fleetHubNote = "روی همین عامل پیکربندی شده و اتصال می‌پذیرد."
+    fleetOffer = "ثبت‌نام در انتظار"
+    fleetInstances = "نمونه‌ها"
+    fleetLive = "زنده"
+    fleetStale = "کهنه"
+    fleetUnknown = "نامعلوم"
+    fleetLatest = "تازه‌ترین نسخه"
+    secTitle = "اپراتورها"
+    secBody = "حساب‌های اپراتور روی این عامل. فقط مالک آن‌ها را تغییر می‌دهد و عامل دربارهٔ هر تغییر تصمیم می‌گیرد."
+    secRefresh = "تازه‌سازی"
+    secLoading = "در حال خواندن حساب‌ها…"
+    secUnavailable = "عامل فهرست حساب‌ها نداد."
+    secNoForward = "برای خواندن حساب‌ها به سرور وصل شوید."
+    secDisabled = "غیرفعال"
+    secLocked = "قفل"
+    secActive = "نشست"
+    secCreated = "ساخته شده"
+    secChangeRole = "تغییر نقش"
+    actionDisable = "غیرفعال"
+    actionEnable = "فعال"
+    actionRevoke = "لغو نشست‌ها"
+    secConfirmDisable = "«%s» غیرفعال شود؟ نشست‌هایش فوراً تمام می‌شوند."
+    secConfirmEnable = "«%s» فعال شود؟"
+    secConfirmRole = "نقش «%s» برابر «%s» شود؟"
+    secConfirmRevoke = "همهٔ نشست‌های «%s» تمام شود؟"
+    secBusy = "در انتظار پاسخ عامل…"
+    secResult = "عامل تغییر را پذیرفت."
+    secError = "عامل رد کرد: %s"
+    secRevoked = "نشست‌های تمام‌شده: %s"
+    secLastOwnerNote = "این آخرین مالک فعال است. عامل تغییر نقش یا غیرفعال کردنش را رد می‌کند."
+    secCreateTitle = "حساب اپراتور تازه"
+    secCreateBody = "رمز فقط یک بار برای عامل فرستاده می‌شود و روی این دستگاه ذخیره نمی‌شود."
+    secPasswordHint = "دست‌کم ۱۲ نویسه."
+    secCreate = "ساختن حساب"
+    secClose = "بستن"
+    secForbidden = "نقش شما نمی‌تواند حساب‌ها را مدیریت کند. به‌عنوان مالک وارد شوید."
+    secNoStore = "عامل هنوز مخزن اپراتور ندارد."
+    unknown = "نامعلوم"
+}
 
 fun stringsFor(lang: Lang): Strings = when (lang) {
     Lang.EN -> English
