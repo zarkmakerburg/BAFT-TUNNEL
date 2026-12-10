@@ -15,7 +15,11 @@ env:
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
   AGENT_PORT: "18080"
   # Bump this when the contents of the Gradle cache change shape, so an old archive is not read back.
-  GRADLE_CACHE_VERSION: v1
+  # v2: the shared archive also holds the lint graph, fetched by the android job (run
+  # 48573483916 attempt 1 hit Maven Central HTTP 429 for lint-only dependencies). Cache entries
+  # are immutable and an exact hit never re-saves, so the emulator job cannot enrich the archive:
+  # it only restores it. Keep this in step with android.yml.
+  GRADLE_CACHE_VERSION: v2
 jobs:
   agent-binary:
     # The Agent the emulator talks to is built from the same commit as the app, so a pass names one
