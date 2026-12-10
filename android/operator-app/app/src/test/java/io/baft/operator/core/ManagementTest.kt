@@ -169,6 +169,42 @@ class ManagementTest {
     }
 
     @Test
+    fun `a fleet node keeps unknown fields unknown`() {
+        val fleet = requireNotNull(ManagementJson.parseFleet(
+            """{"nodes":[{"node_id":"n1","freshness":"live"}],"latest_tag":"v1.9.0"}""",
+        ))
+        val node = fleet.nodes.single()
+        assertEquals("n1", node.nodeId)
+        assertNull(node.displayName)
+        assertNull(node.country)
+        assertNull(node.ip)
+        assertTrue(node.installedEngines.isEmpty())
+        assertNull(node.tunnelCount)
+    }
+
+    @Test
+    fun `a fleet node parses forward compatible fields when present`() {
+        val fleet = requireNotNull(ManagementJson.parseFleet(
+            """{"nodes":[{"node_id":"n1","display_name":"edge","country":"IR","ip":"10.0.0.1","installed_engines":["tcp-tls"],"tunnel_count":2}],"latest_tag":"v1.9.0"}""",
+        ))
+        val node = fleet.nodes.single()
+        assertEquals("edge", node.displayName)
+        assertEquals("IR", node.country)
+        assertEquals("10.0.0.1", node.ip)
+        assertEquals(listOf("tcp-tls"), node.installedEngines)
+        assertEquals(2, node.tunnelCount)
+    }
+
+    @Test
+    fun `a node without an id is not a registered node`() {
+        val fleet = requireNotNull(ManagementJson.parseFleet(
+            """{"nodes":[{"node_id":""},{"node_id":"n1"}],"latest_tag":"v1.9.0"}""",
+        ))
+        assertEquals(1, fleet.nodes.size)
+        assertEquals("n1", fleet.nodes.single().nodeId)
+    }
+
+    @Test
     fun `an identity is a session only when the Agent says so`() {
         val session = requireNotNull(ManagementJson.parseIdentity(
             """{"kind":"operator_session","operator":"alice","role":"operator","permissions":["operations.read"],"expires_unix":500}""",
