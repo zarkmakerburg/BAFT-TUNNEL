@@ -456,6 +456,71 @@ if failed:
 combined = hashlib.sha256(b"".join(bytes.fromhex(digest) for digest, _, _ in results)).hexdigest()
 print(f"DATA_PATH_OK bytes={per_stream * streams} sha256={combined} secs={max(elapsed for _, _, elapsed in results):.1f}")
 PY
+# Resource sampler. It reads the tunnel unit's own process from /proc: CPU time from the kernel's
+# tick counters, resident and peak resident memory from VmRSS/VmHWM, and the number of open socket
+# descriptors. Nothing is estimated and nothing is attributed to a process that is not the unit's
+# MainPID.
+cat > "$LOCAL_TMP/resource.py" <<'PY'
+import json, os, sys, time
+pid, seconds = int(sys.argv[1]), float(sys.argv[2])
+ticks = os.sysconf("SC_CLK_TCK")
+
+def cpu_ticks():
+    with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
+        fields = handle.read().rsplit(")", 1)[1].split()
+    return int(fields[11]), int(fields[12])  # utime, stime
+
+def memory():
+    rss = peak = 0
+    with open(f"/proc/{pid}/status", encoding="utf-8") as handle:
+        for line in handle:
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1])
+            elif line.startswith("VmHWM:"):
+                peak = int(line.split()[1])
+    return rss, peak
+
+def sockets():
+    count = 0
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return 0
+    for name in names:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{name}").startswith("socket:"):
+                count += 1
+        except OSError:
+            continue
+    return count
+
+try:
+    start_user, start_system = cpu_ticks()
+    start = time.monotonic()
+    peak_rss = peak_sockets = 0
+    while time.monotonic() - start < seconds:
+        rss, high = memory()
+        peak_rss = max(peak_rss, rss, high)
+        peak_sockets = max(peak_sockets, sockets())
+        time.sleep(0.5)
+    end_user, end_system = cpu_ticks()
+    elapsed = time.monotonic() - start
+    rss, high = memory()
+    peak_rss = max(peak_rss, high)
+    cpu = 100.0 * ((end_user - start_user) + (end_system - start_system)) / ticks / elapsed
+except (OSError, ValueError, IndexError) as error:
+    print(json.dumps({"error": str(error)}))
+    raise SystemExit(0)
+print(json.dumps({
+    "cpu_pct": round(cpu, 2),
+    "rss_kb": rss,
+    "peak_rss_kb": peak_rss,
+    "sockets": sockets(),
+    "peak_sockets": peak_sockets,
+    "seconds": round(elapsed, 2),
+    "ticks_hz": ticks,
+}))
+PY
 # Loopback relay between the Iran forwarder and the abroad server. SIGUSR1 closes every relayed
 # connection (a clean TCP cut of the path); the relay keeps listening so the forwarder can redial.
 cat > "$LOCAL_TMP/relay.py" <<'PY'
@@ -525,7 +590,7 @@ for side in iran abroad; do
   [[ "$side" == iran ]] && PREPARED_IRAN=1 || PREPARED_ABROAD=1
   ssh_host "$side" "mkdir -m 0755 '$REMOTE_BASE' && test -d '$REMOTE_BASE' && test ! -L '$REMOTE_BASE' && test \$(stat -c '%U:%G:%a' '$REMOTE_BASE') = root:root:755"
   if [[ ! -e "$LOCAL_TMP/baft-tunnel" ]]; then install -m 0755 "$CANDIDATE_BINARY" "$LOCAL_TMP/baft-tunnel"; fi
-  copy_to_host "$side" "$LOCAL_TMP/baft-tunnel" "$LOCAL_TMP/echo.py" "$LOCAL_TMP/payload.py" "$LOCAL_TMP/relay.py"
+  copy_to_host "$side" "$LOCAL_TMP/baft-tunnel" "$LOCAL_TMP/echo.py" "$LOCAL_TMP/payload.py" "$LOCAL_TMP/relay.py" "$LOCAL_TMP/resource.py"
   remote_binary_sha256="$(ssh_host "$side" "sha256sum '$REMOTE_BASE/baft-tunnel' | cut -d ' ' -f1")"
   [[ "$remote_binary_sha256" == "$CANDIDATE_BINARY_SHA256" ]] || {
     echo "remote candidate binary digest mismatch: host=$side expected=$CANDIDATE_BINARY_SHA256 actual=$remote_binary_sha256" >&2
@@ -535,8 +600,8 @@ for side in iran abroad; do
   ssh_host "$side" "set -eu
     chown root:root '$REMOTE_BASE/baft-tunnel'
     chmod 0755 '$REMOTE_BASE/baft-tunnel'
-    chown root:root '$REMOTE_BASE/echo.py' '$REMOTE_BASE/payload.py' '$REMOTE_BASE/relay.py'
-    chmod 0644 '$REMOTE_BASE/echo.py' '$REMOTE_BASE/payload.py' '$REMOTE_BASE/relay.py'
+    chown root:root '$REMOTE_BASE/echo.py' '$REMOTE_BASE/payload.py' '$REMOTE_BASE/relay.py' '$REMOTE_BASE/resource.py'
+    chmod 0644 '$REMOTE_BASE/echo.py' '$REMOTE_BASE/payload.py' '$REMOTE_BASE/relay.py' '$REMOTE_BASE/resource.py'
     install -d -o baft-tunnel -g baft-tunnel -m 0750 '$(side_dir "$side")'
     install -d -o baft-tunnel-agent -g baft-tunnel-agent -m 0700 '$(agent_state_dir "$side")'
     test \$(stat -c '%U:%G:%a' '$REMOTE_BASE/baft-tunnel') = root:root:755
@@ -688,6 +753,22 @@ print("TH_STATE side=%s label=%s %s" % (side, label, doc.get("state")))
 ' "$side" "$label" "$pid"
 }
 
+# Resource measurement, taken from the unit's own process: once while the carrier is idle and
+# once while the paced load runs. A sample that cannot read the process is a failed measurement,
+# not a zero, so the verdict below refuses to pass on a missing number.
+RESOURCE_DIR="$LOCAL_TMP/resources"
+mkdir -p "$RESOURCE_DIR"
+measure_resources() {  # side label seconds -> writes TH_RESOURCES and $RESOURCE_DIR/<side>-<label>.json
+  local side="$1" label="$2" seconds="$3" unit sample
+  unit="$(tunnel_unit_for "$side")"
+  sample="$(ssh_host "$side" "pid=\$(systemctl show -p MainPID --value '$unit'); if [ -z \"\$pid\" ] || [ \"\$pid\" = 0 ]; then echo '{\"error\":\"no_pid\"}'; exit 0; fi; timeout $((seconds + 25)) /usr/bin/python3 '$REMOTE_BASE/resource.py' \"\$pid\" $seconds" 2>&1)" \
+    || sample='{"error":"probe_failed"}'
+  printf '%s\n' "$sample" > "$RESOURCE_DIR/$side-$label.json"
+  echo "TH_RESOURCES side=$side label=$label $sample"
+}
+measure_resources iran idle 10
+measure_resources abroad idle 10
+
 # 1. The data path must work first. Each failed attempt keeps its payload output, so a timeout,
 # truncated echo or refused forwarder is distinguishable instead of collapsing into one message.
 ok=0
@@ -712,10 +793,17 @@ fi
 # 2. Paced traffic (1 MiB/s for 30 s) so the 5 s kernel TCP_INFO sampler sees busy intervals; read health under load.
 ssh_host iran "timeout 120 python3 '$REMOTE_BASE/payload.py' 31457280 '$LOCAL_PORT' 1048576" >"$LOCAL_TMP/load.out" 2>&1 &
 LOAD_JOB=$!
+measure_resources iran under_load 20 > "$LOCAL_TMP/res-iran-load.out" 2>&1 &
+RES_IRAN_JOB=$!
+measure_resources abroad under_load 20 > "$LOCAL_TMP/res-abroad-load.out" 2>&1 &
+RES_ABROAD_JOB=$!
 sleep 22
 check_health iran under_load | tee "$LOCAL_TMP/h-iran.out"
 check_health abroad under_load | tee "$LOCAL_TMP/h-abroad.out"
 wait "$LOAD_JOB" || true
+wait "$RES_IRAN_JOB" || true
+wait "$RES_ABROAD_JOB" || true
+cat "$LOCAL_TMP/res-iran-load.out" "$LOCAL_TMP/res-abroad-load.out" || true
 cat "$LOCAL_TMP/load.out" || true
 LOAD_STATE_IRAN="$(awk '/^TH_STATE/{print $4}' "$LOCAL_TMP/h-iran.out")"
 LOAD_STATE_ABROAD="$(awk '/^TH_STATE/{print $4}' "$LOCAL_TMP/h-abroad.out")"
@@ -795,5 +883,36 @@ done
 for side in iran abroad; do
   ssh_host "$side" "systemctl is-active --quiet '$(tunnel_unit_for "$side")'"
 done
-echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"
+# 5. The resource samples must all be real readings of the unit's own process.
+python3 - "$RESOURCE_DIR" <<'PYRES'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+wanted = ["iran-idle", "abroad-idle", "iran-under_load", "abroad-under_load"]
+rows, failed = [], []
+for name in wanted:
+    path = root / f"{name}.json"
+    if not path.is_file():
+        failed.append(f"{name}:missing")
+        continue
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if "error" in doc:
+        failed.append(f"{name}:{doc['error']}")
+        continue
+    cpu, rss, peak = doc.get("cpu_pct"), doc.get("rss_kb"), doc.get("peak_rss_kb")
+    if not isinstance(cpu, (int, float)) or cpu < 0:
+        failed.append(f"{name}:cpu")
+        continue
+    if not isinstance(rss, int) or rss <= 0 or not isinstance(peak, int) or peak < rss:
+        failed.append(f"{name}:memory")
+        continue
+    rows.append((name, cpu, rss, peak, doc.get("peak_sockets"), doc.get("seconds")))
+for name, cpu, rss, peak, sockets, seconds in rows:
+    print("TH_RESOURCE_ROW sample=%s cpu_pct=%s rss_kb=%s peak_rss_kb=%s peak_sockets=%s window_s=%s" % (
+        name, cpu, rss, peak, sockets, seconds))
+if failed:
+    print("TH_RESOURCES_VERDICT=fail failed=%s" % ",".join(failed))
+    raise SystemExit(1)
+print("TH_RESOURCES_VERDICT=pass samples=%d" % len(rows))
+PYRES
+echo "TH_ACCEPTANCE=PASS rtt_sampled=1 pid_matches=1 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state resources=pass"
 echo "TH_LAB_SUMMARY candidate_sha=$CANDIDATE_SHA binary_sha256=$CANDIDATE_BINARY_SHA256 under_load_iran=$LOAD_STATE_IRAN under_load_abroad=$LOAD_STATE_ABROAD heavy_loss=$LOSS_STATE_IRAN after_cut=$state"

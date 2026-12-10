@@ -1,8 +1,9 @@
 name: android-emulator
-# Emulator gate for the Operator app. It boots a headless AVD on a hosted runner (KVM), installs
-# the debug APK built from the checked-out SHA, runs the instrumented tests and keeps the results
-# and logcat. A pass here is emulator evidence, not physical-device evidence; the real-device job
-# stays `instrumented` in android.yml.
+# Emulator gate for the Operator app. It boots a headless AVD on a hosted runner (KVM), builds the
+# release Agent from the same commit, installs the debug APK built from that commit, and runs the
+# instrumented tests against that real Agent process. The results, the logcat and the agent log are
+# kept. A pass here is emulator evidence, not physical-device evidence; the real-device job stays
+# `instrumented` in android.yml.
 on:
   workflow_dispatch:
 permissions:
@@ -12,10 +13,40 @@ env:
   CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
   AVD_NAME: baft-api35
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+  AGENT_PORT: "18080"
 jobs:
+  agent-binary:
+    # The Agent the emulator talks to is built from the same commit as the app, so a pass names one
+    # commit and one binary. It is a throwaway agent on a hosted runner: no LAB host, no host data.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.88.0 --profile minimal
+      - name: Build the Agent binary from this commit
+        run: cargo +1.88.0 build --locked --release
+      - name: Stage the binary and its checksum
+        run: |
+          set -eu
+          test -s target/release/baft-tunnel
+          mkdir -p "$RUNNER_TEMP/agent-binary"
+          install -m 0755 target/release/baft-tunnel "$RUNNER_TEMP/agent-binary/baft-tunnel"
+          (cd "$RUNNER_TEMP/agent-binary" && sha256sum baft-tunnel > agent-binary.sha256)
+          cat "$RUNNER_TEMP/agent-binary/agent-binary.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
+        with:
+          name: baft-agent-binary
+          path: ${{ runner.temp }}/agent-binary/
+          if-no-files-found: error
+          retention-days: 7
+
   emulator:
+    needs: agent-binary
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
@@ -126,6 +157,45 @@ jobs:
           adb -s emulator-5554 shell getprop ro.build.version.release
           adb -s emulator-5554 shell getprop ro.build.version.sdk
           adb -s emulator-5554 shell getprop ro.product.cpu.abi
+      - name: Download the Agent built from this commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
+        with:
+          name: baft-agent-binary
+          path: ${{ runner.temp }}/agent
+      - name: Start a real Agent on the runner loopback and expose it to the emulator
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/agent"
+          sha256sum --check agent-binary.sha256
+          chmod +x baft-tunnel
+          "$PWD/baft-tunnel" --version
+          state="$RUNNER_TEMP/agent-state"
+          mkdir -p "$state"
+          token="$RUNNER_TEMP/agent.token"
+          "$PWD/baft-tunnel" agent-token --out "$token"
+          echo "::add-mask::$(cat "$token")"
+          echo "AGENT_TOKEN=$(cat "$token")" >> "$GITHUB_ENV"
+          # Setup mode: the runner has no installed instance, so the Agent serves its routes with an
+          # empty node configuration. Nothing on this runner is a LAB host and no host data is read.
+          nohup "$PWD/baft-tunnel" agent \
+            --config "$RUNNER_TEMP/absent-instance.json" \
+            --instance lab-android-ci \
+            --token-file "$token" \
+            --listen "127.0.0.1:$AGENT_PORT" \
+            --state-dir "$state" > "$RUNNER_TEMP/agent.log" 2>&1 &
+          echo "agent pid=$!"
+          for i in $(seq 1 30); do
+            if curl --silent --fail "http://127.0.0.1:$AGENT_PORT/v1/health" > "$RUNNER_TEMP/health.json"; then
+              echo "agent answered health after $i checks"
+              break
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/health.json"
+          # adb reverse makes the device's own loopback port reach the runner's port, so the app
+          # keeps its production assumption: the Agent is on 127.0.0.1 of the device.
+          adb -s emulator-5554 reverse "tcp:$AGENT_PORT" "tcp:$AGENT_PORT"
+          adb -s emulator-5554 reverse --list
       - name: Build the debug APK and the test APK from this commit
         working-directory: android/operator-app
         run: ./gradlew --no-daemon --stacktrace --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
@@ -139,13 +209,49 @@ jobs:
           adb shell pm list packages | grep -i baft || true
       - name: Run the instrumented tests on the emulator
         working-directory: android/operator-app
-        run: ./gradlew --no-daemon --stacktrace :app:connectedDebugAndroidTest
-      - name: Save the logcat and the device state
+        env:
+          AGENT_TOKEN: ${{ env.AGENT_TOKEN }}
+        run: |
+          set -eu
+          ./gradlew --no-daemon --stacktrace \
+            -Pandroid.testInstrumentationRunnerArguments.baftAgentPort="$AGENT_PORT" \
+            -Pandroid.testInstrumentationRunnerArguments.baftAgentToken="$AGENT_TOKEN" \
+            :app:connectedDebugAndroidTest
+      - name: Summarise the instrumented results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          pattern = 'android/operator-app/app/build/outputs/androidTest-results/connected/**/*.xml'
+          files = glob.glob(pattern, recursive=True)
+          if not files:
+              print('ANDROID_TEST_SUMMARY files=0 (no result XML was written)')
+              raise SystemExit(0)
+          tests = failures = errors = skipped = 0
+          classes = []
+          for path in files:
+              root = ET.parse(path).getroot()
+              if root.tag != 'testsuite':
+                  continue
+              tests += int(root.get('tests', 0))
+              failures += int(root.get('failures', 0))
+              errors += int(root.get('errors', 0))
+              skipped += int(root.get('skipped', 0))
+              classes.append((os.path.basename(path), root.get('tests'), root.get('failures')))
+          print('ANDROID_TEST_SUMMARY tests=%d failures=%d errors=%d skipped=%d files=%d' % (
+              tests, failures, errors, skipped, len(classes)))
+          for name, count, failed in sorted(classes):
+              print('ANDROID_TEST_SUITE file=%s tests=%s failures=%s' % (name, count, failed))
+          PY
+      - name: Save the logcat, the device state and the agent log
         if: always()
         run: |
           timeout 90 adb -s emulator-5554 logcat -d > "$RUNNER_TEMP/logcat.txt" || true
           timeout 20 adb -s emulator-5554 shell getprop > "$RUNNER_TEMP/getprop.txt" || true
-          cp "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/logcat.txt" "$RUNNER_TEMP/getprop.txt" "${GITHUB_WORKSPACE}/" || true
+          timeout 20 adb -s emulator-5554 shell dumpsys package io.baft.operator > "$RUNNER_TEMP/dumpsys-package.txt" || true
+          cp "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/logcat.txt" "$RUNNER_TEMP/getprop.txt" \
+             "$RUNNER_TEMP/dumpsys-package.txt" "${GITHUB_WORKSPACE}/" || true
+          cp "$RUNNER_TEMP/agent.log" "$RUNNER_TEMP/health.json" "${GITHUB_WORKSPACE}/" || true
           tail -40 "$RUNNER_TEMP/logcat.txt" || true
       - name: Upload the test reports, logcat and device state
         if: always()
@@ -158,10 +264,14 @@ jobs:
             logcat.txt
             emulator.log
             getprop.txt
+            dumpsys-package.txt
+            agent.log
+            health.json
           if-no-files-found: warn
           retention-days: 14
-      - name: Stop the emulator
+      - name: Stop the emulator and the Agent
         if: always()
         run: |
           timeout 30 adb -s emulator-5554 emu kill || true
           timeout 20 adb kill-server || true
+          pkill -f 'baft-tunnel agent' || true
