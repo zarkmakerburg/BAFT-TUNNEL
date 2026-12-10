@@ -12,6 +12,7 @@ env:
   CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
   AVD_NAME: baft-api35
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+  ANDROID_AVD_HOME: ${{ runner.temp }}/avd
 jobs:
   emulator:
     runs-on: ubuntu-24.04
@@ -71,8 +72,13 @@ jobs:
       - name: Create the AVD
         run: |
           set -eu
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --force --name "$AVD_NAME" --package "$SYSTEM_IMAGE" --device "pixel_6"
+          echo "avd home: $ANDROID_AVD_HOME"
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/$AVD_NAME.ini" || { echo '::error::avdmanager did not write the AVD ini where the emulator looks'; exit 1; }
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           "$ANDROID_HOME/emulator/emulator" -version | head -3
           adb version
       - name: Boot the emulator and wait for Android
