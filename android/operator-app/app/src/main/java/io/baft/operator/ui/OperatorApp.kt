@@ -123,6 +123,8 @@ private fun Shell(vm: OperatorViewModel) {
                 Overlay.OPERATIONS -> OperationsScreen(vm)
                 Overlay.FLEET -> FleetScreen(vm)
                 Overlay.SECURITY -> SecurityScreen(vm)
+                Overlay.ENGINES -> EnginesScreen(vm = vm, onBack = { nav.close() })
+                Overlay.DIAGNOSTICS -> DiagnosticsScreen(vm = vm, onBack = { nav.close() })
                 Overlay.NONE -> when (Tab.entries[nav.tab]) {
                     Tab.HOME -> HomeScreen(
                         vm = vm,
@@ -147,6 +149,8 @@ private fun Shell(vm: OperatorViewModel) {
                         vm = vm,
                         onOpenInstall = { nav.open(Overlay.INSTALL) },
                         onOpenTunnels = { nav.open(Overlay.TUNNELS) },
+                        onOpenEngines = { nav.open(Overlay.ENGINES) },
+                        onOpenDiagnostics = { nav.open(Overlay.DIAGNOSTICS) },
                     )
                 }
             }

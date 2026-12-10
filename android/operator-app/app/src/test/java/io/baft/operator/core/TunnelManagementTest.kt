@@ -38,6 +38,37 @@ class TunnelManagementTest {
     }
 
     @Test
+    fun `forward compatible fields stay unknown when absent`() {
+        val parsed = TunnelJson.parseList(listBody)!!
+        assertNull(parsed.tunnels[0].engine)
+        assertNull(parsed.tunnels[0].servicePort)
+        assertNull(parsed.tunnels[0].direction)
+        assertNull(parsed.tunnels[0].peer)
+        assertNull(parsed.tunnels[0].traffic)
+        assertNull(parsed.tunnels[0].health)
+    }
+
+    @Test
+    fun `forward compatible fields parse when the agent publishes them`() {
+        val body = """{"tunnels":[{"instance":"t1","engine":"tcp-tls","service_port":8080,"tunnel_port":8443,"direction":"direct","peer":"abroad","health":"ok"}],"total":1}"""
+        val parsed = TunnelJson.parseList(body)!!
+        assertEquals("tcp-tls", parsed.tunnels[0].engine)
+        assertEquals(8080, parsed.tunnels[0].servicePort)
+        assertEquals(8443, parsed.tunnels[0].tunnelPort)
+        assertEquals("direct", parsed.tunnels[0].direction)
+        assertEquals("abroad", parsed.tunnels[0].peer)
+        assertEquals("ok", parsed.tunnels[0].health)
+    }
+
+    @Test
+    fun `a tunnel row without an instance name is not a tunnel`() {
+        val body = """{"tunnels":[{"instance":"","engine":"tcp-tls"},{"instance":"t1"}],"total":2}"""
+        val parsed = TunnelJson.parseList(body)!!
+        assertEquals(1, parsed.tunnels.size)
+        assertEquals("t1", parsed.tunnels[0].instance)
+    }
+
+    @Test
     fun `a body without a tunnels member is not a list`() {
         assertNull(TunnelJson.parseList("""{"rows":[]}"""))
         assertNull(TunnelJson.parseList("""{"error":"unauthorized"}"""))
