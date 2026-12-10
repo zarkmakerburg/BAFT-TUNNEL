@@ -10,7 +10,11 @@ import io.baft.operator.agent.AgentApiClient
 import io.baft.operator.agent.AgentApiException
 import io.baft.operator.agent.AgentAnswer
 import io.baft.operator.agent.ManagementApiClient
+import io.baft.operator.core.AgentInstaller
+import io.baft.operator.core.AgentPresence
+import io.baft.operator.core.AgentProbe
 import io.baft.operator.core.AgentStatusReport
+import io.baft.operator.core.InstallGuide
 import io.baft.operator.core.AuthRules
 import io.baft.operator.core.FleetList
 import io.baft.operator.core.FieldError
@@ -44,6 +48,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,6 +157,8 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         private set
     var management by mutableStateOf(ManagementState())
         private set
+    var install by mutableStateOf(InstallFlow.disconnected())
+        private set
 
     private val sessionStore = SessionStore(application)
     private var storedSessionActive = false
@@ -159,6 +166,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     private var session: SshConnection? = null
     private var shell: ShellChannel? = null
     private var terminalJob: Job? = null
+    private var installJob: Job? = null
 
     val selected: ServerProfile?
         get() = profiles.firstOrNull { it.id == selectedId }
@@ -266,6 +274,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         agent = AgentSnapshot()
         tunnels = TunnelsState()
         agentCheck = AgentCheck.IDLE
+        if (!install.busy) install = InstallFlow.disconnected(install.instance)
         management = management.copy(
             operations = emptyList(), fleet = null, accounts = emptyList(),
             selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
@@ -320,6 +329,8 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun disconnect() {
+        installJob?.cancel()
+        installJob = null
         closeShell()
         runCatching { session?.close() }
         session = null
@@ -327,6 +338,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         agent = AgentSnapshot()
         tunnels = TunnelsState()
         agentCheck = AgentCheck.IDLE
+        install = InstallFlow.disconnected(install.instance)
         management = management.copy(
             operations = emptyList(), fleet = null, accounts = emptyList(),
             selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
@@ -523,6 +535,201 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
                     addLog("verify failed: ${Redaction.line(failureText(error))}")
                 }
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // The Install screen. The state lives here, not in the composable, so moving to another tab or
+    // rotating the device keeps the step list, the output and the control of a running install.
+
+    /** The instance name the operator typed. Ignored while a check or an install is running. */
+    fun setInstallInstance(name: String) {
+        if (install.busy) return
+        install = install.copy(instance = name)
+    }
+
+    /** Read-only probe: root account, unit state, token file and version. Nothing is changed. */
+    fun checkInstallTarget() {
+        if (install.busy) {
+            install = install.copy(failure = InstallFailure.BUSY)
+            return
+        }
+        val live = session
+        if (live == null || !live.connected || connection.localPort == null) {
+            install = install.copy(stage = InstallStage.DISCONNECTED, failure = InstallFailure.NO_SESSION)
+            addLog("install check: no live SSH session")
+            return
+        }
+        if (!InstallGuide.validInstanceName(install.instance)) {
+            install = install.copy(stage = InstallStage.NOT_INSTALLED, failure = null)
+            addLog("install check: the instance name is not valid")
+            return
+        }
+        install = InstallFlow.checking(install)
+        installJob = viewModelScope.launch {
+            val probe = withContext(Dispatchers.IO) {
+                runCatching {
+                    val answer = live.exec(
+                        AgentInstaller.probeCommand(install.instance),
+                        timeoutMs = 30_000,
+                    )
+                    if (answer.timedOut) null else AgentInstaller.parseProbe(answer.stdout)
+                }.getOrNull()
+            }
+            if (probe == null) {
+                install = InstallFlow.failed(install, InstallFailure.SSH_LOST)
+                addLog("install check: the server did not answer")
+                return@launch
+            }
+            addLog(
+                "install check: unit=${probe.activeState ?: "absent"} token=${probe.tokenPresent} " +
+                    "root=${probe.isRoot}",
+            )
+            install = InstallFlow.checked(install, probe)
+            if (probe.presence == AgentPresence.RUNNING) confirmAgentAnswers()
+        }
+    }
+
+    /** Shows the confirmation. The install itself starts only from [confirmInstall]. */
+    fun requestInstall() {
+        install = InstallFlow.request(install)
+        addLog("install requested: waiting for the operator's confirmation")
+    }
+
+    fun cancelInstall() {
+        install = InstallFlow.cancel(install)
+        addLog("install cancelled")
+    }
+
+    /**
+     * Runs the signed installer over the approved SSH session, then reads the Agent token from its
+     * root-only file, seals it in the profile and proves the Agent answers.
+     */
+    fun confirmInstall() {
+        if (installJob?.isActive == true) {
+            install = install.copy(failure = InstallFailure.BUSY)
+            return
+        }
+        val profile = selected
+        val live = session
+        val instance = install.instance
+        if (!InstallGuide.validInstanceName(instance)) return
+        if (profile == null || live == null || !live.connected) {
+            install = InstallFlow.failed(install, InstallFailure.NO_SESSION)
+            return
+        }
+        if (install.stage != InstallStage.CONFIRMING) {
+            if (install.busy) install = install.copy(failure = InstallFailure.BUSY)
+            return
+        }
+        install = InstallFlow.confirmed(install)
+        addLog("install started over the SSH session")
+        installJob = viewModelScope.launch {
+            val lines = Channel<String>(Channel.UNLIMITED)
+            val collector = launch {
+                for (line in lines) {
+                    if (line.isNotBlank()) install = InstallFlow.output(install, listOf(line))
+                }
+            }
+            val answer = withContext(Dispatchers.IO) {
+                runCatching {
+                    live.exec(
+                        AgentInstaller.installCommand(instance),
+                        timeoutMs = 15 * 60_000,
+                    ) { line -> lines.trySend(line) }
+                }.getOrNull()
+            }
+            lines.close()
+            collector.join()
+            if (answer == null || answer.timedOut) {
+                install = InstallFlow.failed(install, InstallFailure.SSH_LOST)
+                addLog("install: the SSH session ended before the installer finished")
+                return@launch
+            }
+            if (!answer.ok) {
+                install = InstallFlow.failed(
+                    install,
+                    InstallFailure.INSTALL_FAILED,
+                    AgentInstaller.tail(answer.stderr.ifBlank { answer.stdout }),
+                )
+                addLog("install failed: exit ${answer.exitCode}")
+                return@launch
+            }
+            install = InstallFlow.step(install, InstallStep.DOWNLOAD, StepState.DONE)
+            install = InstallFlow.step(install, InstallStep.INSTALL, StepState.DONE)
+            install = InstallFlow.step(install, InstallStep.TOKEN, StepState.RUNNING)
+            val tokenAnswer = withContext(Dispatchers.IO) {
+                runCatching { live.exec(AgentInstaller.readTokenCommand(), timeoutMs = 20_000) }.getOrNull()
+            }
+            val token = tokenAnswer?.takeIf { it.ok }?.stdout?.let(AgentInstaller::cleanToken)
+            if (token == null) {
+                install = InstallFlow.failed(install, InstallFailure.TOKEN_REFUSED)
+                addLog("install: the installer finished but the token file could not be read")
+                return@launch
+            }
+            val saved = saveProfile(profile.copy(agentToken = token))
+            if (saved.isNotEmpty()) {
+                install = InstallFlow.failed(install, InstallFailure.API_UNREACHABLE)
+                addLog("install: the token could not be sealed in the profile")
+                return@launch
+            }
+            addLog("install: the Agent token was sealed in the profile")
+            install = InstallFlow.step(install, InstallStep.TOKEN, StepState.DONE)
+            install = InstallFlow.step(install, InstallStep.VERIFY, StepState.RUNNING)
+            val probe = withContext(Dispatchers.IO) {
+                runCatching {
+                    AgentInstaller.parseProbe(
+                        live.exec(AgentInstaller.probeCommand(instance), timeoutMs = 30_000).stdout,
+                    )
+                }.getOrNull()
+            }
+            if (probe != null && probe.activeState != null && probe.activeState != "active") {
+                install = InstallFlow.failed(install, InstallFailure.SERVICE_INACTIVE)
+                addLog("install: the Agent unit is not active (${probe.activeState})")
+                return@launch
+            }
+            val port = connection.localPort
+            val health = port != null && agentApi.health(port)
+            if (!health) {
+                install = InstallFlow.failed(install, InstallFailure.HEALTH_UNREACHABLE)
+                addLog("install: /v1/health did not answer after the install")
+                return@launch
+            }
+            val status = port?.let { runCatching { agentApi.status(it, token) }.getOrNull() }
+            if (status == null) {
+                install = InstallFlow.failed(install, InstallFailure.API_UNREACHABLE)
+                addLog("install: /v1/status did not accept the token")
+                return@launch
+            }
+            install = InstallFlow.installed(install, probe)
+            agent = AgentSnapshot(report = status, fetchedAt = stamp())
+            agentCheck = AgentCheck.REACHABLE
+            addLog("install: the Agent answers with status ${status.agent ?: "unknown"}")
+            refreshTunnels()
+        }
+    }
+
+    /** "Try again" after a failure: back to the state the last probe found, nothing runs. */
+    fun retryInstall() {
+        install = InstallFlow.retry(install)
+    }
+
+    /** Reads the Agent health and status with the stored token, for an already-running Agent. */
+    private suspend fun confirmAgentAnswers() {
+        val port = connection.localPort ?: return
+        val token = selected?.agentToken.orEmpty()
+        if (!agentApi.health(port)) {
+            install = InstallFlow.failed(install, InstallFailure.HEALTH_UNREACHABLE)
+            return
+        }
+        val status = runCatching { agentApi.status(port, token) }.getOrNull()
+        if (status == null) {
+            install = InstallFlow.needsToken(install)
+            return
+        }
+        agent = AgentSnapshot(report = status, fetchedAt = stamp())
+        agentCheck = AgentCheck.REACHABLE
+        install = InstallFlow.installed(install, install.probe)
+        addLog("install check: the Agent is already installed and answers; nothing was installed")
     }
 
     fun openTerminal() {
