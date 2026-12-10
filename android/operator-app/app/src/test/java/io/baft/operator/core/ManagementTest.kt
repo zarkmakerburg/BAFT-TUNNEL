@@ -178,7 +178,7 @@ class ManagementTest {
         assertNull(node.displayName)
         assertNull(node.country)
         assertNull(node.ip)
-        assertTrue(node.installedEngines.isEmpty())
+        assertNull(node.installedEngines)
         assertNull(node.tunnelCount)
     }
 

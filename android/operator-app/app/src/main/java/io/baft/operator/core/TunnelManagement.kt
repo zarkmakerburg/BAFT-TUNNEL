@@ -32,10 +32,7 @@ data class HostTunnel(
     val peer: String? = null,
     val traffic: JsonObject? = null,
     val health: String? = null,
-) {
-    /** A tunnel row without an instance name is not a tunnel: it is never shown. */
-    val isValid: Boolean get() = instance.isNotBlank()
-}
+)
 
 @Serializable
 data class HostTunnelList(
@@ -77,7 +74,7 @@ object TunnelJson {
             null
         } else {
             val parsed = json.decodeFromJsonElement(HostTunnelList.serializer(), root)
-            parsed.copy(tunnels = parsed.tunnels.filter { it.isValid })
+            parsed.copy(tunnels = parsed.tunnels.filter { it.instance.isNotBlank() })
         }
     } catch (_: Exception) {
         null
