@@ -1,5 +1,6 @@
 package io.baft.operator.ssh
 
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
@@ -25,6 +26,16 @@ class SshFailure(message: String, cause: Throwable? = null) : Exception(message,
 class HostKeyNotPinned(val fingerprint: String) :
     Exception("the server host key is not pinned yet: $fingerprint")
 
+/** The answer of one command that ran over the approved session. */
+data class ExecResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+    val timedOut: Boolean,
+) {
+    val ok: Boolean get() = !timedOut && exitCode == 0
+}
+
 /** Holds the live SSH session and its loopback forward to the Agent. */
 class SshConnection internal constructor(
     private val session: Session,
@@ -32,6 +43,76 @@ class SshConnection internal constructor(
     val hostKeyFingerprint: String,
 ) {
     val connected: Boolean get() = session.isConnected
+
+    /**
+     * Runs one command on the server over this session and returns what it printed.
+     *
+     * The command is built by [io.baft.operator.core.AgentInstaller] from a checked instance name;
+     * no field text is joined to it. Output is capped so a chatty command cannot fill the memory.
+     */
+    fun exec(
+        command: String,
+        timeoutMs: Int = 120_000,
+        maxBytes: Int = 512_000,
+        onLine: (String) -> Unit = {},
+    ): ExecResult {
+        val channel = session.openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        channel.setInputStream(null)
+        val stdout = StringBuilder()
+        val stderr = StringBuilder()
+        var open = false
+        try {
+            channel.connect(15_000)
+            open = true
+            val readers = listOf(
+                startPump(channel.inputStream, stdout, maxBytes, onLine),
+                startPump(channel.errStream, stderr, maxBytes, onLine),
+            )
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                Thread.sleep(120)
+            }
+            val timedOut = !channel.isClosed
+            if (timedOut) channel.disconnect()
+            readers.forEach { runCatching { it.join(2_000) } }
+            return ExecResult(
+                exitCode = if (timedOut) -1 else channel.exitStatus,
+                stdout = synchronized(stdout) { stdout.toString() },
+                stderr = synchronized(stderr) { stderr.toString() },
+                timedOut = timedOut,
+            )
+        } finally {
+            if (open) runCatching { channel.disconnect() }
+        }
+    }
+
+    private fun startPump(
+        stream: InputStream,
+        sink: StringBuilder,
+        maxBytes: Int,
+        onLine: (String) -> Unit,
+    ): Thread = Thread {
+        val buffer = ByteArray(4096)
+        val carry = StringBuilder()
+        try {
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                val text = String(buffer, 0, read, Charsets.UTF_8)
+                synchronized(sink) { if (sink.length < maxBytes) sink.append(text) }
+                carry.append(text)
+                var index = carry.indexOf("\n")
+                while (index >= 0) {
+                    runCatching { onLine(carry.substring(0, index).trimEnd('\r')) }
+                    carry.delete(0, index + 1)
+                    index = carry.indexOf("\n")
+                }
+            }
+        } catch (_: Exception) {
+            // A closed channel ends the read; the result tells the caller what happened.
+        }
+    }.also { it.isDaemon = true; it.start() }
 
     fun openShell(cols: Int = 100, rows: Int = 30): ShellChannel {
         val channel = session.openChannel("shell") as ChannelShell

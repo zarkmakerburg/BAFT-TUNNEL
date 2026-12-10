@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -61,8 +62,6 @@ private enum class Tab(val glyph: Glyph, val label: (Strings) -> String) {
     SETTINGS(Glyph.Settings, { it.tabSettings }),
 }
 
-private enum class Overlay { NONE, ADD_SERVER, INSTALL, TUNNELS, OPERATIONS, FLEET, SECURITY }
-
 @Composable
 fun OperatorApp(vm: OperatorViewModel = viewModel()) {
     val dark = when (vm.themeMode) {
@@ -105,48 +104,49 @@ fun OperatorLocale(lang: Lang, content: @Composable () -> Unit) {
 
 @Composable
 private fun Shell(vm: OperatorViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var overlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
+    val nav = rememberSaveable(saver = ShellNav.Saver) { ShellNav() }
+    // Back closes the overlay and stays on the tab it covered; the tab is never a dead end.
+    BackHandler(enabled = nav.overlayOpen) { nav.back() }
     Scaffold(
         containerColor = Color.Transparent,
-        bottomBar = { GlassNavBar(selected = tab, onSelect = { tab = it }) },
+        bottomBar = { GlassNavBar(selected = nav.tab, onSelect = { nav.selectTab(it) }) },
     ) { inner ->
         Box(Modifier.fillMaxSize().padding(inner)) {
-            when (overlay) {
+            when (nav.overlay) {
                 Overlay.ADD_SERVER -> AddServerScreen(
                     vm = vm,
-                    onSaved = { overlay = Overlay.NONE },
-                    onBack = { overlay = Overlay.NONE },
+                    onSaved = { nav.close() },
+                    onBack = { nav.close() },
                 )
-                Overlay.INSTALL -> InstallScreen(vm = vm, onBack = { overlay = Overlay.NONE })
-                Overlay.TUNNELS -> TunnelsScreen(vm = vm, onBack = { overlay = Overlay.NONE })
+                Overlay.INSTALL -> InstallScreen(vm = vm, onBack = { nav.close() })
+                Overlay.TUNNELS -> TunnelsScreen(vm = vm, onBack = { nav.close() })
                 Overlay.OPERATIONS -> OperationsScreen(vm)
                 Overlay.FLEET -> FleetScreen(vm)
                 Overlay.SECURITY -> SecurityScreen(vm)
-                Overlay.NONE -> when (Tab.entries[tab]) {
+                Overlay.NONE -> when (Tab.entries[nav.tab]) {
                     Tab.HOME -> HomeScreen(
                         vm = vm,
-                        onOpenServers = { tab = Tab.SERVERS.ordinal },
-                        onOpenLogs = { tab = Tab.LOGS.ordinal },
-                        onOpenInstall = { overlay = Overlay.INSTALL },
+                        onOpenServers = { nav.selectTab(Tab.SERVERS.ordinal) },
+                        onOpenLogs = { nav.selectTab(Tab.LOGS.ordinal) },
+                        onOpenInstall = { nav.open(Overlay.INSTALL) },
                     )
                     Tab.SERVERS -> ServersScreen(
                         vm = vm,
-                        onAddServer = { overlay = Overlay.ADD_SERVER },
-                        onOpenHome = { tab = Tab.HOME.ordinal },
+                        onAddServer = { nav.open(Overlay.ADD_SERVER) },
+                        onOpenHome = { nav.selectTab(Tab.HOME.ordinal) },
                     )
                     Tab.TERMINAL -> TerminalScreen(vm)
                     Tab.LOGS -> LogsScreen(vm)
                     Tab.MANAGEMENT -> ManagementScreen(
                         vm = vm,
-                        onOpenOperations = { overlay = Overlay.OPERATIONS },
-                        onOpenFleet = { overlay = Overlay.FLEET },
-                        onOpenSecurity = { overlay = Overlay.SECURITY },
+                        onOpenOperations = { nav.open(Overlay.OPERATIONS) },
+                        onOpenFleet = { nav.open(Overlay.FLEET) },
+                        onOpenSecurity = { nav.open(Overlay.SECURITY) },
                     )
                     Tab.SETTINGS -> SettingsScreen(
                         vm = vm,
-                        onOpenInstall = { overlay = Overlay.INSTALL },
-                        onOpenTunnels = { overlay = Overlay.TUNNELS },
+                        onOpenInstall = { nav.open(Overlay.INSTALL) },
+                        onOpenTunnels = { nav.open(Overlay.TUNNELS) },
                     )
                 }
             }

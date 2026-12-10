@@ -1057,105 +1057,307 @@ private fun CopyBlock(label: String, text: String) {
     }
 }
 
+/** The sentence that explains a failed install step, in the app's own words. */
+private fun installFailureText(failure: InstallFailure?, strings: Strings): String? = when (failure) {
+    null -> null
+    InstallFailure.NO_SESSION -> strings.installFailureNoSession
+    InstallFailure.NOT_ROOT -> strings.installFailureNotRoot
+    InstallFailure.BUSY -> strings.installFailureBusy
+    InstallFailure.SSH_LOST -> strings.installFailureSshLost
+    InstallFailure.INSTALL_FAILED -> strings.installFailureInstall
+    InstallFailure.SERVICE_INACTIVE -> strings.installFailureService
+    InstallFailure.HEALTH_UNREACHABLE -> strings.installFailureHealth
+    InstallFailure.TOKEN_REFUSED -> strings.installFailureToken
+    InstallFailure.API_UNREACHABLE -> strings.installFailureApi
+}
+
+/**
+ * The Install screen: one read-only check, one explicit confirmation, then the signed installer, the
+ * token and a real health check. The manual commands stay in the Advanced section for the cases
+ * where the automatic path cannot run.
+ *
+ * All state comes from the view model, so leaving this screen and coming back shows the same step,
+ * the same failure and the same running install.
+ */
 @Composable
 fun InstallScreen(vm: OperatorViewModel, onBack: () -> Unit) {
     val strings = LocalStrings.current
-    var instance by remember { mutableStateOf("t1") }
+    val state = vm.install
     var token by remember { mutableStateOf("") }
     var tokenSaved by remember { mutableStateOf(false) }
+    var manualOpen by remember { mutableStateOf(false) }
 
-    val nameValid = InstallGuide.validInstanceName(instance)
-    val command = if (nameValid) InstallGuide.installCommand(instance) else ""
-    val check = vm.agentCheck
-    val checkText = when (check) {
-        AgentCheck.RUNNING -> strings.installVerifyRunning to Palette.Amber
-        AgentCheck.REACHABLE -> strings.installVerifyReachable to Palette.Mint
-        AgentCheck.SETUP_MODE -> strings.installVerifySetup to Palette.Amber
-        AgentCheck.TOKEN_REFUSED -> strings.installVerifyTokenRefused to Palette.Rose
-        AgentCheck.UNREACHABLE -> strings.installVerifyUnreachable to Palette.Rose
-        AgentCheck.IDLE -> null
+    val nameValid = InstallGuide.validInstanceName(state.instance)
+    val command = if (nameValid) InstallGuide.installCommand(state.instance) else ""
+    val connected = vm.connection.localPort != null
+
+    val headline = when (state.stage) {
+        InstallStage.DISCONNECTED -> strings.installFailureNoSession
+        InstallStage.CHECKING -> strings.installChecking
+        InstallStage.NOT_INSTALLED -> strings.installNotInstalled
+        InstallStage.STOPPED -> strings.installStopped
+        InstallStage.CONFIRMING -> strings.installConfirmTitle
+        InstallStage.INSTALLING -> strings.installInstalling
+        InstallStage.INSTALLED -> strings.installDone
+        InstallStage.NEEDS_TOKEN -> strings.installNeedsToken
+        InstallStage.FAILED -> strings.installFailedTitle
+    }
+    val headlineColor = when (state.stage) {
+        InstallStage.INSTALLED -> Palette.Mint
+        InstallStage.FAILED -> Palette.Rose
+        InstallStage.INSTALLING, InstallStage.CHECKING, InstallStage.CONFIRMING -> Palette.Amber
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    if (state.stage == InstallStage.CONFIRMING) {
+        AlertDialog(
+            onDismissRequest = { vm.cancelInstall() },
+            title = { Text(strings.installConfirmTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.installConfirmBody, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "root@${vm.selected?.host ?: ""}  ·  ${state.instance}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Palette.Amber,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmInstall() }) { Text(strings.installConfirmAction) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.cancelInstall() }) { Text(strings.cancel) }
+            },
+        )
     }
 
     scrollScreen {
         Header(title = strings.installTitle, onBack = onBack)
         GlassCard {
-            Text(
-                text = strings.installBody,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlyphIcon(Glyph.Server, tint = Palette.Aqua)
-                Text(strings.installStepsTitle, style = MaterialTheme.typography.titleMedium)
-            }
-            listOf("1", "2", "3").zip(
-                listOf(strings.installStepOne, strings.installStepTwo, strings.installStepThree),
-            ).forEach { (number, step) ->
-                Text(
-                    text = "$number. $step",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(strings.installAutoTitle, style = MaterialTheme.typography.titleMedium)
             }
             Text(
-                text = strings.installAdminNote,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+                text = headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = headlineColor,
             )
-        }
-        GlassCard {
+            val failure = installFailureText(state.failure, strings)
+            if (failure != null && state.stage == InstallStage.FAILED) {
+                Text(text = failure, style = MaterialTheme.typography.bodySmall, color = Palette.Rose)
+            }
+            if (state.probe?.isRoot == false) {
+                Text(
+                    text = strings.installFailureNotRoot,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Rose,
+                )
+            }
             GlassField(
-                value = instance,
-                onValueChange = { instance = it },
+                value = state.instance,
+                onValueChange = { vm.setInstallInstance(it) },
                 label = strings.installInstanceField,
                 helper = strings.installInstanceHint,
             )
-            CopyBlock(label = strings.installCommandLabel, text = command)
-            CopyBlock(label = strings.installTokenLabel, text = InstallGuide.tokenCommand())
-        }
-        GlassCard {
-            GlassField(
-                value = token,
-                onValueChange = {
-                    token = it
-                    tokenSaved = false
-                },
-                label = strings.installTokenLabel,
-                helper = strings.installTokenHint,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            )
-            if (tokenSaved) {
-                Text(
-                    text = strings.installTokenSave,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Palette.Mint,
-                )
-            }
             GlassButton(
-                text = strings.installTokenSave,
-                onClick = { if (vm.saveAgentToken(token)) tokenSaved = true },
+                text = if (state.stage == InstallStage.CHECKING) strings.installChecking else strings.installCheckServer,
+                onClick = { vm.checkInstallTarget() },
+                enabled = connected && !state.busy,
                 modifier = Modifier.fillMaxWidth(),
-                accent = Palette.Violet,
+                accent = Palette.Aqua,
             )
-            GlassPrimaryButton(
-                text = if (check == AgentCheck.RUNNING) strings.installVerifyRunning else strings.installVerify,
-                onClick = { vm.verifyAgent() },
-                enabled = check != AgentCheck.RUNNING && vm.connection.localPort != null,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (checkText != null) {
-                Text(
-                    text = checkText.first,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = checkText.second,
+            when (state.stage) {
+                InstallStage.NOT_INSTALLED, InstallStage.STOPPED -> GlassPrimaryButton(
+                    text = strings.installAutoTitle,
+                    onClick = { vm.requestInstall() },
+                    enabled = connected && nameValid && !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-            if (vm.connection.localPort == null) {
-                Text(
-                    text = strings.errorNoForward,
+                InstallStage.FAILED -> GlassPrimaryButton(
+                    text = strings.installRetry,
+                    onClick = { vm.retryInstall() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                InstallStage.INSTALLED -> Text(
+                    text = strings.installRunningNow,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                else -> Unit
+            }
+            if (state.stage == InstallStage.INSTALLING || state.stage == InstallStage.FAILED) {
+                InstallSteps(state)
+            }
+        }
+        if (state.output.isNotEmpty() && (state.stage == InstallStage.INSTALLING || state.stage == InstallStage.FAILED)) {
+            GlassCard {
+                Text(strings.installLogTitle, style = MaterialTheme.typography.labelLarge)
+                SelectionContainer {
+                    Text(
+                        text = state.output.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (state.stage == InstallStage.INSTALLED || state.stage == InstallStage.NEEDS_TOKEN) {
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlyphIcon(Glyph.Server, tint = Palette.Mint)
+                    Text(strings.agentTitle, style = MaterialTheme.typography.titleMedium)
+                }
+                val version = vm.agent.report?.version ?: state.probe?.version
+                if (version != null) {
+                    Text(
+                        text = "${strings.labelAgentVersion}: $version",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                val agentState = vm.agent.report?.tunnelState
+                if (agentState != null) {
+                    Text(text = "${strings.labelTunnel}: $agentState", style = MaterialTheme.typography.bodySmall)
+                }
+                val agentError = vm.agent.error
+                if (agentError != null) {
+                    Text(text = agentError, style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
+                }
+            }
+        }
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { manualOpen = !manualOpen },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(strings.installAdvanced, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    text = if (manualOpen) "\u2212" else "+",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            AnimatedVisibility(visible = manualOpen) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = strings.installAdvancedHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = strings.installStepsTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    listOf("1", "2", "3").zip(
+                        listOf(strings.installStepOne, strings.installStepTwo, strings.installStepThree),
+                    ).forEach { (number, step) ->
+                        Text(
+                            text = "$number. $step",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    CopyBlock(label = strings.installCommandLabel, text = command)
+                    CopyBlock(label = strings.installTokenLabel, text = InstallGuide.tokenCommand())
+                    GlassField(
+                        value = token,
+                        onValueChange = {
+                            token = it
+                            tokenSaved = false
+                        },
+                        label = strings.installTokenLabel,
+                        helper = strings.installTokenHint,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    )
+                    if (tokenSaved) {
+                        Text(
+                            text = strings.installTokenSave,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Palette.Mint,
+                        )
+                    }
+                    GlassButton(
+                        text = strings.installTokenSave,
+                        onClick = { if (vm.saveAgentToken(token)) tokenSaved = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        accent = Palette.Violet,
+                    )
+                    GlassPrimaryButton(
+                        text = if (vm.agentCheck == AgentCheck.RUNNING) {
+                            strings.installVerifyRunning
+                        } else {
+                            strings.installVerify
+                        },
+                        onClick = { vm.verifyAgent() },
+                        enabled = vm.agentCheck != AgentCheck.RUNNING && connected,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val checkText = when (vm.agentCheck) {
+                        AgentCheck.REACHABLE -> strings.installVerifyReachable to Palette.Mint
+                        AgentCheck.SETUP_MODE -> strings.installVerifySetup to Palette.Amber
+                        AgentCheck.TOKEN_REFUSED -> strings.installVerifyTokenRefused to Palette.Rose
+                        AgentCheck.UNREACHABLE -> strings.installVerifyUnreachable to Palette.Rose
+                        else -> null
+                    }
+                    if (checkText != null) {
+                        Text(
+                            text = checkText.first,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = checkText.second,
+                        )
+                    }
+                    Text(
+                        text = strings.installAdminNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!connected) {
+                        Text(
+                            text = strings.errorNoForward,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The four steps of the automatic install, each with the state the view model recorded. */
+@Composable
+private fun InstallSteps(state: InstallState) {
+    val strings = LocalStrings.current
+    val labels = mapOf(
+        InstallStep.DOWNLOAD to strings.installStepDownload,
+        InstallStep.INSTALL to strings.installStepInstall,
+        InstallStep.TOKEN to strings.installStepToken,
+        InstallStep.VERIFY to strings.installStepVerify,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        InstallStep.entries.forEachIndexed { index, step ->
+            val mark = when (state.stepState(step)) {
+                StepState.DONE -> "✓"
+                StepState.RUNNING -> "•"
+                StepState.FAILED -> "×"
+                StepState.PENDING -> "${index + 1}"
+            }
+            val color = when (state.stepState(step)) {
+                StepState.DONE -> Palette.Mint
+                StepState.RUNNING -> Palette.Amber
+                StepState.FAILED -> Palette.Rose
+                StepState.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text = mark, style = MaterialTheme.typography.labelLarge, color = color)
+                Text(
+                    text = labels.getValue(step),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = color,
                 )
             }
         }
