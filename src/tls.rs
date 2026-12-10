@@ -349,8 +349,17 @@ fn stamp(path: &Path) -> Option<FileStamp> {
 impl ReloadingAcceptor {
     pub fn new(ca: &Path, crl: &Path, cert: &Path, key: &Path) -> Result<Self> {
         let files: [PathBuf; 4] = [ca, crl, cert, key].map(Path::to_path_buf);
-        let acceptor = server_config(ca, crl, cert, key)?;
+        Self::new_with_builder(files, || server_config(ca, crl, cert, key))
+    }
+
+    fn new_with_builder(
+        files: [PathBuf; 4],
+        build: impl FnOnce() -> Result<TlsAcceptor>,
+    ) -> Result<Self> {
+        // Capture stamps before loading, as in the UDP PKI reloader. A replacement
+        // during loading must trigger a subsequent refresh rather than be missed.
         let stamps = files.iter().map(|f| stamp(f)).collect();
+        let acceptor = build()?;
         Ok(Self {
             files,
             state: Mutex::new((stamps, Ok(acceptor))),
@@ -827,6 +836,25 @@ pub(crate) mod tests {
         );
         fs::copy(&crl_path, &live_crl).unwrap();
         assert!(reloading.current().is_ok(), "restoring the file recovers");
+
+        // Deterministically model replacement during the initial material load.
+        // The next current() must observe the replacement and refuse invalid material.
+        let race_crl = directory.join("initial-reload.crl");
+        fs::copy(&crl_path, &race_crl).unwrap();
+        let files = [&ca_path, &race_crl, &server_cert_path, &server_key_path]
+            .map(|path| path.to_path_buf());
+        let racing = ReloadingAcceptor::new_with_builder(files, || {
+            let acceptor = server_config(&ca_path, &race_crl, &server_cert_path, &server_key_path)?;
+            fs::write(&race_crl, "not a crl")?;
+            Ok(acceptor)
+        })
+        .unwrap();
+        assert!(
+            racing.current().is_err(),
+            "material replaced during initialization must be reloaded and refused"
+        );
+        fs::copy(&crl_path, &race_crl).unwrap();
+        assert!(racing.current().is_ok(), "restoring the file recovers");
 
         // A certificate signed by a different CA must not pass client authentication.
         let mut rogue_ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
