@@ -14,6 +14,8 @@ env:
   AVD_NAME: baft-api35
   SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
   AGENT_PORT: "18080"
+  # Bump this when the contents of the Gradle cache change shape, so an old archive is not read back.
+  GRADLE_CACHE_VERSION: v1
 jobs:
   agent-binary:
     # The Agent the emulator talks to is built from the same commit as the app, so a pass names one
@@ -196,6 +198,26 @@ jobs:
           # keeps its production assumption: the Agent is on 127.0.0.1 of the device.
           adb -s emulator-5554 reverse "tcp:$AGENT_PORT" "tcp:$AGENT_PORT"
           adb -s emulator-5554 reverse --list
+      - name: Restore the pinned Gradle dependency cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache v6.1.0
+        with:
+          # The key holds the pinned dependency versions (the version catalog), the module build
+          # files and the wrapper, so only commits with the same version graph share a cache. A
+          # build that would otherwise fetch every artifact now resolves them from the restored
+          # directory, which is the part of the build that sometimes stalled for most of an hour.
+          key: >-
+            gradle-${{ env.GRADLE_CACHE_VERSION }}-${{ runner.os }}-${{ hashFiles(
+            'android/operator-app/gradle/libs.versions.toml',
+            'android/operator-app/build.gradle.kts',
+            'android/operator-app/settings.gradle.kts',
+            'android/operator-app/app/build.gradle.kts',
+            'android/operator-app/gradle/wrapper/gradle-wrapper.properties') }}
+          # A changed catalog makes a new key; the nearest older archive still saves the download.
+          restore-keys: |
+            gradle-${{ env.GRADLE_CACHE_VERSION }}-${{ runner.os }}-
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
       - name: Build the debug APK and the test APK from this commit
         working-directory: android/operator-app
         env:
