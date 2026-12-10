@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.baft.operator.agent.ManagementApiClient
 import io.baft.operator.core.AuthRules
+import io.baft.operator.core.HostKeyPin
+import io.baft.operator.core.ServerProfile
 import io.baft.operator.core.Role
 import io.baft.operator.data.SessionStore
 import java.io.File
@@ -33,20 +35,26 @@ class AuthSessionInstrumentedTest {
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val client = ManagementApiClient()
-    private val store by lazy { SessionStore(context) }
+    private val profile = ServerProfile(
+        id = "session-node-a", name = "Test node", host = "192.0.2.10", user = "root",
+        hostKeyPin = HostKeyPin.Fingerprint("SHA256:testNodeA"),
+    )
+    private val store by lazy { SessionStore(context, profile) }
+
+    private fun onlySessionFile(): File = File(context.filesDir, "session")
+        .listFiles().orEmpty().single { it.extension == "session" }
 
     private val password = "Emulator-Pass-1"
     private val token = "btops_emulator_session_secret"
 
     @Before
     fun clearAnythingLeftByAnEarlierTest() {
-        store.clear()
-        File(context.filesDir, "session/operator.session").delete()
+        SessionStore.clearAll(context)
     }
 
     @After
     fun removeTheTestSession() {
-        store.clear()
+        SessionStore.clearAll(context)
     }
 
     @Test
@@ -82,7 +90,7 @@ class AuthSessionInstrumentedTest {
             assertEquals("emulator", saved.operator)
             assertEquals(Role.OWNER, saved.role)
 
-            val sealed = File(context.filesDir, "session/operator.session").readBytes()
+            val sealed = onlySessionFile().readBytes()
             val asText = String(sealed, Charsets.ISO_8859_1)
             assertFalse("the password is never stored", asText.contains(password))
             assertFalse("the session secret is never stored in clear", asText.contains(token))
@@ -252,8 +260,81 @@ class AuthSessionInstrumentedTest {
         assertEquals(token, restored.session)
         assertEquals(Role.OPERATOR, restored.role)
 
-        File(context.filesDir, "session/operator.session").writeBytes(ByteArray(64) { 7 })
+        val file = onlySessionFile()
+        file.writeBytes(ByteArray(64) { 7 })
         assertNull("a secret that cannot be opened is not half-used", store.load())
-        assertFalse(File(context.filesDir, "session/operator.session").isFile)
+        assertFalse(file.isFile)
+    }
+
+    @Test
+    fun twoNodesKeepSeparateSessionsAcrossRestartAndLogout() {
+        val other = profile.copy(id = "session-node-b", host = "198.51.100.20")
+        val otherStore = SessionStore(context, other)
+        store.save(token, "alice", Role.OWNER, 4102444800)
+        assertNull("A's session must not appear at B", otherStore.load())
+
+        otherStore.save("btops_node_b_secret", "bob", Role.VIEWER, 4102444800)
+        assertEquals(token, SessionStore(context, profile).load()?.session)
+        assertEquals("btops_node_b_secret", SessionStore(context, other).load()?.session)
+
+        store.clear()
+        assertNull(store.load())
+        assertEquals("logging out A must not log out B", "btops_node_b_secret", otherStore.load()?.session)
+    }
+
+    @Test
+    fun changingTheEndpointOrPinnedIdentityRequiresANewSession() {
+        store.save(token, "alice", Role.OWNER, 4102444800)
+        val replacements = listOf(
+            profile.copy(id = "another-profile"),
+            profile.copy(host = "198.51.100.20"),
+            profile.copy(sshPort = 2222),
+            profile.copy(user = "another-user"),
+            profile.copy(hostKeyPin = HostKeyPin.Fingerprint("SHA256:replacement")),
+            profile.copy(hostKeyPin = null),
+        )
+        replacements.forEach { changed ->
+            assertNull("a changed node identity must not inherit the token", SessionStore(context, changed).load())
+        }
+        assertEquals("refusing B must preserve A's session", token, store.load()?.session)
+    }
+
+    @Test
+    fun renamingOrRotatingCredentialsKeepsTheSameNodesSession() {
+        store.save(token, "alice", Role.OWNER, 4102444800)
+        val renamed = profile.copy(
+            name = "نام جدید سرور", password = "new SSH password", agentToken = "new Agent token",
+            localForwardPort = 19080,
+        )
+        assertEquals(token, SessionStore(context, renamed).load()?.session)
+    }
+
+    @Test
+    fun copyingASealedSessionToAnotherNodesFileIsRefused() {
+        store.save(token, "alice", Role.OWNER, 4102444800)
+        val sourceFile = onlySessionFile()
+        val otherStore = SessionStore(context, profile.copy(id = "session-node-b"))
+        otherStore.save("btops_node_b_secret", "bob", Role.VIEWER, 4102444800)
+        val targetFile = File(context.filesDir, "session").listFiles().orEmpty()
+            .single { it.extension == "session" && it != sourceFile }
+        sourceFile.copyTo(targetFile, overwrite = true)
+
+        assertNull("the sealed scope must match even when the filename is replaced", otherStore.load())
+        assertFalse("the mismatched file is dropped", targetFile.exists())
+        assertEquals("A is unchanged", token, store.load()?.session)
+    }
+
+    @Test
+    fun legacyUnboundSessionsAreNotAssignedToTheFirstSelectedNode() {
+        // Simulate an existing v1 session encrypted with the real prior key. Its format contains no
+        // endpoint, so neither a matching name nor the first selected node can establish ownership.
+        val dir = File(context.filesDir, "session").apply { mkdirs() }
+        val legacy = File(dir, "operator.session")
+        val cipher = io.baft.operator.data.KeystoreCipher("baft-operator-session-v1")
+        val oldDocument = listOf("v1", token, "alice", "owner", "4102444800").joinToString("\n")
+        legacy.writeBytes(cipher.seal(oldDocument.toByteArray(Charsets.UTF_8)))
+        val migrated = SessionStore(context, profile)
+        assertNull(migrated.load())
+        assertFalse("the unbound legacy credential is removed", legacy.exists())
     }
 }
