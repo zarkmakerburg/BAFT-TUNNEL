@@ -1,6 +1,6 @@
 # Host API v2 — proposed HTTP error contract (Task 1, slice A)
 
-This is a **test-first proposal**, not an available API. No v2 routes are registered by this
+This is a **proposed decoder contract**, not an available API. No v2 routes are registered by this
 change. The full HostInventory, DesiredTunnel, PreparedTunnel, HostWorkflow, HostOperation,
 route authorization and request envelopes remain subsequent slices of Task 1.
 
@@ -11,7 +11,9 @@ Agent is handled by capability negotiation, not by inventing a v2 error or succe
 
 ## Proposed wire shape
 
-A v2 error body is an object with integer `contract_version: 2` and a string `code`.
+A v2 error body is an object of at most 4096 UTF-8 bytes with integer
+`contract_version: 2` and a string `code`. The version must be a nonnegative
+JSON integer in 0..2147483647. Quoted, fractional and noncanonical numbers are malformed.
 Only `rate_limited` adds the required integer `retry_after_seconds` in 1..2147483647.
 Other codes omit that field (including explicit null). Reject unknown/duplicate fields,
 missing required fields, wrong JSON types, invalid JSON, unknown codes and HTTP status/code
@@ -45,7 +47,7 @@ either the recognized wire code or the decoder outcome `malformed` /
 Rust: `cargo test --locked host_api::tests`.
 Android (from android/operator-app): `./gradlew testDebugUnitTest --tests 'io.baft.operator.core.HostContractTest'`.
 
-The initial test-only commit deliberately refers to the as-yet absent typed decoder; a
-compiler failure for that absent decoder is the intended first RED gate, not a production
-regression. Implementations and green exact-head evidence must follow before this draft
-is eligible for review. No security or runtime readiness claim is made.
+The initial test-only commit deliberately referred to the absent typed decoder.
+The following implementation retains all original test cases and adds parser-boundary
+cases. The decoders do not activate any route or perform authorization. Green exact-head
+Rust and JVM execution remains required; no security or runtime readiness claim is made.

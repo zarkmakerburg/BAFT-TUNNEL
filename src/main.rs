@@ -23,7 +23,7 @@ mod fleet_run;
 mod geoip;
 mod handshake;
 mod history_store;
-#[cfg(test)]
+#[allow(dead_code)] // proposed v2 contract; no routes or callers until the host API is implemented
 mod host_api;
 mod integrity_probe;
 pub mod key_custody;

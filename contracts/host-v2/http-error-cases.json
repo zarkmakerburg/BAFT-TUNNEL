@@ -196,6 +196,62 @@
       "body": "{\"error\":\"not found\"}",
       "expected": "malformed",
       "expected_retry_after_seconds": null
+    },
+    {
+      "id": "positional_array",
+      "http_status": 403,
+      "body": "[2,\"forbidden\"]",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "fractional_version",
+      "http_status": 403,
+      "body": "{\"contract_version\":2.0,\"code\":\"forbidden\"}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "leading_zero_version",
+      "http_status": 403,
+      "body": "{\"contract_version\":02,\"code\":\"forbidden\"}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "nested_code",
+      "http_status": 403,
+      "body": "{\"contract_version\":2,\"code\":{\"value\":\"forbidden\"}}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "duplicate_escaped_key",
+      "http_status": 403,
+      "body": "{\"contract_version\":2,\"code\":\"unauthenticated\",\"co\\u0064e\":\"forbidden\"}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "maximum_retry",
+      "http_status": 429,
+      "body": "{\"contract_version\":2,\"code\":\"rate_limited\",\"retry_after_seconds\":2147483647}",
+      "expected": "rate_limited",
+      "expected_retry_after_seconds": 2147483647
+    },
+    {
+      "id": "version_out_of_range",
+      "http_status": 403,
+      "body": "{\"contract_version\":2147483648,\"code\":\"forbidden\"}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
+    },
+    {
+      "id": "oversize_body",
+      "http_status": 403,
+      "body": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 {\"contract_version\":2,\"code\":\"forbidden\"}",
+      "expected": "malformed",
+      "expected_retry_after_seconds": null
     }
   ]
 }
