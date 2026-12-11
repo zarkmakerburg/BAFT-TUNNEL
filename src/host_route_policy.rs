@@ -52,19 +52,63 @@ mod tests {
         assert_eq!(contract.availability, "proposed");
         let expected = [
             ("host_inventory", Method::Get, "/v2/host"),
-            ("engine_install", Method::Post, "/v2/host/engines/{engine}/install"),
-            ("tunnel_prepare", Method::Post, "/v2/host/tunnels/{instance}/prepare"),
-            ("tunnel_pair", Method::Post, "/v2/host/tunnels/{instance}/pair"),
-            ("tunnel_commit", Method::Post, "/v2/host/tunnels/{instance}/commit"),
-            ("tunnel_manage", Method::Post, "/v2/host/tunnels/{instance}/manage"),
-            ("diagnostics_read", Method::Get, "/v2/host/tunnels/{instance}/diagnostics"),
-            ("diagnostics_run", Method::Post, "/v2/host/tunnels/{instance}/diagnostics"),
-            ("operation_detail", Method::Get, "/v2/host/operations/{operation_id}"),
+            (
+                "engine_install",
+                Method::Post,
+                "/v2/host/engines/{engine}/install",
+            ),
+            (
+                "tunnel_prepare",
+                Method::Post,
+                "/v2/host/tunnels/{instance}/prepare",
+            ),
+            (
+                "tunnel_pair",
+                Method::Post,
+                "/v2/host/tunnels/{instance}/pair",
+            ),
+            (
+                "tunnel_commit",
+                Method::Post,
+                "/v2/host/tunnels/{instance}/commit",
+            ),
+            (
+                "tunnel_manage",
+                Method::Post,
+                "/v2/host/tunnels/{instance}/manage",
+            ),
+            (
+                "diagnostics_read",
+                Method::Get,
+                "/v2/host/tunnels/{instance}/diagnostics",
+            ),
+            (
+                "diagnostics_run",
+                Method::Post,
+                "/v2/host/tunnels/{instance}/diagnostics",
+            ),
+            (
+                "operation_detail",
+                Method::Get,
+                "/v2/host/operations/{operation_id}",
+            ),
             ("operation_list", Method::Get, "/v2/host/operations"),
             ("workflow_list", Method::Get, "/v2/host/workflows"),
-            ("workflow_detail", Method::Get, "/v2/host/workflows/{workflow_id}"),
-            ("workflow_prepare", Method::Post, "/v2/host/workflows/{workflow_id}/prepare"),
-            ("workflow_manage", Method::Post, "/v2/host/workflows/{workflow_id}/manage"),
+            (
+                "workflow_detail",
+                Method::Get,
+                "/v2/host/workflows/{workflow_id}",
+            ),
+            (
+                "workflow_prepare",
+                Method::Post,
+                "/v2/host/workflows/{workflow_id}/prepare",
+            ),
+            (
+                "workflow_manage",
+                Method::Post,
+                "/v2/host/workflows/{workflow_id}/manage",
+            ),
             ("metadata_update", Method::Post, "/v2/host/metadata"),
             ("import_prepare", Method::Post, "/v2/host/imports/prepare"),
             ("import_commit", Method::Post, "/v2/host/imports/commit"),
@@ -151,10 +195,8 @@ mod tests {
             .is_err()
         );
         assert!(
-            serde_json::from_str::<Authorization>(
-                r#"{"kind":"fixed","minimum_role":"superuser"}"#
-            )
-            .is_err()
+            serde_json::from_str::<Authorization>(r#"{"kind":"fixed","minimum_role":"superuser"}"#)
+                .is_err()
         );
         assert!(serde_json::from_str::<Authorization>(r#"{"kind":"fixed"}"#).is_err());
     }

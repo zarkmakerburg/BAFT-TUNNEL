@@ -23,6 +23,8 @@ mod fleet_run;
 mod geoip;
 mod handshake;
 mod history_store;
+#[cfg(test)]
+mod host_route_policy;
 mod integrity_probe;
 pub mod key_custody;
 mod link_policy;
@@ -30,8 +32,6 @@ mod noise;
 mod observe;
 mod operations;
 mod operator_auth;
-#[cfg(test)]
-mod host_route_policy;
 mod pair_ca;
 mod pair_flow;
 mod pair_helper;
