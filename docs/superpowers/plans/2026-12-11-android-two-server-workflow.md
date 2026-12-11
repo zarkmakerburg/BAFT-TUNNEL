@@ -1,11 +1,12 @@
-# Android Two-Server Workflow Implementation Plan
+# Linux and Android Two-Server Workflow Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deliver the supported in-app path from two saved SSH server profiles to prepared Agents, correctly installed engines, a recoverable paired tunnel and truthful lifecycle/diagnostic controls.
-**Architecture:** Per-profile Android runtimes and a persistent two-node coordinator call a versioned, narrowly privileged host-management contract. Existing v1 APIs remain compatible. Backend scope, identity, ports and idempotency precede UI completion claims.
+**Goal:** Deliver complete Linux and Android management of the same supported two-server deployment, including the phone-only path from SSH profiles to prepared Agents, installed engines, a recoverable paired tunnel and truthful lifecycle/diagnostic controls.
+**Architecture:** Linux adapters and per-profile Android runtimes use one typed Rust management core in the existing Agent/helper boundary. Submitted two-node workflows and receipts are server-owned and discoverable; client coordinators reconcile them and keep local caches/drafts. Existing v1 APIs remain compatible. Backend scope, identity, ports and idempotency precede UI completion claims.
 **Tech Stack:** Existing Kotlin/Compose, coroutines, JSch, Keystore-sealed storage; Rust Agent, setup/pairing/control helpers, systemd and the verified release/engine store. No generic privileged command API.
 **Spec:** [ANDROID_USER_FIRST_SPEC.md](../../ANDROID_USER_FIRST_SPEC.md), including the pinned source/evidence matrix and acceptance IDs.
+**Parity contract:** [LINUX_ANDROID_PARITY.md](../../LINUX_ANDROID_PARITY.md), required by the owner's 2026-12-11 clarification; PAR-01–PAR-14 apply in addition to the Android criteria.
 **Status:** Proposed work, not completed implementation. Main baseline is `4616c3882660dcc79460e3e4195104723bacc060`; Android #755 baseline is `2fe3a3f5adb6b450cd0872d96b2bc973fce62aaa`.
 
 ## Global Constraints
@@ -16,7 +17,9 @@
 - Keep root Linux x86_64 as the initial supported automatic bootstrap path. Task 13 defines sudo/arm64 expansion; do not silently claim it in earlier tasks.
 - Automatic preparation follows the user's Add and prepare action. First SSH fingerprint trust remains a clear in-app identity decision; mismatches are never auto-accepted.
 - No change here authorizes a deployment, test on an unprovided host, security-policy change, release or maturity promotion. Existing engine maturity and Reverse Preview labels remain accurate.
-- Destination application provisioning is an open product decision. Until resolved, implement service detection and editable target/remediation. Do not promise a proxy, panel, user accounts or application installation from the transport alone.
+- The managed-service/existing-service recommendation is separate from interface parity. No proxy core, panel, protocol or account model is selected by the parity clarification. Accepted service-module capabilities need both interface paths and their own lifecycle tests; transport-only work cannot claim complete fresh-server application provisioning.
+- Every officially supported capability must have a Linux path and a usable Android path for equal role/platform/version. Terminal access inside the app is not parity. Use the existing Agent, helper, state and management listener; add no parallel backend, database or public management port.
+- Existing Linux installations are adopted through trusted discovery and supported import plans, preserving identities/resources. Submitted workflows must be discoverable without the original phone's database. Compare live resource digests as well as revisions to detect manual Linux drift.
 - Never infer Online from SSH, a stored response or an unauthenticated health check; never infer reachability from country. Preserve typed Unknown, stale, unsupported, authentication and operation-conflict outcomes.
 
 ## Review Focus
@@ -27,6 +30,8 @@
 4. Pairing binds the right engine identity profile and selected peer before issuing credentials.
 5. A lost response, repeated request or app restart cannot create a second operation or false success.
 6. Tests establish actual behavior at the changed boundary; a build or screenshot does not establish real public data transfer.
+7. Both interfaces discover and manage the same resources and can resume submitted work after losing the original client. No Android-only state is required to recover a deployment.
+8. Equivalent operations share rules and receipts; stale concurrent or out-of-band edits produce explicit conflicts instead of overwrites.
 
 ---
 
@@ -45,7 +50,8 @@ Paths below are relative to the repository root. “Existing” refers to main o
 | `android/operator-app/app/src/main/java/io/baft/operator/agent/HostWorkflowApi.kt`; `core/HostWorkflow.kt` | New v2 client and typed contracts; no presentation or shell construction. |
 | `android/operator-app/app/src/main/java/io/baft/operator/core/AgentInstaller.kt`; `ui/InstallFlow.kt`; `ssh/JschSshClient.kt`; `data/BootstrapCoordinator.kt` | Existing probe/SSH flow plus new automatic preparation coordinator. |
 | `android/operator-app/app/src/main/java/io/baft/operator/core/Engines.kt`; `core/GeoTunnel.kt`; `core/TunnelManagement.kt`; `core/Diagnostics.kt` | #755 models. Keep useful parsers; separate capability, install state, desired tunnel and observed health. |
-| `android/operator-app/app/src/main/java/io/baft/operator/data/TunnelOperationRepository.kt`; `data/TunnelCoordinator.kt` | New sealed durable workflow state and two-endpoint orchestration. |
+| `android/operator-app/app/src/main/java/io/baft/operator/data/TunnelOperationRepository.kt`; `data/TunnelCoordinator.kt` | New sealed local draft/cache and two-endpoint reconciliation of server-owned submitted workflows. |
+| `android/operator-app/app/src/main/java/io/baft/operator/core/LocalForwardPlan.kt`; `core/ServerProfile.kt`; `data/AgentEndpointDiscovery.kt` | Existing forward/profile constraints plus new trusted per-instance loopback endpoint discovery; retain immutable node/credential binding. |
 | `android/operator-app/app/src/main/java/io/baft/operator/ui/OperatorApp.kt`; `ui/ShellNav.kt`; `ui/Screens.kt` | Existing shell; reconcile #755 and delegate focused screens instead of growing one global state owner. |
 | `android/operator-app/app/src/main/java/io/baft/operator/ui/DashboardScreen.kt`; `ui/ServerOnboardingScreen.kt`; `ui/EnginesScreen.kt`; `ui/TunnelWizardScreen.kt`; `ui/TunnelDetailScreen.kt` | New focused Compose screens, reusing #755 components when they already implement the same responsibility. |
 | `android/operator-app/app/src/test/java/io/baft/operator/{core,data,agent}/…Test.kt` | Named unit tests in tasks below; existing #755 tests stay and gain regression cases. |
@@ -59,7 +65,9 @@ The abbreviated `data/`, `core/`, `agent/`, `ssh/` and `ui/` paths in the task l
 | Files | Ownership / change |
 | --- | --- |
 | `src/agent.rs`; `src/operator_auth.rs`; `src/main.rs` | Existing router/authorization/module registration. Delegate v2 handlers; keep v1 shapes and role checks. |
-| `src/host_api.rs`; `src/host_workflow.rs` | New typed v2 route parsing and scoped host operations, inventory, staging and reconciliation. |
+| `src/host_api.rs`; `src/host_workflow.rs` | New typed v2 route parsing and shared scoped operations, discoverable workflow manifests, inventory, staging and reconciliation. |
+| `src/main.rs`; `src/policy_cli.rs`; `scripts/menu.sh`; new `src/management_cli.rs` | Existing CLI/menu and thin-client precedent; a proposed typed adapter to the existing Agent/core, with no second backend. |
+| New `src/installation_discovery.rs`; `src/import_plan.rs`; existing `scripts/install-agent-control.sh` | Supported existing-install discovery, loopback endpoint validation, registration/adoption and ownership/digest preconditions. |
 | `src/operations.rs`; `src/setup_helper.rs`; `src/tunnel_helper.rs` | Existing durable ledger and typed privileged helpers; extend explicit instance/revision/resource scopes. |
 | `src/setup.rs`; `src/config.rs`; `src/pair_flow.rs`; `src/pair_helper.rs`; `src/pair_proto.rs` | Existing planning/config/pairing. Add distinct ports, staging and engine/profile-bound pairing in the new contract. |
 | `src/pair_ca.rs`; `src/pki_helper.rs`; `src/baft_engine.rs` | Existing identity/store integration; select correct profile before credentials are created. |
@@ -69,6 +77,7 @@ The abbreviated `data/`, `core/`, `agent/`, `ssh/` and `ui/` paths in the task l
 | `android/operator-app/app/build.gradle.kts` | Test-resource wiring to the canonical contract fixtures; no unnecessary runtime dependency. |
 | `.github/workflows/android.yml`; `.github/workflows/android-emulator.yml` | Preserve current CI repair; add only required workflow evidence paths. |
 | `docs/ANDROID_TWO_SERVER_ACCEPTANCE.md` | New implementation evidence document created in Task 14 with exact commit, artifacts, environment, cases and results. |
+| New `contracts/management-capabilities.json`; `tests/management_parity.rs`; Android `CrossInterfaceWorkflowInstrumentedTest.kt` | Operation-level coverage manifest and cross-interface behavior evidence. Names are proposed; reuse integrated equivalents. |
 
 ## 2. Dependency order and intermediate outcomes
 
@@ -77,7 +86,7 @@ The abbreviated `data/`, `core/`, `agent/`, `ssh/` and `ui/` paths in the task l
 | 0 | Current independent fix | Reconciled baseline; profile/session identity regressions pass. |
 | 1 | 0 | Versioned contract, role/error schema and shared fixtures. |
 | 2 | 0, 1 | Per-node runtime and typed responses; truthful dashboard data boundary. |
-| 3 | 1 | Scoped host manager, detailed inventory and durable operation semantics. |
+| 3 | 1 | Scoped host manager, detailed inventory and discoverable server-owned workflows/operations. |
 | 4 | 1, 3 | Real public ingress and three-port plans with direction-correct preflight. |
 | 5 | 1, 3 | Pinned BAFT installation/repair operation and inventory evidence. |
 | 6 | 3, 4, 5 | Engine-correct isolated pairing and recoverable staged activation. |
@@ -88,9 +97,14 @@ The abbreviated `data/`, `core/`, `agent/`, `ssh/` and `ui/` paths in the task l
 | 11 | 3, 6, 9 | Multiple tunnels, reviewed edits, deletion and import. |
 | 12 | 2, 3, 9, 11 | Scoped diagnostics, actionable errors and operation recovery. |
 | 13 | 3, 4, 5, 7 | Separate sudo, arm64 and low-port support extensions, if shipping those capabilities. |
-| 14 | 0–12; 13 only for expanded platforms | Integrated evidence and accurately scoped release readiness. |
+| 14 | 0–12, 15–17; 13 only for expanded platforms | Integrated two-interface evidence and accurately scoped release readiness. |
+| 15 | 1, 3, 4, 5, 6, 12 | Linux adapter to the shared management core and equivalent operation receipts. |
+| 16 | 2, 3, 7, 9, 11, 15 | Existing-install adoption, both-direction handoff and stale/drift conflict handling. |
+| 17 | 8, 10, 12, 15, 16 | Complete official capability inventory and executable parity/compatibility coverage. |
 
 Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can proceed in parallel while respecting shared-file ownership. A partial UI slice may ship only with its actual capability boundary; completing Task 8 is not completion of the two-server workflow.
+
+Tasks 15–17 retain their appended numbers to preserve earlier references; they execute before final release-evidence Task 14. They are required for the owner's full Linux/Android parity goal, not optional platform enhancements.
 
 ## 3. Tasks
 
@@ -111,13 +125,14 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 ### Task 1 — Define and fixture the proposed host contract
 
 **Files:** New `src/host_api.rs`, `core/HostWorkflow.kt`, `core/AgentResult.kt`, `contracts/host-v2/`; existing API contract document, authorization map and Gradle test resources.
-**Produces:** Shared schemas `HostInventory`, `DesiredTunnel`, `PreparedTunnel`, `HostOperation`, `HostApiError` and typed request envelopes.
+**Produces:** Shared schemas `HostInventory`, `DesiredTunnel`, `PreparedTunnel`, `HostWorkflow`, `HostOperation`, `HostApiError`, supported import plans and typed request envelopes.
 
 - [ ] Add canonical JSON fixtures: inventory with bundled/absent/unknown engines; direct and reverse three-port plans; partial and interrupted operations; 401/403; unsupported version; idempotency conflict; BAFT profile mismatch. Rust and Kotlin tests must read the same fixture files. Configure Kotlin unit-test resources from repository `contracts/`.
 - [ ] Define each proposed route from spec section 9, its method, version and role. Viewer reads; Operator diagnostics; Administrator prepare/commit/manage/install; Owner pairing. Root owner tokens retain their existing meaning.
 - [ ] Define response semantics: 200 for reads/replayed terminal results, 202 for accepted work with operation ID, 401/403 for identity/role, 409 for revision/key/body/state conflict, 422 for invalid fields, 429 with retry information, and explicit unsupported route/version handling. No null-as-success fallback.
 - [ ] Add `host_api::tests::rejects_unknown_fields_and_unsupported_version` and `HostContractTest` cases before production parsing. Run `cargo test --locked host_api::tests` and `./gradlew testDebugUnitTest --tests "io.baft.operator.core.HostContractTest"` from the Android project. Observe the absent parser/behavior failure, then implement.
 - [ ] Set exact operation states to `accepted/running/succeeded/failed/interrupted/partial/aborted` and explicit named stages. Define 8–64-character idempotency keys, target/body-digest binding, expected configuration revisions and per-host receipts.
+- [ ] Add parity-contract fixtures for paginated operation/workflow discovery, safe submitted manifests, custom loopback Agent endpoints, metadata revisions, adoption plans, live config/resource drift and cross-client continuation claims. Per-action authorization is preserved through workflow APIs; Owner-only pairing remains Owner-only.
 - [ ] Document the v1 compatibility behavior and mark v2 unavailable until implemented. Commit: `feat(contract): define scoped two-server host workflow`.
 
 **Acceptance:** API-01; contract portions of TW-02, TW-03, TW-05, TW-06, TM-01.
@@ -141,13 +156,15 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 
 **Files:** `src/host_api.rs`, new `src/host_workflow.rs`, existing Agent/router/operations/setup and tunnel helpers.
 **Consumes:** Validated host/instance/operation envelopes.
-**Produces:** `HostInventory`, `prepare` and scoped operation lookup/manage infrastructure.
+**Produces:** `HostInventory`, `prepare`, server-owned workflow manifests and scoped operation discovery/lookup/manage infrastructure.
 
 - [ ] Add `host_workflow::tests` with a fake privileged helper and temporary managed roots. Verify instance A cannot edit/remove B; malformed names/path traversal/symlinks escape no managed root; differing body under one key conflicts; interrupted work is not success.
 - [ ] Run `cargo test --locked host_workflow::tests` before implementation. Add stable persisted host ID, read-only detailed inventory and validated instance IDs. Do not derive identity from display name, IP or country.
 - [ ] Add a typed helper allowlist that validates target, expected revision, command, paths and resource manifest independently of the HTTP process. Keep v1 bound-instance routes intact.
 - [ ] Use separate credential/staging directories for new instances. Preserve existing root-level legacy layouts during discovery/import. Remove only resources explicitly owned by the instance/revision; refuse ambiguous shared ownership.
 - [ ] Persist key/body/target/operation records before dispatch. Reconcile receipts after restart and expose lookup in both setup/configured modes. Serialize conflicting mutations on an instance and engine store; separate instances can progress independently where safe.
+- [ ] Persist safe workflow participant/plan/step references in the existing Agent state; list workflows and operations with authorization, bounded pagination and explicit incomplete peer records. A new client must discover pending work without a locally known ID. Test lost local state, Agent restart and a one-sided manifest write.
+- [ ] Compare expected revision and observed live config/resource digest under the same mutation boundary. Add explicit stale/drift outcomes for manual file or service-unit changes and overlapping CLI/Android actions. Continuation claims cannot bypass an unfinished helper or make a partial pair atomic.
 - [ ] Extend inventory with config revision, supported engine/direction/ports, safe peer identities and time-qualified runtime facts. Redact tokens/key material; never load secret configuration into an API response.
 - [ ] Add strict public-address query validation for offline geo lookup on `GET /v2/host`; missing database gives a structured Unknown result with attribution/reason.
 - [ ] Run scoped tests and existing helper/operations tests. Commit: `feat(agent): add isolated host workflow operations`.
@@ -211,6 +228,7 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 - [ ] Write `AgentBootstrapTest` cases for root fresh host, healthy Agent reuse, stopped/broken service, empty/partial probe, unsupported OS/arch, fingerprint mismatch, failed signature, invalid token and SSH loss after installation.
 - [ ] Make probe Unknown explicit before automatic behavior. Run tests red, then implement the staged coordinator using the corrected context boundary and verified installer.
 - [ ] Ask display name visibly, default root/22 and expose key/username options under Advanced. Use one first-contact fingerprint step; no manual token paste or external shell on the supported path.
+- [ ] Probe and authenticate supported existing Agent endpoints through trusted loopback discovery. Preserve a Linux-created deployment and canonical metadata. Do not assume 18080, overwrite legacy paths or rerun setup against an existing identity; Task 16 supplies the supported adoption flow.
 - [ ] Fetch/seal the token without logging it. Require an authenticated response before Online. Resume by probing and consulting receipts, including when the last installer response was lost.
 - [ ] Provision/refresh the offline country database through a bounded supported installer/update action. Query the validated public SSH IP using the new host contract; preserve Unknown if unavailable. Store source/time separately from the editable manual override.
 - [ ] Add `ServerMetadataTest` for Persian names, blank rejection, profile migration preserving IDs/pins, country override/clear and no topology changes from country edits.
@@ -235,19 +253,20 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 
 ### Task 9 — Implement the persistent two-node coordinator
 
-**Files:** New `data/TunnelOperationRepository.kt`, `data/TunnelCoordinator.kt`; `core/HostWorkflow.kt` and v2 client.
+**Files:** New `data/TunnelOperationRepository.kt`, `data/TunnelCoordinator.kt`; `core/HostWorkflow.kt`, v2 client and server workflow contract from Task 3.
 **Consumes:** Immutable draft revision and two captured node contexts.
 **Produces:** `start(draft)`, `resume(workflowId)`, `retryFailedSide(workflowId)` and `abortPrepared(workflowId)` with per-node state.
 
 - [ ] Write `TunnelCoordinatorTest` with two independently delayed fake Agents. Cases: double-tap, response lost after mutation, process death, connection generation change, one-node install failure, expired pairing proof, one-side commit success and body/key conflict.
-- [ ] Persist workflow/operation IDs, desired plan digest, idempotency keys and step receipts before each mutation. Seal sensitive transient pairing material with expiry; never include it in display/export logs.
+- [ ] Persist submitted workflow/operation IDs, desired plan digest, immutable step keys and per-host receipts on the involved servers before dependent mutations; keep a sealed local cache. Unsubmitted drafts stay local. Seal sensitive transient pairing material with expiry; never include it in display/export logs or general discovery responses.
 - [ ] Implement dependency-aware stages: refresh both → verify/install dependencies → prepare both → exchange and verify identities → commit sides → observe/diagnose. Do not expose arbitrary shell work.
-- [ ] Reconcile remote operation status before retry. Continue using original idempotency keys and contexts; changing a draft creates a new reviewed revision and invalidates old preparation.
+- [ ] Reconcile remote operation status before retry. Reuse server-recorded step keys and immutable host/instance targets. A new client establishes fresh local profiles, connection generations and sessions after authenticating those same server identities; it does not need the original client's NodeContext. Changing a draft creates a new reviewed revision and invalidates old preparation.
+- [ ] On a fresh authenticated client, discover submitted workflows and reconstruct continuation from server receipts. Reauthenticate independently to both hosts; never transfer another client's SSH/session secrets. If a client-dependent next step has not run, report awaiting continuation. Add a lost-device case where the local repository is empty.
 - [ ] Detect identical authenticated host IDs and refuse the two-host flow even if profile IDs or IPs differ. Treat capabilities as an intersection across both endpoints.
 - [ ] Return partial states with per-node receipts and supported cleanup/resume actions. Do not convert “configured on both” into “Verified” without the advertised evidence.
 - [ ] Run `./gradlew testDebugUnitTest --tests "io.baft.operator.data.TunnelCoordinatorTest"`. Commit: `feat(android): coordinate durable two-node tunnel setup`.
 
-**Acceptance:** TW-01, TW-05, TW-06, TW-07, ID-01.
+**Acceptance:** TW-01, TW-05, TW-06, TW-07, ID-01; server-discovery portions of PAR-04, PAR-05, PAR-12.
 
 ### Task 10 — Complete the two-server wizard
 
@@ -323,10 +342,55 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 - [ ] In the authorized two-host acceptance environment, record fresh supported bootstrap, direct tcp-tls public user ingress to a known service target, tcp-tls Reverse Preview, engine installation/verification, engine-specific pairing and each advertised engine's real data transfer. Unproven combinations stay unavailable or accurately labeled.
 - [ ] Use distinct actual user/transport/service ports in at least one run. Verify from a user-side vantage point, not only via loopback on a server. Record an occupied port, unreachable peer, wrong identity and one-side failure/recovery case.
 - [ ] Capture app/Agent commit SHA, binary and APK digests, release/engine manifest pins, Android API/device environment, host OS/architecture, tested capabilities, redacted receipts/reports and result timestamps. Label emulator, fake-transport, physical-device and real-host evidence separately.
-- [ ] Update the spec/contract implementation-status sections only for demonstrated capabilities. Do not promote Reverse/BAFT maturity or claim destination-service provisioning while that product decision is unresolved.
+- [ ] Run the two complete journey directions: Linux create → fresh Android adoption/edit → Linux diagnose/manage, and Android-only preparation/create → Linux adoption/edit → Android refresh. Include original-client loss, one-sided completion, concurrent edits, manual config drift and custom existing Agent ports. Preserve identities and sibling resources.
+- [ ] Attach the operation-level parity manifest and require evidence for PAR-01–PAR-14. Check affected Web/CLI/Android compatibility in the same product release. A missing official-feature path is recorded unfinished and blocks a full-parity claim.
+- [ ] Update the spec/contract implementation-status sections only for demonstrated capabilities. Do not promote Reverse/BAFT maturity or claim destination-service provisioning before its specific module and acceptance are implemented.
 - [ ] Review final scope against #755 and the independent fix. Stop redundant testing once concrete risks and existing gates are satisfied. Commit the evidence and prepare the normal release review; this plan alone does not publish a release or production deploy.
 
 **Acceptance:** REL-01 and final cross-check of all applicable criteria.
+
+### Task 15 — Add Linux adapters to the shared management core
+
+**Files:** `src/main.rs`, existing `src/policy_cli.rs` as a thin-client precedent, new `src/management_cli.rs`, shared `src/host_workflow.rs`/helper boundary, `scripts/menu.sh`, contract fixtures.
+**Produces:** Official Linux operations with the same server-owned validation, state, authorization and receipts used by Android.
+
+- [ ] Inventory existing CLI/menu writes and their resource effects before replacing calls. Preserve working commands/options and record migration behavior; do not remove features to make parity easier.
+- [ ] Add behavioral cases for create/prepare/commit, selected-instance lifecycle, engine installation, diagnostics and operation lookup through the Linux adapter against the same test Agent used by API tests. Compare canonical plans, error codes and receipts with equivalent Android fixture requests.
+- [ ] Implement a typed local-Agent adapter and shared core entry points. Reuse existing management transport/state. Bootstrap or Agent-unavailable repair uses a narrowly scoped adapter with the same validation and receipts; no raw-command HTTP endpoint.
+- [ ] Route official menu mutations through the shared boundary incrementally; direct systemctl/file paths must not silently bypass revisions or leave operation history incomplete. Keep raw out-of-band root changes detectable as drift.
+- [ ] Preserve role/action checks, secret redaction, immutable targets and idempotency keys. Provide understandable interactive output plus a structured result for scripts. Test that structured output does not include tokens or private configuration.
+- [ ] Run scoped Rust/installer regressions and shared contract cases. Commit separately: `feat(cli): share host management operations with Android`.
+
+**Acceptance:** PAR-01, PAR-02, PAR-03, PAR-05, PAR-10, PAR-12; prerequisites for PAR-13.
+
+### Task 16 — Discover, adopt and hand off existing deployments
+
+**Files:** New `src/installation_discovery.rs`, `src/import_plan.rs`, existing setup/registration/helper code, `data/AgentEndpointDiscovery.kt`, `core/LocalForwardPlan.kt`, onboarding and tunnel repositories.
+**Produces:** Supported Linux ↔ Android adoption and recoverable continuation without original-client exports.
+
+- [ ] Add fixtures for registered named instances, custom loopback Agent ports, supported unregistered configs, legacy `config.json`/custom paths, unknown schemas, duplicate host profiles and a new identity at an old IP. Verify read-only discovery changes no bytes, keys, tokens, pins or unit intent.
+- [ ] Distinguish attach, scoped management registration and full supported adoption. Prepare an ownership/digest-bound change plan; preserve existing config and shared credentials, show required restart, and implement rollback/recovery only for resources actually changed. Third-party observe/attach does not acquire lifecycle ownership.
+- [ ] Replace the fixed remote 18080 restriction only with a validated discovered Agent endpoint bound to the immutable SSH/host/instance context. Add `AgentEndpointDiscoveryTest` and forward-plan rejection cases for non-loopback, invalid/mismatched identity, wrong instance and unknown discovery output.
+- [ ] Implement shared canonical metadata and optional explicit local aliases. Import reciprocal peer/tunnel identities; keep unmatched or unreachable sides partially discovered instead of inventing a match.
+- [ ] Execute both interface directions plus lost-original-device recovery using server-discovered operation/workflow records. Ensure a returning stale client cannot race the new continuation, and secrets/session grants are established independently.
+- [ ] Add actual configuration-file and service-resource drift cases, stale revision conflicts and two separate session/role checks. Do not infer a stronger established-tunnel revocation horizon from operator-session tests.
+- [ ] Run scoped import/helper/API and Android tests; record supported layouts versus missing adapters. Commit: `feat(management): adopt and resume deployments across interfaces`.
+
+**Acceptance:** PAR-02–PAR-12, TM-04, ON-02, ID-01.
+
+### Task 17 — Close capability coverage and prove parity
+
+**Files:** New `contracts/management-capabilities.json`, `tests/management_parity.rs`, Android `CrossInterfaceWorkflowInstrumentedTest.kt`, existing affected feature screens/CLI adapters and unified release checks.
+**Produces:** An exhaustive official-operation coverage map and executable evidence, with remaining gaps explicit.
+
+- [ ] Enumerate actual CLI, menu, Agent and Android capabilities at the integrated commit, including update/backup/restore, PKI/credentials, accounts/roles, Fleet and policy. Each row records capability/version, role, Linux entry point, Android flow, shared handler and test/evidence reference.
+- [ ] Close missing official-operation paths with scoped implementation tasks before marking their rows complete. Android terminal access, a generic support-bundle button or a shell command in help text cannot substitute for the corresponding managed action.
+- [ ] For any accepted destination-service module, add both lifecycle paths and accounts/configuration semantics it actually supports. A provider/protocol choice and its tests are separate work; do not infer an implemented panel or provisioning system from an engine catalog.
+- [ ] Exercise same-release parity with actual Linux adapter requests and Android UI behavior against controlled Agent boundaries: equivalent plans, conflicts, permission denials, sibling isolation and resumable failures. Add pagination/recovery cases so an older operation outside the first page remains findable.
+- [ ] Check that new shared contracts preserve affected existing Web behavior and official product/API version compatibility. A client/Agent version mismatch yields accurate supported/unsupported actions, not guessed fields.
+- [ ] Record the remaining real-host journeys for Task 14. Passing fake/fixture tests alone cannot close PAR-14 or claim full fresh-server provisioning. Commit: `test(management): cover Linux and Android capability parity`.
+
+**Acceptance:** PAR-01, PAR-10, PAR-11, PAR-13 and test-level evidence for PAR-14.
 
 ## 4. Acceptance coverage and handoff
 
@@ -343,5 +407,9 @@ Tasks 2 and 3 can proceed in parallel after fixture agreement. Tasks 4 and 5 can
 | DG-01 / API-01 | 1, 2, 12, 14 | Typed contract/error fixtures, real Agent RBAC and fresh evidence. |
 | PL-01 / PL-02 | 4, 5, 7, 13, 14 | Explicit root/x86 and high-port scope; separate sudo/arm64 and scoped low-port evidence. |
 | REL-01 | 14 | Exact-commit integrated CI and scoped real-host acceptance report. |
+| PAR-01 / PAR-13 | 15, 17, 14 | Exhaustive official-operation coverage; every supported feature has usable Linux and Android paths. |
+| PAR-02–03 / PAR-07–09 | 3, 7, 11, 16, 14 | Existing-install adoption, canonical metadata and both complete interface-switching journeys. |
+| PAR-04–06 / PAR-12 | 1, 3, 9, 15, 16, 14 | Discoverable server-owned workflows, lost-device recovery, concurrent edits and live resource drift. |
+| PAR-10–11 / PAR-14 | 1, 15, 16, 17, 14 | Independent authentication, role parity, same-product compatibility and exact-artifact evidence. |
 
-The plan is ready for task-by-task execution after the in-flight identity correction is integrated. The open destination-service decision can add a separate module and acceptance group without delaying the existing identity/contract work. Record any necessary task adjustment with its source evidence; do not weaken an acceptance condition by relabeling an unimplemented capability.
+The plan is ready for task-by-task execution after the in-flight identity correction is integrated. Full Linux/Android parity is a required product outcome; Tasks 15–17 and PAR-01–PAR-14 cannot be waived by shipping an Android-only slice. The service-module choice remains a separate capability specification with both-interface acceptance and does not delay the shared-state/transport foundation. Record necessary task adjustments with source evidence; do not weaken an acceptance condition by relabeling an unimplemented capability.

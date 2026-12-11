@@ -4,6 +4,7 @@
 **Date:** 2026-12-11.
 **Source baseline:** main [4616c3882660dcc79460e3e4195104723bacc060](https://github.com/zarkmakerburg/BAFT-TUNNEL/commit/4616c3882660dcc79460e3e4195104723bacc060), plus Android [PR #755](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/755) at [2fe3a3f5adb6b450cd0872d96b2bc973fce62aaa](https://github.com/zarkmakerburg/BAFT-TUNNEL/commit/2fe3a3f5adb6b450cd0872d96b2bc973fce62aaa).
 **Implementation plan:** [Android two-server workflow](superpowers/plans/2026-12-11-android-two-server-workflow.md).
+**Cross-interface requirement:** [Full Linux and Android management](LINUX_ANDROID_PARITY.md), added from the owner's 2026-12-11 clarification.
 
 ## 1. Product outcome
 
@@ -15,11 +16,17 @@ Two added servers appear as two dashboard nodes, independently of Fleet enrollme
 
 The app must distinguish recorded configuration, running processes, authenticated Agent access, a connected tunnel, and verified data transfer. A country flag is descriptive information, not proof of network reachability.
 
+### Full Linux and Android capability parity
+
+Linux-first and Android-only users must have every official supported product capability for the same role, platform and product/API version. A Linux installation is discoverable and manageable in Android, and an Android-created deployment is manageable from the Linux CLI/menu. Neither direction requires reinstalling, regenerating working identities or exporting the first client's private database. An embedded terminal or a copied Linux command does not complete an in-app workflow.
+
+The [parity contract](LINUX_ANDROID_PARITY.md) defines shared server-owned identities, configuration revisions/digests, canonical metadata and discoverable workflow receipts. The two interfaces use the same typed Agent/helper management core and existing transport/state. Client credentials, unsent drafts and device preferences remain local. Advanced official features are part of the coverage inventory; temporary missing paths remain explicit implementation work, not a permanent reduced mobile edition.
+
 ### Supported starting scope
 
 The existing bootstrap and external BAFT engine support Linux x86_64 with root SSH access. This specification completes that path first. Sudo users and arm64 require the separate implementation work in section 9; they must not be enabled by changing a label. A reachable SSH service, suitable server networking and an application service at the selected destination are inputs to a usable tunnel. When one is missing, the app identifies the missing condition and preserves the setup for correction.
 
-**Open product decision — destination service:** the owner has been asked whether the app should also install and manage an application service, panel or proxy, or only connect an existing service. Until answered, the transport work includes in-app service detection, editable target details and clear remediation, but does not promise proxy installation, user accounts or application provisioning. If provisioning is requested, add a separately specified service module with its own capabilities, lifecycle and acceptance cases; do not manufacture that behavior from a tunnel engine. This decision does not block the profile identity fix or the transport contracts below.
+**Destination-service boundary:** the recommended product path combines managed provisioning of a supported service with reuse of an existing service. The owner's parity clarification requires equivalent Linux and Android paths for whichever service capabilities enter the official product; it does not select a proxy core, panel, protocol or account model. The current transport work includes service detection and editable target/remediation. Provisioning needs a separately specified service module, lifecycle and acceptance cases before either interface can claim complete fresh-server application setup. This module boundary does not block the identity, shared-state or transport work.
 
 ## 2. Navigation and product language
 
@@ -46,12 +53,14 @@ The sequence is:
 1. Validate the name, IP, SSH port and authentication fields; create a stable local profile ID and seal credentials.
 2. Connect over SSH. Display and persist a new host fingerprint after the user's first trust decision. A changed fingerprint blocks the connection and offers an explicit identity-recovery flow; never silently replace it.
 3. Read account privilege, OS, architecture, service and installation facts. Missing or malformed probe output means Unknown. It is not evidence that installation is absent.
-4. Reuse a healthy Agent. If the service is installed but stopped or broken, present the observed condition and offer its scoped repair/start action. Install automatically only when absence and platform support are established.
+4. Reuse a healthy Agent, discovering its validated per-instance loopback address instead of assuming port 18080. Discover supported existing configs and instances before installation. If the service is installed but stopped or broken, present the observed condition and offer its scoped repair/start action. Install automatically only when absence and platform support are established. Agent-less and legacy configurations use the reviewed adoption path in the parity contract; they are not a fresh-install signal.
 5. Run the supported verified installer, with bounded, redacted stage output. Retrieve the token over the pinned SSH session and seal it locally. No token-paste screen is required on this path.
 6. Check the service, loopback HTTP health and an authenticated Agent request. Health alone does not establish Online. Store the response against the captured profile and connection generation.
 7. Refresh capabilities, inventory and country information. Show the server immediately with its actual state even if one optional lookup is unavailable.
 
 A failed step offers Retry, Edit connection details and View details without losing the saved name or prior successful stages. Retry first observes the server and any durable operation receipt; it does not blindly reinstall. Leaving a screen or rotating the device does not change the operation target.
+
+Attaching to a Linux-created deployment preserves its keys, engine pins, configuration and canonical names. New local connection profiles authenticate independently. Missing access to the other endpoint leaves the pair partially discovered rather than assigning a peer by name or country.
 
 ### Country inference
 
@@ -143,7 +152,7 @@ Creation can end at **Configured; verification pending** if evidence is insuffic
 
 ## 7. Tunnel management, import and troubleshooting
 
-The list groups an app-managed pair under one stable tunnel ID and shows both endpoint instances, engine, direction, public entry, service target, operation state and freshness. Several tunnels can share a server without sharing mutable configuration or credential directories.
+The list groups a managed pair under one stable server-recorded tunnel ID, regardless of its originating interface, and shows both endpoint instances, engine, direction, public entry, service target, operation state and freshness. Several tunnels can share a server without sharing mutable configuration or credential directories.
 
 | Action | Required behavior |
 | --- | --- |
@@ -156,6 +165,8 @@ The list groups an app-managed pair under one stable tunnel ID and shows both en
 | Uninstall Agent | Separate explicit maintenance action, advertised only when an implemented backend can check dependencies and report affected management access. Not a side effect of removing a profile. |
 | Import existing tunnel | Discover public inventory, display unpaired instances, and attach only when tunnel/peer identities and configuration agree. Never pair records merely because names or countries resemble one another. |
 | Recover after reconnect or app restart | Reconcile durable operations and remote inventory before repeating mutations; retain unresolved work even if a screen or profile selection changes. |
+
+Shared canonical names and country overrides use versioned server metadata; optional personal aliases are explicitly local. Every edit checks both the expected revision and live resource digest under the shared operation boundary, including drift from manual Linux edits. A stale draft receives a conflict and a refresh/review path. Supported official CLI/menu actions use the same validation, receipts and resource ownership as Android.
 
 Diagnostics start with the user's symptom and a targeted test: SSH/Agent access, permissions, engine verification, correct listener/service port, peer reachability, secure channel, identity, session, data path or supported integrity verification. Show the latest test time, observed evidence and a direct action such as Retry connection, Refresh token through SSH, Install engine, Edit port or Resume setup.
 
@@ -218,7 +229,9 @@ Role mapping is defined in [B12]. Existing idempotency keys are 8–64 character
 | `GET/POST /v2/host/tunnels/{instance}/diagnostics` | Read or run a scoped report; POST distinguishes normal checks from explicitly requested supported integrity verification. |
 | `GET /v2/host/operations/{operation_id}` | Durable operation detail, including interrupted/partial outcomes, available in setup and configured modes. |
 
-The host surface is still served over the pinned SSH loopback forward. It must use a narrow privileged helper and explicit resource scopes, not give the HTTP process general root or shell rights. Reuse existing setup, engine-store, operation-ledger and control-helper primitives where they fit.
+The [parity contract, section 6](LINUX_ANDROID_PARITY.md#6-proposed-contract-additions) also requires bounded operation/workflow discovery, server-recorded workflow manifests, metadata revisions and explicit adoption preparation/commit. Looking up a locally remembered operation ID alone is insufficient: a fresh phone or Linux client must be able to find submitted work after the original client's local data is lost.
+
+The host surface is still served over the existing management listener and pinned SSH loopback forward. It must use a narrow privileged helper and explicit resource scopes, not give the HTTP process general root or shell rights. Reuse existing setup, engine-store, operation-ledger and control-helper primitives where they fit. Linux adapters call the same typed management core; no parallel management service, state database or public management port is introduced.
 
 The contract records:
 
@@ -226,6 +239,7 @@ The contract records:
 - `PreparedTunnel`: canonical desired-plan digest, server-generated operation ID, required engine digest, identity profile, local staged-resource manifest and current preflight observations. Changed draft values invalidate preparation.
 - `HostOperation`: immutable target/command/body digest, idempotency key, state, named stage, timestamps, safe evidence, resource receipt and recovery actions. Same key + same body replays; same key + different body conflicts. Reboots and uncertain responses never become success by default.
 - `HostInventory`: safe instance details with config revision, engine/direction/ports/peer identities, reachability timestamps and verified installation facts. No tokens, private keys or full secret-bearing configuration.
+- `HostWorkflow`: server-owned safe plan references, participant identities, immutable step keys, per-host receipts and authorized continuation state, discoverable independently of the original client. Each host remains authoritative for its own resources; partial peer recording and client-dependent pending steps remain explicit.
 
 New instances use distinct validated instance IDs and separate credential/staging directories beneath managed roots. Preserve existing legacy paths when importing; do not migrate or delete a shared credential directory just because one instance is removed. A root helper validates all names, paths, roles, supported engine/direction combinations, plan digests and expected revisions independently of Android.
 
@@ -273,6 +287,8 @@ These are behavioral acceptance criteria for the finished feature. They are not 
 | REL-01 | Contract fixtures, backend behavior tests, Android unit/lint/build and app-recreation tests pass; real two-host results demonstrate the specific advertised combinations. |
 
 Release evidence must distinguish emulator/fake-Agent tests, real-host results and pre-existing engine acceptance. Do not claim the full workflow from a successful APK build or a screenshot. The implementation plan maps these IDs to concrete work and evidence.
+
+Full product completion additionally requires **PAR-01–PAR-14** in the [Linux/Android parity contract](LINUX_ANDROID_PARITY.md#8-acceptance-criteria): both creation directions, independent adoption, cross-interface continuation, concurrency/drift handling, complete capability coverage and same-release evidence. The Android-only criteria above are not a substitute for those cases.
 
 ## Source references
 
