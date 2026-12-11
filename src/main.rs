@@ -23,6 +23,8 @@ mod fleet_run;
 mod geoip;
 mod handshake;
 mod history_store;
+#[cfg(test)]
+mod host_api;
 mod integrity_probe;
 pub mod key_custody;
 mod link_policy;
