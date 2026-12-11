@@ -122,7 +122,10 @@ jobs:
           # `2>&1` matters: a failing test's panic message, and the assertion that explains it, go to
           # stderr. Without it the uploaded artifact held the summary line alone — the test that
           # failed with no reason why, which is exactly what has to be re-run blind to read.
-          cargo +1.88.0 test --locked --features udp-carrier udp_relay::tests:: -- --nocapture 2>&1 | tee udp-relay-tests.log
+          # Capture test output and print it in groups, including successful tests' markers.
+          # --nocapture lets concurrent diagnostics split libtest's named `... ok` lines,
+          # causing the exact evidence checks below to fail even after all tests pass.
+          cargo +1.88.0 test --locked --features udp-carrier udp_relay::tests:: -- --show-output 2>&1 | tee udp-relay-tests.log
           # A filter that matches nothing still prints "test result: ok. 0 passed", so prove the
           # real-socket tests actually ran before trusting the result.
           grep -q 'udp_relay::tests::a_flow_still_receiving_replies_survives_idle_expiry ... ok' udp-relay-tests.log
