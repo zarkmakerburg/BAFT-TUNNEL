@@ -92,7 +92,10 @@ impl BindingComparison {
 }
 
 /// Pure comparison of validated bindings, never permission to execute or replay.
-pub fn compare_binding(existing: &OperationBinding, incoming: &OperationBinding) -> BindingComparison {
+pub fn compare_binding(
+    existing: &OperationBinding,
+    incoming: &OperationBinding,
+) -> BindingComparison {
     if existing.host_id != incoming.host_id {
         BindingComparison::DifferentHost
     } else if existing.idempotency_key != incoming.idempotency_key {
