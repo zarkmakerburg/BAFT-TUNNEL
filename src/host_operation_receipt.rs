@@ -22,7 +22,7 @@ pub struct ReceiptExpectation {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum Stage {
+pub enum ReceiptStage {
     Accepted,
     Preflight,
     StageResources,
@@ -32,7 +32,7 @@ pub enum Stage {
     Reconcile,
 }
 
-impl Stage {
+impl ReceiptStage {
     fn as_str(self) -> &'static str {
         match self {
             Self::Accepted => "accepted",
@@ -97,7 +97,7 @@ pub struct HostOperationReceipt {
     #[serde(deserialize_with = "object_only")]
     pub binding: OperationBinding,
     pub state: OperationState,
-    pub stage: Stage,
+    pub stage: ReceiptStage,
     pub accepted_unix: i64,
     pub updated_unix: i64,
     pub evidence: Vec<Evidence>,
@@ -116,7 +116,9 @@ impl HostOperationReceipt {
     }
 
     pub fn resource_kind(&self) -> Option<&'static str> {
-        self.resource_receipt.as_ref().map(|value| value.kind.as_str())
+        self.resource_receipt
+            .as_ref()
+            .map(|value| value.kind.as_str())
     }
 }
 
@@ -158,9 +160,9 @@ where
 
 fn identifier(value: &str) -> bool {
     (1..=128).contains(&value.len())
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
-        })
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
 }
 
 fn digest(value: &str) -> bool {
