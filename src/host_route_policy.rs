@@ -13,7 +13,8 @@ enum Method {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Authorization {
     Fixed { minimum_role: Role },
-    ServerOwnedStep,
+    // An empty struct variant applies deny_unknown_fields; a unit variant ignores content.
+    ServerOwnedStep {},
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,7 +159,7 @@ mod tests {
                         minimum_role: Role::Administrator,
                     }
                 }
-                "workflow_manage" => Authorization::ServerOwnedStep,
+                "workflow_manage" => Authorization::ServerOwnedStep {},
                 other => panic!("unclassified route: {other}"),
             };
             assert_eq!(route.authorization, expected, "route {}", route.id);
