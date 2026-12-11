@@ -23,6 +23,10 @@ mod fleet_run;
 mod geoip;
 mod handshake;
 mod history_store;
+#[allow(dead_code)] // proposed v2 primitives; no live callers yet
+mod host_operation_contract;
+#[allow(dead_code)] // proposed v2 receipt decoder; no live callers yet
+mod host_operation_receipt;
 mod integrity_probe;
 pub mod key_custody;
 mod link_policy;

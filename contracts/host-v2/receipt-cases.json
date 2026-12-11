@@ -1,0 +1,1835 @@
+{
+  "contract_version": 2,
+  "availability": "proposed",
+  "cases": [
+    {
+      "id": "read_accepted",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "read_running",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"running\",\"stage\":\"preflight\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "running",
+        "stage": "preflight",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "read_succeeded",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "succeeded",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000002,
+        "resource_kind": "staged"
+      }
+    },
+    {
+      "id": "read_failed",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"failed\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "failed",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "read_aborted",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"aborted\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "aborted",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "read_interrupted",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"interrupted\",\"stage\":\"apply\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"inspect\",\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "interrupted",
+        "stage": "apply",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "read_partial",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"partial\",\"stage\":\"stage_resources\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"inspect\",\"resume\",\"abort\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "partial",
+        "stage": "stage_resources",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": "staged"
+      }
+    },
+    {
+      "id": "new_accept_202",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "running_replay_202",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"running\",\"stage\":\"preflight\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "running",
+        "stage": "preflight",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "succeeded_replay_200",
+      "http_status": 200,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "succeeded",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000002,
+        "resource_kind": "staged"
+      }
+    },
+    {
+      "id": "failed_replay_200",
+      "http_status": 200,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"failed\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "failed",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "aborted_replay_200",
+      "http_status": 200,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"aborted\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "aborted",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000001,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "commit_receipt",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.commit",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.commit\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"configured\",\"observed_revision\":\"example-revision-8\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "succeeded",
+        "stage": "record_outcome",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000002,
+        "resource_kind": "configured"
+      }
+    },
+    {
+      "id": "read_202",
+      "http_status": 202,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "mutation_200_active",
+      "http_status": 200,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"running\",\"stage\":\"preflight\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "mutation_202_terminal",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "mutation_202_interrupted",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"interrupted\",\"stage\":\"apply\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"inspect\",\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "mutation_200_partial",
+      "http_status": 200,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"partial\",\"stage\":\"stage_resources\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"inspect\",\"resume\",\"abort\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unauthorized_status",
+      "http_status": 401,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "conflict_status",
+      "http_status": 409,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unknown_mode",
+      "http_status": 200,
+      "mode": "other",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "missing_operation_id",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "empty_operation_id",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "wrong_operation",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-002\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "read_without_expected_operation",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_workflow",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-002\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_host_id",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-b\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_target_instance",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-other\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_expected_revision",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-8\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_idempotency_key",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-002\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_body_sha256",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_command",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.commit\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "invalid_digest_even_if_expected",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "not-a-digest",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"not-a-digest\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "invalid_key_even_if_expected",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "short",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"short\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "unsupported_command_even_if_expected",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "shell.run",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"shell.run\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "unsupported_version",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":3,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unknown_state",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"ready\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unknown_stage",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"arbitrary\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "backwards_timestamp",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1796999999,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "negative_timestamp",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":-1,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_string",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":\"1797000000\",\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "missing_evidence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unknown_evidence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"unverified_claim\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate_evidence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"resource_observed\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "unknown_recovery_action",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"partial\",\"stage\":\"stage_resources\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"execute_shell\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate_recovery_action",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"partial\",\"stage\":\"stage_resources\",\"accepted_unix\":1797000000,\"updated_unix\":1797000001,\"evidence\":[\"preflight_checked\"],\"recovery_actions\":[\"resume\",\"resume\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "success_without_resource_receipt",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "missing_resource_receipt_field",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"]}",
+      "expected": null
+    },
+    {
+      "id": "wrong_resource_target",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-other\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "wrong_success_resource_kind",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"configured\",\"observed_revision\":\"example-revision-8\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "invalid_resource_digest",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"wrong\"}}",
+      "expected": null
+    },
+    {
+      "id": "extra_secret_field",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"token\":\"synthetic-not-a-secret\"}",
+      "expected": null
+    },
+    {
+      "id": "extra_binding_field",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\",\"role\":\"owner\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "extra_resource_field",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"private_key\":\"synthetic-not-a-key\"}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate_state",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"failed\",\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate_binding_host",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-b\",\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "null_receipt",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "null",
+      "expected": null
+    },
+    {
+      "id": "malformed_json",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{",
+      "expected": null
+    },
+    {
+      "id": "oversize_body",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 ",
+      "expected": null
+    },
+    {
+      "id": "root_sequence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "[2,\"op-example-001\",\"workflow-example-001\",{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"succeeded\",\"record_outcome\",1797000000,1797000002,[\"preflight_checked\",\"resource_observed\"],[\"refresh\"],{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]",
+      "expected": null
+    },
+    {
+      "id": "binding_sequence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":[\"host-example-a\",\"key-example-001\",\"example-edge\",\"tunnel.prepare\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"example-revision-7\"],\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "resource_sequence",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":[\"example-edge\",\"staged\",\"example-revision-7\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]}",
+      "expected": null
+    },
+    {
+      "id": "binding_null",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":null,\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "resource_duplicate_kind",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"configured\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "escaped_duplicate_state",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"st\\u0061te\":\"failed\",\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "version_string",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":\"2\",\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "version_float",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2.0,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_float",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000.0,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_overflow",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":9223372036854775808,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "state_number",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":7,\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "numeric_operation_id",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":123,\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "evidence_object",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":{\"preflight_checked\":true},\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "evidence_non_string",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[1],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "null_recovery_actions",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":null,\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "missing_recovery_actions",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "missing_binding",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "invalid_workflow_grammar_even_if_expected",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow/other",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow/other\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "oversize_operation_id",
+      "http_status": 202,
+      "mode": "mutation",
+      "expectation": {
+        "operation_id": null,
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "uppercase_digest_even_if_expected",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "trailing_json",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}{}",
+      "expected": null
+    },
+    {
+      "id": "unquoted_state",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":succeeded,\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    },
+    {
+      "id": "resource_explicit_null_success",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_zero_and_i64_max",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":0,\"updated_unix\":9223372036854775807,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 0,
+        "updated_unix": 9223372036854775807,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "operation_id_exact_128_ascii",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "binding_escaped_key_valid",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"\\u0068ost_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "body_exact_8192_bytes",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    ",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "body_8193_bytes",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     ",
+      "expected": null
+    },
+    {
+      "id": "accepted_missing_nullable_resource",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"]}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_exponent_not_integer",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797e6,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "resource_escaped_duplicate_kind",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"\\u006bind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
+    }
+  ]
+}
