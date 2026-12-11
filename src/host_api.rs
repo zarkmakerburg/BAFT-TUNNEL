@@ -79,7 +79,9 @@ where
 pub fn decode_host_error(status: u16, body: &str) -> Result<HostApiError, HostDecodeError> {
     // Serde's struct visitor also accepts sequences; the published wire shape is an object.
     if body.len() > MAX_BODY_BYTES
-        || !body.trim_start_matches([' ', '\t', '\r', '\n']).starts_with('{')
+        || !body
+            .trim_start_matches([' ', '\t', '\r', '\n'])
+            .starts_with('{')
     {
         return Err(HostDecodeError::Malformed);
     }
@@ -94,8 +96,7 @@ pub fn decode_host_error(status: u16, body: &str) -> Result<HostApiError, HostDe
     if wire.contract_version != 2 {
         return Err(HostDecodeError::UnsupportedContractVersion);
     }
-    let code =
-        HostErrorCode::from_wire(status, &wire.code).ok_or(HostDecodeError::Malformed)?;
+    let code = HostErrorCode::from_wire(status, &wire.code).ok_or(HostDecodeError::Malformed)?;
     if (code == HostErrorCode::RateLimited) != wire.retry_after_seconds.is_some() {
         return Err(HostDecodeError::Malformed);
     }
@@ -143,17 +144,17 @@ mod tests {
             }
         };
         assert_eq!(outcome, case.expected, "case {}", case.id);
-        assert_eq!(
-            retry, case.expected_retry_after_seconds,
-            "case {}",
-            case.id
-        );
+        assert_eq!(retry, case.expected_retry_after_seconds, "case {}", case.id);
     }
 
     #[test]
     fn rejects_unknown_fields_and_unsupported_version() {
         let corpus = corpus();
-        for id in ["unknown_field", "unknown_contract_version", "duplicate_version"] {
+        for id in [
+            "unknown_field",
+            "unknown_contract_version",
+            "duplicate_version",
+        ] {
             let case = corpus.cases.iter().find(|case| case.id == id).expect(id);
             check(case);
         }
