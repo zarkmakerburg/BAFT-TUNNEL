@@ -40,6 +40,9 @@ android {
         compose = true
     }
 
+    // Rust and JVM conformance tests read the exact same repository fixture bytes.
+    sourceSets.getByName("test").resources.srcDir(rootProject.file("../../contracts"))
+
     testOptions {
         unitTests.isIncludeAndroidResources = false
     }
