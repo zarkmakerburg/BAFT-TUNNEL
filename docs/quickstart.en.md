@@ -1,6 +1,6 @@
 # BAFT-TUNNEL — Quick start (English)
 
-> **Latest release `v0.5.0`** (annotated tag, 29 November 2026, not a prerelease). "Latest" is not a Stable-maturity claim: `v0.3.1` is the newest release that carries that label, and `v0.5.0`'s datagram plane is Preview and opt-in. The published tarball itself passed the two-host acceptance — [run 46305412216](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46305412216): installed on both LAB hosts by the package's own installer, nine rows passed, hosts left clean. Start in a test environment; none of this is production readiness, and S5 (independent security review) is OPEN.
+> **Latest release `v0.6.1`** (annotated tag, 8 December 2026, not a prerelease). "Latest" is not a production-readiness claim: the datagram plane stays Preview and opt-in, and Reverse, the BAFT engine and stream resume stay Preview. The published bytes themselves passed the two-host acceptance — [run 48145136650](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48145136650): `SHA256SUMS` verified, then installed on both LAB hosts by the package's own installer, nine rows passed, hosts left clean. Start in a test environment; none of this is production readiness, and S5 (independent security review) is OPEN.
 
 ## Fastest way: automatic tunnel (no certificates, no files to move)
 
@@ -32,7 +32,7 @@ The sections below describe the manual / own-CA path, still available as **Manua
 On each host, download the package and signed checksum files from the same release. You need curl, cosign, sha256sum and tar installed:
 
 ```bash
-TAG=v0.5.0   # any published tag works; this is the current release
+TAG=v0.6.1   # any published tag works; this is the current release
 BASE="https://github.com/zarkmakerburg/BAFT-TUNNEL/releases/download/$TAG"
 PKG="baft-tunnel-$TAG-linux-x86_64"
 curl -fL "$BASE/$PKG.tar.gz" -o "$PKG.tar.gz"
@@ -52,10 +52,10 @@ Do not continue unless Cosign verification succeeds and the package checksum rep
 **Quick installer (alternative to steps 1 and 2).** `scripts/quick-install.sh` performs the same Cosign and checksum verification, then installs and registers the Agent:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/main/scripts/quick-install.sh | sudo bash -s -- --register t1
+curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.6.1/scripts/quick-install.sh | sudo bash -s -- --register t1
 ```
 
-By default it installs the newest published release that is **not marked prerelease** (today `v0.5.0`). That is a channel rule, not a maturity claim: a release can be non-prerelease and still ship Preview surfaces. To install an explicitly marked prerelease use `--channel prerelease`, or pin an exact release with `--tag vX.Y.Z`. The installer verifies Cosign and the checksum for whichever tag you pick, and refuses a release whose binary cannot run on the host.
+The script is the fixed copy from tag `v0.6.1`, not from `main`. By default it installs the newest published release that is **not marked prerelease** (today `v0.6.1`). That is a channel rule, not a maturity claim: a release can be non-prerelease and still ship Preview surfaces. To install an explicitly marked prerelease use `--channel prerelease`, or pin an exact release with `--tag vX.Y.Z`. The installer verifies Cosign and the checksum for whichever tag you pick, and refuses a release whose binary cannot run on the host.
 
 ## 2. Install and register the local Agent
 

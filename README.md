@@ -10,7 +10,7 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 **Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
-<img alt="release" src="https://img.shields.io/badge/release-v0.5.0-blue">
+<img alt="release" src="https://img.shields.io/badge/release-v0.6.1-blue">
 <img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
 <img alt="UDP datagram plane" src="https://img.shields.io/badge/UDP%20datagram%20plane-preview%20%C2%B7%20opt--in%20%C2%B7%20Direct%20only-yellow">
 
@@ -33,25 +33,33 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 
 ## Project status
 
-<sub>Updated: 6 December 2026 · source baseline: `main` at `0f77f0da` (PR #679 squash merge) · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
+<sub>Updated: 9 December 2026 · source baseline: `main` at `cac4e17a` (merge of PR #726) · roadmap: [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md)</sub>
 
-> **`v0.5.0` released 29 November 2026 (annotated tag on `aa6cb43`, latest, not a prerelease); the datagram
-> plane is Preview and the product is not production-ready.** Its one product change is that the opt-in UDP
-> datagram plane becomes **observable**: `udp.json` in the instance `RUNTIME_DIRECTORY`, the `udp` member of
-> `GET /v1/status`, and the panel's Overview card (ADR-0046 decision 19). A configured plane whose unit says
-> nothing reads `unknown` — never `off`, never `working` — and `transport.udp` stays `Unknown`. Evidence: LAB run
-> [46295076602](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46295076602) on `main` `9b61b53` passed
-> all nine rows; the release's own artifacts were then installed and measured in `release_tag` mode (run
-> [46298707974](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/46298707974), same nine rows), and an
-> independent audit of this tag recomputed all eight asset digests, `cosign verify-blob` → `Verified OK`, and
-> installed the published tarball on both LAB hosts through its own installer before the pass — see
-> [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2) and [docs/RELEASE.md](docs/RELEASE.md).
+> **`v0.6.1` released 8 December 2026 (annotated tag on `75c69b15`, latest, not a prerelease); the datagram
+> plane is Preview and the product is not production-ready.** It ships the same product surface as the accepted
+> prerelease `v0.6.0-rc.1`, and the opt-in UDP datagram plane stays **observable**: `udp.json` in the instance
+> `RUNTIME_DIRECTORY`, the `udp` member of `GET /v1/status`, and the panel's Overview card (ADR-0046 decision
+> 19). A configured plane whose unit says nothing reads `unknown` — never `off`, never `working` — and
+> `transport.udp` stays `Unknown`. The version number moved because `v0.6.0` is a burned tag name: an immutable
+> lightweight tag at `48255eb` with no release, 18 commits behind `main`. **No product behaviour changed**; the
+> one internal change makes the `baft_tunnel_info` metric read `CARGO_PKG_VERSION` instead of a hardcoded
+> version string, so the artifact cannot advertise an old version.
+>
+> Evidence, each level kept separate: the three required checks were green on the tagged commit `75c69b15`; the
+> two-host LAB passed all nine rows on a source build of the candidate
+> ([run 48140595396](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48140595396)) and again on the
+> **published bytes** ([run 48145136650](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/48145136650))
+> after `SHA256SUMS` verified, with the package's own installer on both hosts, `baft-tunnel 0.6.1` on each, and
+> both hosts left clean. Outside CI, `sha256sum -c SHA256SUMS` passed and `cosign verify-blob` returned
+> `Verified OK` for the `…/release.yml@refs/tags/v0.6.1` identity. See
+> [docs/RELEASE_NOTES_0.6.1.md](docs/RELEASE_NOTES_0.6.1.md), [docs/RELEASE.md](docs/RELEASE.md) and
+> [Issue #2](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 >
 > **What it does not claim:** the datagram plane has not had a third-party security review (ADR-0046 decision 14); this is a disclosed residual risk, not an acceptance gate under [SECURITY_ACCEPTANCE_POLICY.md](docs/SECURITY_ACCEPTANCE_POLICY.md). UDP
-> in Reverse (15), no real-path loss/jitter (16), no performance claim (17). Full text:
-> [docs/RELEASE_NOTES_0.5.0.md](docs/RELEASE_NOTES_0.5.0.md) and [CHANGELOG.md](CHANGELOG.md).
+> in Reverse (15), no real-path loss/jitter (16) — row 5's loss is endpoint-injected — and no performance claim
+> (17). Changelog: [CHANGELOG.md](CHANGELOG.md).
 
-> **Stable `v0.3.1` released 26 November 2026 (signed, `latest`); not production-ready.** It ships the same commit as the signed prerelease `v0.3.1-rc.2`. Evidence for this tag is **hosted CI only**: `rust`, `ubuntu-2204-baseline` and `lab-config` were green on the tagged commit. The two-host Iran/Turkey LAB is suspended by owner order, so no two-host LAB acceptance is claimed for `v0.3.1`.
+> **Stable `v0.3.1` released 26 November 2026 (signed); not production-ready.** It ships the same commit as the signed prerelease `v0.3.1-rc.2`. Evidence for this tag is **hosted CI only**: `rust`, `ubuntu-2204-baseline` and `lab-config` were green on the tagged commit. The two-host Iran/Turkey LAB is suspended by owner order, so no two-host LAB acceptance is claimed for `v0.3.1`.
 >
 > **Remaining blockers after this release:** the two-host LAB acceptance (suspended by owner order) and the technical S5 evidence gaps tracked in the [security acceptance policy](docs/SECURITY_ACCEPTANCE_POLICY.md). Independent reviewer sign-off is not required. The published `v0.3.1` bytes themselves were verified outside CI — `sha256sum -c SHA256SUMS` returned `OK` for all six listed artifacts and `cosign verify-blob` returned `Verified OK` — and the release page lists the known issues. See [docs/REMAINING_WORK_PLAN.md](docs/REMAINING_WORK_PLAN.md) for the closed/open split.
 >
@@ -79,22 +87,32 @@ The project is independent: no BAFT source code, Git history, credentials, relea
 | PKI | Offline CA, certificate issuance/revocation, multi-CA/CRL overlap, operator CRL renewal and SSH push |
 | Agent / panel | Per-host loopback Agent. React panel is the default at `/` (decision [ADR-0054](docs/ADR-0054-react-local-agent-panel.md), merged in [PR #350](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/350)); the classic static JavaScript panel stays at `/classic` for one release. Persian RTL and English LTR |
 | Control plane / Fleet | Report transport LAB PASS (one run, [44338843969](https://github.com/zarkmakerburg/BAFT-TUNNEL/actions/runs/44338843969), throwaway openssl PKI). Enrollment ([#384](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/384)) and operator API ([#388](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/388)) on `main`; Add-server UI ([#393](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/393)) confirm/sign untested; root signer helper is in draft [#394](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/394), not on `main`. SSH enrollment and remote update not enabled |
-| Release | `v0.5.0` (29 November 2026, latest, not a prerelease; datagram plane opt-in and Preview); last Stable-by-maturity `v0.3.1` (signed); Reverse, BAFT engine and stream resume remain Preview |
+| Release | `v0.6.1` (8 December 2026, latest, not a prerelease; datagram plane opt-in and Preview); previous `v0.5.0` (29 November 2026); last Stable-by-maturity `v0.3.1` (signed); Reverse, BAFT engine and stream resume remain Preview |
 
 Project record: [HQ control board](https://github.com/zarkmakerburg/BAFT-TUNNEL/issues/2).
 
 ## Quick install (Ubuntu 22.04, x86_64)
 
-One line installs the latest published release on the stable channel (currently `v0.5.0`). The script is pinned to a release tag, not `main`, resolves the newest non-prerelease release unless you pass `--tag`, and before it extracts or runs anything it verifies the release's keyless Sigstore signature and SHA-256 checksums and stops if either check fails. It installs the panel agent only; no tunnel is started, and the datagram plane inside the package stays off until a config enables it. For an older or exact version, add `--tag vX.Y.Z`; a prerelease needs `--channel prerelease`.
+**Latest release.** One line installs the newest published release on the stable channel (today `v0.6.1`). The script is the copy at tag `v0.6.1`, not from `main`, and it looks the newest release up when it runs — so it installs a newer release without a new command, while the script itself stays fixed and reviewable. Before it extracts or runs anything it verifies the release's keyless Sigstore signature and SHA-256 checksums and stops if either check fails. It installs the panel agent only; no tunnel is started, and the datagram plane inside the package stays off until a config enables it.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.5.0/scripts/quick-install.sh | sudo bash -s -- --register t1
+curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.6.1/scripts/quick-install.sh | sudo bash -s -- --register t1
 ```
 
-`t1` is your instance name (letters, digits, `_`, `-`). To inspect the script first, download it, read it, then run it:
+`t1` is your instance name (letters, digits, `_`, `-`). The script is a fixed copy from a release tag, so you can read exactly what runs; the package it installs is covered by the signature and the checksums. Refresh the tag in this command with a release that changes the installer.
+
+**One exact version.** Add `--tag` with the release you want. This does not follow newer releases, and the host stays on that version until you upgrade it:
 
 ```bash
-curl -fsSL -o quick-install.sh https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.5.0/scripts/quick-install.sh
+# install exactly v0.6.1; replace the value after --tag to install another release
+curl -fsSL https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/v0.6.1/scripts/quick-install.sh | sudo bash -s -- --register t1 --tag v0.6.1
+```
+
+A prerelease needs its own tag or channel: `--tag vX.Y.Z-rc.N`, or `--channel prerelease` for the newest one. `--tag` and `--channel` cannot be used together. To read the script before you run it, download the copy attached to a release tag, then run it:
+
+```bash
+TAG=v0.6.1
+curl -fsSL -o quick-install.sh "https://raw.githubusercontent.com/zarkmakerburg/BAFT-TUNNEL/$TAG/scripts/quick-install.sh"
 less quick-install.sh
 sudo bash quick-install.sh --register t1
 ```
@@ -127,7 +145,7 @@ curl -fsSL .../scripts/quick-install.sh | sudo bash -s -- --register t1 --ip 203
 
 If HTTPS setup fails it is rolled back and the panel stays loopback-only; it never falls back to plain HTTP. After installation the interactive menu opens on a terminal (`--no-menu` to skip, or run `sudo baft-tunnel menu` later). HTTPS is available from the first release that ships `scripts/panel-https.sh`.
 
-**نصب یک‌خطی (فارسی):** دستور بالا آخرین نسخه پایدار امضاشده را نصب می‌کند. اسکریپت به تگ نسخه قفل شده (نه `main`) و پیش از هر اجرا امضای Sigstore و SHA-256 را بررسی می‌کند. برای بررسی قبل از اجرا، اسکریپت را دانلود کنید و بخوانید (دستورهای بالا)، یا با `--verify-only` فقط راستی‌آزمایی کنید. `t1` نام دلخواه نمونه است.
+**نصب یک‌خطی (فارسی):** دستور بالا جدیدترین نسخهٔ پایدار منتشرشده را نصب می‌کند (امروز `v0.6.1`). اسکریپت همان نسخهٔ قفل‌شده روی تگ `v0.6.1` است (نه از `main`) و نصب‌کننده هنگام اجرا جدیدترین نسخه را پیدا می‌کند؛ پس با انتشار نسخهٔ تازه، دستور عوض نمی‌شود و اسکریپت هم ثابت می‌ماند. پیش از هر استخراج یا اجرا، امضای Sigstore و SHA-256 همان نسخه بررسی می‌شود. برای نصب یک نسخهٔ دقیق، `--tag vX.Y.Z` را اضافه کنید؛ برای پیش‌انتشار `--tag vX.Y.Z-rc.N` یا `--channel prerelease`. `t1` نام دلخواه نمونه است.
 
 ### Build and install from source
 

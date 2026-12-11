@@ -22,11 +22,11 @@ jobs:
       - name: Validate Bash scripts
         run: |
           set -eu
-          for script in lab/scripts/integration-netem.sh lab/scripts/test-clear-netem.sh lab/real-hosts/*.sh lab/trusted/*.sh scripts/pki/*.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/test-install.sh scripts/backup.sh scripts/restore.sh scripts/update.sh scripts/test-backup-update.sh scripts/menu.sh scripts/test-menu.sh scripts/panel-https.sh scripts/test-panel-https.sh scripts/update-check.sh scripts/test-update-check.sh; do
+          for script in lab/scripts/integration-netem.sh lab/scripts/test-clear-netem.sh lab/real-hosts/*.sh lab/trusted/*.sh scripts/pki/*.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/test-install.sh scripts/backup.sh scripts/restore.sh scripts/update.sh scripts/test-backup-update.sh scripts/menu.sh scripts/test-menu.sh scripts/panel-https.sh scripts/test-panel-https.sh scripts/update-check.sh scripts/test-update-check.sh scripts/check-install-pins.sh; do
             bash -n "$script"
           done
       - name: ShellCheck the interactive menu and the scripts it changes
-        run: shellcheck -S warning scripts/menu.sh scripts/test-menu.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/panel-https.sh
+        run: shellcheck -S warning scripts/menu.sh scripts/test-menu.sh scripts/install.sh scripts/rollback.sh scripts/uninstall.sh scripts/panel-https.sh scripts/check-install-pins.sh
       - name: Test staged install, rollback, and uninstall
         run: bash scripts/test-install.sh
       - name: Test quick installer signature, checksum, download, and archive rejection paths
@@ -39,6 +39,10 @@ jobs:
         run: sh lab/scripts/check-workflow-pins.sh
       - name: Test workflow action pin policy (mock fixtures)
         run: sh lab/scripts/test-workflow-pins.sh
+      - name: Check the installer tag pinned in the documentation is a published tag
+        # The one-line install commands point at scripts/quick-install.sh on a fixed tag. A deleted
+        # or mistyped tag breaks every copy of those commands, and nothing else in CI would see it.
+        run: bash scripts/check-install-pins.sh
       - name: Test Fleet Join dedicated read-only preflight workflow contract
         run: bash lab/real-hosts/test-fleet-join-lab-preflight-workflow.sh
       - name: Test LAB control scripts

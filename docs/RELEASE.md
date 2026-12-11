@@ -44,6 +44,21 @@ package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
 (GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
 
+The one-line install commands in `README.md` and both quickstarts pin `scripts/quick-install.sh` to a
+release tag. The `lab-config` check runs `scripts/check-install-pins.sh`, which fails when a pinned tag
+is missing from the remote or has no published release. curl retries a transient network failure itself
+(timeout, refused connection, 408, 429 or 5xx); if it still fails, the check reports a warning instead of
+failing the job. It also warns when a newer tag **has a published release**;
+a tag without one, such as the burned `v0.6.0`, does not count. It refreshes nothing by itself: bump the
+pin in the three documents when a release changes the installer. The script is in the `lab-config`
+ShellCheck step, so a warning in it fails the job.
+
+The release body is the curated file `docs/RELEASE_NOTES_<version>.md`, where `<version>` is the tag
+without its leading `v`; a prerelease tag falls back to the base version's file (so `v0.6.0-rc.1`
+would use `RELEASE_NOTES_0.6.0.md`). The workflow stops before building when that file is missing or
+empty, so no release is published with an auto-generated changelog. The optional `notes` input of a
+manual run replaces the file for that run only.
+
 Assets per release: the bare binary, the install package
 `baft-tunnel-TAG-linux-x86_64.tar.gz` (binary, `scripts/*.sh`, `scripts/pki/*.sh` without tests,
 `systemd/`, `QUICKSTART.en.md`/`QUICKSTART.fa.md`), the pinned BAFT engine and licences, the
