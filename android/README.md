@@ -82,6 +82,13 @@ connection's evidence. Old HTTP and SSH workers drain before a replacement conne
 Late feature reads and diagnostics results cannot populate the replacement node's state; an
 interrupted diagnostics write is logged as having an unknown host outcome.
 
+Feature authentication, unsupported-route, setup and server failures retain their HTTP status and
+Agent explanation. Only the Agent's explicit "no diagnostics stored" response is treated as an
+absent report. A lost or invalid diagnostics response, or a server error, leaves the run unconfirmed.
+The app clears the previous report and asks the operator to read the stored report before retrying.
+An older stored report reply cannot replace the result or error of a newer run, and reads do not
+start during a run.
+
 Display names, metadata and credentials can be edited without replacing the same live node.
 Already admitted requests retain their captured credentials; later requests use the saved values.
 Saving an installer token preserves the latest name, country override and tags for its original

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.baft.operator.core.AgentInstaller
@@ -28,6 +29,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,7 +57,8 @@ class NodeTargetBindingInstrumentedTest {
         password = "test-password", agentToken = "agent-token-a",
     )
     private val b = a.copy(id = "node-b", name = "Node B", host = "192.0.2.20", agentToken = "agent-token-b")
-    private val models = mutableListOf<OperatorViewModel>()
+    private data class ModelFixture(val model: OperatorViewModel, val store: ViewModelStore, val scope: Job)
+    private val models = mutableListOf<ModelFixture>()
 
     @Before
     fun seedTwoNodes() {
@@ -61,9 +68,12 @@ class NodeTargetBindingInstrumentedTest {
 
     @After
     fun closeTestConnections() {
-        onMain { models.forEach { it.disconnect() } }
-        SessionStore.clearAll(application)
-        ProfileRepository(application).deleteAll()
+        try {
+            clearModelsAndAwait(models)
+        } finally {
+            SessionStore.clearAll(application)
+            ProfileRepository(application).deleteAll()
+        }
     }
 
     @Test
@@ -241,18 +251,8 @@ class NodeTargetBindingInstrumentedTest {
         }.use { server ->
             val oldSession = FakeSession(server.port)
             val previous = model { _, _ -> oldSession }
-            val previousStore = ViewModelStore()
-            onMain {
-                val managed = ViewModelProvider(previousStore, object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        require(modelClass == OperatorViewModel::class.java)
-                        return previous as T
-                    }
-                })[OperatorViewModel::class.java]
-                assertTrue(managed === previous)
-                managed.connect()
-            }
+            val previousStore = models.single { it.model === previous }.store
+            onMain { previous.connect() }
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS))
                 val replacement = model { _, _ ->
@@ -353,6 +353,48 @@ class NodeTargetBindingInstrumentedTest {
                 }
             } finally {
                 release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun closingAResponseFixtureDrainsItsViewModelBeforeTheNextControllerConnects() {
+        val featureReadsStarted = CountDownLatch(3)
+        val releaseFeatureReplies = CountDownLatch(1)
+        TestHttpServer { request ->
+            if (request.route in featureRoutes) {
+                featureReadsStarted.countDown()
+                assertTrue(releaseFeatureReplies.await(10, TimeUnit.SECONDS))
+            }
+            featureReply(request, "A", "IR")
+        }.use { oldServer ->
+            TestHttpServer { featureReply(it, "B", "DE") }.use { nextServer ->
+                val oldSession = FakeSession(oldServer.port)
+                val previous = model { _, _ -> oldSession }
+                try {
+                    onMain { previous.connect() }
+                    assertTrue(featureReadsStarted.await(5, TimeUnit.SECONDS))
+                    await { previous.agent.report?.agent == "A" }
+                    // Match the preceding test's exit: status is ready, but all three accepted
+                    // feature responses are still held. Closing only the listener leaves their
+                    // HTTP clients alive for the six-second read timeout and blocks the next owner.
+                    oldServer.close()
+                    clearModelsAndAwait(models.filter { it.model === previous })
+                    assertTrue(oldSession.closed)
+
+                    val nextStarted = CountDownLatch(1)
+                    val next = model { _, _ ->
+                        nextStarted.countDown()
+                        FakeSession(nextServer.port)
+                    }
+                    onMain { next.select(b.id); next.connect() }
+                    assertTrue("fixture teardown drained the previous owner", nextStarted.await(5, TimeUnit.SECONDS))
+                    await { next.agent.report?.agent == "B" && hasFeatures(next, "B", "DE") }
+                    assertTrue(requests(oldServer).all { it.bearer == a.agentToken })
+                    assertTrue(requests(nextServer).all { it.bearer == b.agentToken })
+                } finally {
+                    releaseFeatureReplies.countDown()
+                }
             }
         }
     }
@@ -756,6 +798,176 @@ class NodeTargetBindingInstrumentedTest {
         }
     }
 
+    @Test
+    fun currentNodeFeatureFailuresStayDistinctFromAMissingDiagnosticsReport() {
+        val failure = AtomicReference<Reply?>(null)
+        TestHttpServer { request ->
+            if (request.route in featureRoutes) failure.get() ?: featureReply(request, "A", "IR")
+            else featureReply(request, "A", "IR")
+        }.use { server ->
+            val vm = model { _, _ -> FakeSession(server.port) }
+            onMain { vm.connect() }
+            await { hasFeatures(vm, "A", "IR") }
+            for ((status, reason) in listOf(
+                401 to "unauthorized",
+                403 to "forbidden",
+                404 to "route not supported",
+                409 to "setup pending: this instance has no configuration yet",
+                503 to "diagnostics service unavailable",
+            )) {
+                failure.set(Reply(status, """{"error":"$reason"}"""))
+                onMain { vm.refreshEngines(); vm.refreshDiagnostics(); vm.refreshGeo() }
+                val message = "HTTP $status: ${if (status == 401) "the Agent refused the token" else reason}"
+                await { vm.enginesError == message && vm.diagnosticsError == message && vm.geoError == message }
+                onMain {
+                    assertNull(vm.enginesCatalog)
+                    assertNull(vm.diagnostics)
+                    assertNull(vm.geo)
+                    vm.runDiagnostics()
+                }
+                await { !vm.diagnosticsBusy && vm.diagnosticsError?.contains(message) == true }
+                onMain {
+                    assertEquals(status >= 500, vm.diagnosticsError.orEmpty().contains("unconfirmed"))
+                    assertNull(vm.diagnostics)
+                    assertFalse(vm.log.any { it.contains("diagnostics ran:") })
+                }
+            }
+            failure.set(Reply(404, """{"error":"no diagnostics stored"}"""))
+            onMain { vm.refreshDiagnostics() }
+            await { vm.diagnosticsError == null && vm.log.any { it.contains("no diagnostics report stored") } }
+            onMain {
+                assertNull(vm.diagnostics)
+                assertFalse(vm.diagnosticsBusy)
+                vm.select(b.id)
+                assertFeaturesCleared(vm)
+            }
+        }
+    }
+
+    @Test
+    fun aLostDiagnosticsPostResponseIsUnconfirmedAndCannotKeepOldVerifiedEvidence() {
+        lateinit var server: TestHttpServer
+        server = TestHttpServer { request ->
+            when {
+                request.route == "/v1/diagnostics" && request.method == "POST" -> {
+                    // The full POST was received, but neither it nor a transparent retry can get
+                    // a reply. This is an uncertain host outcome, not a missing stored report.
+                    server.close()
+                    Reply(200, dropResponse = true)
+                }
+                request.route == "/v1/diagnostics" -> Reply(200, """{"engine":"A","tiers":[],"verified":true}""")
+                else -> featureReply(request, "A", "IR")
+            }
+        }
+        server.use {
+            val vm = model { _, _ -> FakeSession(server.port) }
+            onMain { vm.connect() }
+            await { vm.agent.report?.agent == "A" && hasFeatures(vm, "A", "IR") }
+            onMain {
+                assertTrue(vm.diagnostics?.isVerified == true)
+                vm.runDiagnostics()
+            }
+            await { !vm.diagnosticsBusy && vm.diagnosticsError?.contains("unconfirmed") == true }
+            onMain {
+                assertNull(vm.diagnostics)
+                assertTrue(vm.diagnosticsError.orEmpty().contains("agent did not answer on the forward"))
+                assertTrue(vm.log.any { it.contains("diagnostics outcome is unconfirmed") })
+                assertFalse(vm.log.any { it.contains("diagnostics ran:") })
+                vm.refreshEngines()
+                vm.refreshGeo()
+            }
+            await { vm.enginesError != null && vm.geoError != null }
+            onMain {
+                assertTrue(vm.enginesError.orEmpty().contains("agent did not answer on the forward"))
+                assertTrue(vm.geoError.orEmpty().contains("agent did not answer on the forward"))
+                assertNull(vm.enginesCatalog)
+                assertNull(vm.geo)
+            }
+            val post = requests(server).single { it.method == "POST" }
+            assertEquals("/v1/diagnostics", post.route)
+            assertEquals("{}", post.body)
+            assertEquals(a.agentToken, post.bearer)
+        }
+    }
+
+    @Test
+    fun anOlderVerifiedGetCannotReplaceANewerUnverifiedRunForTheSameConnection() {
+        assertOlderDiagnosticsReadCannotReplaceRunOutcome(runFails = false)
+    }
+
+    @Test
+    fun anOlderVerifiedGetCannotClearANewerRunFailureForTheSameConnection() {
+        assertOlderDiagnosticsReadCannotReplaceRunOutcome(runFails = true)
+    }
+
+    private fun assertOlderDiagnosticsReadCannotReplaceRunOutcome(runFails: Boolean) {
+        val readStarted = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val runStarted = CountDownLatch(1)
+        val releaseRun = CountDownLatch(1)
+        TestHttpServer { request ->
+            when {
+                request.route == "/v1/diagnostics" && request.method == "GET" -> {
+                    readStarted.countDown()
+                    assertTrue(releaseRead.await(10, TimeUnit.SECONDS))
+                    Reply(200, """{"engine":"old","at_unix":10,"tiers":[],"verified":true}""")
+                }
+                request.route == "/v1/diagnostics" && request.method == "POST" -> {
+                    runStarted.countDown()
+                    assertTrue(releaseRun.await(10, TimeUnit.SECONDS))
+                    if (runFails) Reply(503, """{"error":"diagnostics service unavailable"}""")
+                    else Reply(200, """{"engine":"new","at_unix":20,"tiers":[],"verified":false}""")
+                }
+                else -> featureReply(request, "A", "IR")
+            }
+        }.use { server ->
+            val live = FakeSession(server.port)
+            val vm = model { _, _ -> live }
+            try {
+                onMain { vm.connect() }
+                assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+                onMain { vm.runDiagnostics() }
+                assertTrue(runStarted.await(5, TimeUnit.SECONDS))
+                onMain {
+                    assertTrue(vm.diagnosticsBusy)
+                    vm.refreshDiagnostics()
+                    vm.refreshDiagnostics()
+                }
+                releaseRun.countDown()
+                await {
+                    !vm.diagnosticsBusy && (if (runFails) vm.diagnosticsError?.contains("unconfirmed") == true
+                    else vm.diagnostics?.atUnix == 20L)
+                }
+                releaseRead.countDown()
+                // Wait for the actual old HTTP result to reach the production ViewModel. An
+                // immediate assertion after releasing the socket would miss a late overwrite.
+                await { vm.log.any { it.contains("diagnostics read ignored:") } }
+                onMain {
+                    assertFalse(live.closed)
+                    assertEquals(a.id, vm.selectedId)
+                    assertEquals(ConnectionState.Phase.CONNECTED, vm.connection.phase)
+                    assertFalse(vm.diagnosticsBusy)
+                    if (runFails) {
+                        assertNull(vm.diagnostics)
+                        assertTrue(vm.diagnosticsError.orEmpty().contains("unconfirmed"))
+                        assertTrue(vm.diagnosticsError.orEmpty().contains("HTTP 503"))
+                    } else {
+                        assertEquals(20L, vm.diagnostics?.atUnix)
+                        assertEquals("new", vm.diagnostics?.engine)
+                        assertFalse(vm.diagnostics?.isVerified == true)
+                        assertNull(vm.diagnosticsError)
+                    }
+                }
+                val traffic = requests(server).filter { it.route == "/v1/diagnostics" }
+                assertEquals("reads requested during the run are not sent", 1, traffic.count { it.method == "GET" })
+                assertEquals(1, traffic.count { it.method == "POST" })
+            } finally {
+                releaseRead.countDown()
+                releaseRun.countDown()
+            }
+        }
+    }
+
     private val featureRoutes = setOf("/v1/engines", "/v1/diagnostics", "/v1/geo")
 
     private fun featureReply(request: ReceivedRequest, node: String, country: String): Reply = when (request.route) {
@@ -779,17 +991,35 @@ class NodeTargetBindingInstrumentedTest {
         assertNull(vm.diagnosticsError)
         assertFalse(vm.diagnosticsBusy)
         assertNull(vm.geo)
+        assertNull(vm.geoError)
     }
 
     private fun model(open: (ServerProfile, (String) -> Unit) -> SshSession): OperatorViewModel {
         lateinit var model: OperatorViewModel
         onMain {
-            model = OperatorViewModel(application, object : SshClient {
-                override fun connect(profile: ServerProfile, log: (String) -> Unit): SshSession = open(profile, log)
-            })
-            models.add(model)
+            val store = ViewModelStore()
+            model = ViewModelProvider(store, object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    require(modelClass == OperatorViewModel::class.java)
+                    return OperatorViewModel(application, object : SshClient {
+                        override fun connect(profile: ServerProfile, log: (String) -> Unit): SshSession = open(profile, log)
+                    }) as T
+                }
+            })[OperatorViewModel::class.java]
+            models.add(ModelFixture(model, store, requireNotNull(model.viewModelScope.coroutineContext[Job])))
         }
         return model
+    }
+
+    private fun clearModelsAndAwait(fixtures: List<ModelFixture>) {
+        onMain { fixtures.forEach { it.store.clear() } }
+        // Cancellation is not completion: HTTP IO may still be returning to Main. Wait from the
+        // instrumentation thread so those finalizers can run, before another test is admitted.
+        val drained = runBlocking {
+            withTimeoutOrNull(5_000) { fixtures.map { it.scope }.joinAll(); true } ?: false
+        }
+        assertTrue("cleared ViewModel scopes must finish before test teardown returns", drained)
     }
 
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync { action() }

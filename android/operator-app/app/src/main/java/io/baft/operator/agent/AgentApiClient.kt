@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -58,44 +59,38 @@ class AgentApiClient(
             ?: throw AgentApiException("the tunnel list is not the published document")
     }
 
-    /** `GET /v1/engines`: the discovered catalog. Null on failure is never a fake catalog. */
-    suspend fun engines(forwardedPort: Int, token: String): io.baft.operator.core.EnginesCatalog? = withContext(dispatcher) {
-        try {
-            val body = call(forwardedPort, "GET", "/v1/engines", token, null, timeoutMs)
-            io.baft.operator.core.EnginesJson.parse(body)
-        } catch (_: AgentApiException) {
-            null
-        }
+    /** `GET /v1/engines`: an authenticated catalog; unavailable routes and failures stay errors. */
+    suspend fun engines(forwardedPort: Int, token: String): io.baft.operator.core.EnginesCatalog = withContext(dispatcher) {
+        val body = call(forwardedPort, "GET", "/v1/engines", token, null, timeoutMs)
+        io.baft.operator.core.EnginesJson.parse(body)
+            ?: throw AgentApiException("the engine catalog is not the published document")
     }
 
-    /** `GET /v1/geo`: country only, never the address. Null on failure. */
-    suspend fun geo(forwardedPort: Int, token: String): io.baft.operator.core.GeoReport? = withContext(dispatcher) {
-        try {
-            val body = call(forwardedPort, "GET", "/v1/geo", token, null, timeoutMs)
-            io.baft.operator.core.GeoJson.parse(body)
-        } catch (_: AgentApiException) {
-            null
-        }
+    /** `GET /v1/geo`: country evidence can be unknown in a valid report; API failures stay errors. */
+    suspend fun geo(forwardedPort: Int, token: String): io.baft.operator.core.GeoReport = withContext(dispatcher) {
+        val body = call(forwardedPort, "GET", "/v1/geo", token, null, timeoutMs)
+        io.baft.operator.core.GeoJson.parse(body)
+            ?: throw AgentApiException("the geo report is not the published document")
     }
 
-    /** `GET /v1/diagnostics`: the stored report. Null when the Agent has none. */
+    /** `GET /v1/diagnostics`: only the v1 Agent's explicit absent-report response becomes null. */
     suspend fun diagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport? = withContext(dispatcher) {
         try {
             val body = call(forwardedPort, "GET", "/v1/diagnostics", token, null, timeoutMs)
             io.baft.operator.core.DiagnosticsJson.parse(body)
-        } catch (_: AgentApiException) {
-            null
+                ?: throw AgentApiException("the diagnostics report is not the published document")
+        } catch (error: AgentApiException) {
+            // Other 404 bodies can mean an unsupported route. Authentication, setup, transport and
+            // server failures must not tell the operator that the report simply has not been run.
+            if (error.httpCode == 404 && error.message == "no diagnostics stored") null else throw error
         }
     }
 
-    /** `POST /v1/diagnostics`: runs the tiers. Null when the Agent cannot run them. */
-    suspend fun runDiagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport? = withContext(dispatcher) {
-        try {
-            val body = call(forwardedPort, "POST", "/v1/diagnostics", token, "{}", actionTimeoutMs)
-            io.baft.operator.core.DiagnosticsJson.parse(body)
-        } catch (_: AgentApiException) {
-            null
-        }
+    /** `POST /v1/diagnostics`: only a valid returned report confirms the result of this run. */
+    suspend fun runDiagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport = withContext(dispatcher) {
+        val body = call(forwardedPort, "POST", "/v1/diagnostics", token, "{}", actionTimeoutMs)
+        io.baft.operator.core.DiagnosticsJson.parse(body)
+            ?: throw AgentApiException("the diagnostics report is not the published document")
     }
 
     suspend fun lifecycle(forwardedPort: Int, token: String, body: String): TunnelReceipt =
@@ -167,8 +162,8 @@ class AgentApiClient(
         } catch (_: Exception) {
             null
         } ?: return null
-        val error = root["error"]?.jsonPrimitive?.contentOrNull ?: return null
-        val detail = root["detail"]?.jsonPrimitive?.contentOrNull
+        val error = (root["error"] as? JsonPrimitive)?.contentOrNull ?: return null
+        val detail = (root["detail"] as? JsonPrimitive)?.contentOrNull
         return if (detail.isNullOrBlank()) error else "$error ($detail)"
     }
 }

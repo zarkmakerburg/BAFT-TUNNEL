@@ -1851,7 +1851,7 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
             GlassCard { Text(strings.working, style = MaterialTheme.typography.bodySmall) }
         }
         val report = vm.diagnostics
-        if (report == null && !vm.diagnosticsBusy) {
+        if (report == null && !vm.diagnosticsBusy && vm.diagnosticsError == null) {
             GlassCard { Text("No diagnostics report yet. Tap Run.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         report?.let { r ->

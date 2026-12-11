@@ -177,6 +177,8 @@ class OperatorViewModel @JvmOverloads constructor(
         private set
     var geo by mutableStateOf<GeoReport?>(null)
         private set
+    var geoError by mutableStateOf<String?>(null)
+        private set
     var agentCheck by mutableStateOf(AgentCheck.IDLE)
         private set
     var management by mutableStateOf(ManagementState())
@@ -191,6 +193,9 @@ class OperatorViewModel @JvmOverloads constructor(
     private var terminalJob: Job? = null
     private var installJob: Job? = null
     private var generation = 0L
+    // A run supersedes earlier stored-report reads within this connection. Old HTTP work still
+    // belongs to connectionWork and drains normally; only its permission to publish is retired.
+    private var diagnosticsSequence = 0L
     private var connectionWork = SupervisorJob(viewModelScope.coroutineContext[Job])
     private val hostWrites = mutableMapOf<Any, String>()
 
@@ -333,7 +338,9 @@ class OperatorViewModel @JvmOverloads constructor(
         diagnostics = null
         diagnosticsError = null
         diagnosticsBusy = false
+        diagnosticsSequence += 1
         geo = null
+        geoError = null
         agentCheck = AgentCheck.IDLE
         terminal = ""
         install = InstallFlow.disconnected()
@@ -570,18 +577,19 @@ class OperatorViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Reads the engine catalog from the Agent. Null means unknown, never a fake list. */
+    /** Reads the engine catalog from the Agent, preserving failures separately from evidence. */
     fun refreshEngines() {
         val context = liveContext() ?: return
         launchFor(context.target) {
             request(context) { agentApi.engines(context.port, context.profile.agentToken) }
                 .onSuccess { cat ->
                     enginesCatalog = cat
-                    enginesError = if (cat == null) "engine catalog is not the published document" else null
-                    addLog("engine catalog read: ${cat?.engines?.size ?: 0}")
+                    enginesError = null
+                    addLog("engine catalog read: ${cat.engines.size}")
                 }
                 .onFailure { error ->
-                    val message = Redaction.line(failureText(error))
+                    val message = Redaction.line(featureFailureText(error))
+                    enginesCatalog = null
                     enginesError = message
                     addLog("engine catalog failed: $message")
                 }
@@ -591,15 +599,23 @@ class OperatorViewModel @JvmOverloads constructor(
     /** Reads the diagnostics report the Agent stored. Null means none yet. */
     fun refreshDiagnostics() {
         val context = liveContext() ?: return
+        if (diagnosticsBusy) return
+        val sequence = ++diagnosticsSequence
         launchFor(context.target) {
-            request(context) { agentApi.diagnostics(context.port, context.profile.agentToken) }
+            val answer = request(context) { agentApi.diagnostics(context.port, context.profile.agentToken) }
+            if (sequence != diagnosticsSequence) {
+                addLog("diagnostics read ignored: a newer request owns the report")
+                return@launchFor
+            }
+            answer
                 .onSuccess { report ->
                     diagnostics = report
-                    diagnosticsError = if (report == null) "no diagnostics report yet" else null
-                    addLog("diagnostics read: ${report?.tiers?.size ?: 0} tiers")
+                    diagnosticsError = null
+                    addLog(if (report == null) "no diagnostics report stored" else "diagnostics read: ${report.tiers.size} tiers")
                 }
                 .onFailure { error ->
-                    val message = Redaction.line(failureText(error))
+                    val message = Redaction.line(featureFailureText(error))
+                    diagnostics = null
                     diagnosticsError = message
                     addLog("diagnostics read failed: $message")
                 }
@@ -610,18 +626,30 @@ class OperatorViewModel @JvmOverloads constructor(
     fun runDiagnostics() {
         val context = liveContext() ?: return
         if (diagnosticsBusy) return
+        val sequence = ++diagnosticsSequence
         diagnosticsBusy = true
+        diagnostics = null
+        diagnosticsError = null
         launchFor(context.target, write = "diagnostics run") {
-            request(context) { agentApi.runDiagnostics(context.port, context.profile.agentToken) }
+            val answer = request(context) { agentApi.runDiagnostics(context.port, context.profile.agentToken) }
+            if (sequence != diagnosticsSequence) return@launchFor
+            answer
                 .onSuccess { report ->
                     diagnostics = report
-                    diagnosticsError = if (report == null) "diagnostics did not return a report" else null
-                    addLog("diagnostics ran: verified=${report?.isVerified}")
+                    diagnosticsError = null
+                    addLog("diagnostics ran: verified=${report.isVerified}")
                 }
                 .onFailure { error ->
-                    val message = Redaction.line(failureText(error))
-                    diagnosticsError = message
-                    addLog("diagnostics run failed: $message")
+                    val message = Redaction.line(featureFailureText(error))
+                    val code = (error as? AgentApiException)?.httpCode
+                    val unconfirmed = code == null || code >= 500
+                    val outcome = if (unconfirmed) {
+                        "diagnostics outcome is unconfirmed; read the stored report before retrying: $message"
+                    } else {
+                        "diagnostics run refused: $message"
+                    }
+                    diagnosticsError = outcome
+                    addLog(outcome)
                 }
             diagnosticsBusy = false
         }
@@ -634,10 +662,13 @@ class OperatorViewModel @JvmOverloads constructor(
             request(context) { agentApi.geo(context.port, context.profile.agentToken) }
                 .onSuccess { report ->
                     geo = report
-                    addLog("geo read: local=${report?.local?.code}, peer=${report?.peer?.code}")
+                    geoError = null
+                    addLog("geo read: local=${report.local?.code}, peer=${report.peer?.code}")
                 }
                 .onFailure { error ->
-                    val message = Redaction.line(failureText(error))
+                    val message = Redaction.line(featureFailureText(error))
+                    geo = null
+                    geoError = message
                     addLog("geo read failed: $message")
                 }
         }
@@ -1477,6 +1508,12 @@ class OperatorViewModel @JvmOverloads constructor(
 
     private fun failureText(error: Throwable): String =
         (error as? AgentApiException)?.message ?: error.message ?: error.javaClass.simpleName
+
+    private fun featureFailureText(error: Throwable): String {
+        val code = (error as? AgentApiException)?.httpCode
+        val message = failureText(error)
+        return if (code == null) message else "HTTP $code: $message"
+    }
 
     private fun stamp(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
