@@ -2,7 +2,8 @@
 
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum OperationState {
     Accepted,
     Running,
@@ -31,6 +32,18 @@ impl Disposition {
 }
 
 impl OperationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Aborted => "aborted",
+            Self::Interrupted => "interrupted",
+            Self::Partial => "partial",
+        }
+    }
+
     pub fn parse(wire: &str) -> Option<Self> {
         Some(match wire {
             "accepted" => Self::Accepted,
@@ -64,12 +77,12 @@ pub fn valid_idempotency_key(key: &str) -> bool {
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct OperationBinding {
-    host_id: String,
-    idempotency_key: String,
-    target_instance: String,
-    command: String,
-    body_sha256: String,
-    expected_revision: String,
+    pub(super) host_id: String,
+    pub(super) idempotency_key: String,
+    pub(super) target_instance: String,
+    pub(super) command: String,
+    pub(super) body_sha256: String,
+    pub(super) expected_revision: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

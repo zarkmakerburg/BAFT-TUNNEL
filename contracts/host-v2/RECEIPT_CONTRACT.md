@@ -1,6 +1,6 @@
 # Proposed host-v2 per-host operation receipt — Task 1C.2
 
-**Test-first proposal; unavailable at runtime.** Depends on the operation primitives in
+**Proposed decoder; unavailable at runtime.** Depends on the operation primitives in
 [#767](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/767) at
 `0f2ba2f0ac22694934fededabfcf098216426c75`. Source: Android specification section 9, Linux/Android parity section 6,
 and Task 1 of #760. This slice covers only tunnel.prepare and tunnel.commit receipts
@@ -58,11 +58,13 @@ These status and field choices are proposed wire decisions, not runtime authorit
 
 ## TDD
 
-`receipt-cases.json` contains 59 shared cases (13 accepted projections,
-46 rejected), with JSON bodies stored as strings so malformed and duplicate
+`receipt-cases.json` contains 82 shared cases (13 accepted projections,
+69 rejected), with JSON bodies stored as strings so malformed and duplicate
 fields remain testable. Both languages load exactly the same bytes via the existing
-Gradle test-resource configuration. Test-only draft intentionally references absent
-receipt decoder/types; observe the compile-stage RED before implementing. Run
+Gradle test-resource configuration. The original 59 cases are unchanged. Compile-stage RED was observed in both
+languages before implementing the candidate decoder. Added negative cases cover
+nested sequences, escaped duplicate keys, numeric coercion and field presence.
+Behavioral GREEN remains unverified. Run
 `cargo test --locked host_operation_receipt::tests` and
 `./gradlew :app:testDebugUnitTest --tests 'io.baft.operator.core.HostOperationReceiptTest'`
 from android/operator-app. Prior Task 1C.1 fixtures and tests remain unchanged.

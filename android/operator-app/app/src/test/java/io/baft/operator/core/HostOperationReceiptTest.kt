@@ -42,7 +42,7 @@ class HostOperationReceiptTest {
         val corpus = Json.decodeFromString<Corpus>(stream.bufferedReader().use { it.readText() })
         assertEquals(2, corpus.version)
         assertEquals("proposed", corpus.availability)
-        assertEquals(59, corpus.cases.size)
+        assertEquals(82, corpus.cases.size)
         for (case in corpus.cases) {
             val actual = HostOperationReceiptDecoder.decode(
                 case.httpStatus,

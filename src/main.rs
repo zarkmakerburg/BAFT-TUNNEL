@@ -25,7 +25,7 @@ mod handshake;
 mod history_store;
 #[allow(dead_code)] // proposed v2 primitives; no live callers yet
 mod host_operation_contract;
-#[cfg(test)]
+#[allow(dead_code)] // proposed v2 receipt decoder; no live callers yet
 mod host_operation_receipt;
 mod integrity_probe;
 pub mod key_custody;
