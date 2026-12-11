@@ -132,11 +132,11 @@ impl ResumeHello {
             &self.old_client_nonce,
             &self.old_server_nonce,
         );
+        let listed: HashSet<u64> = self.streams.iter().map(|s| s.stream_id).collect();
         let owned = registry
-            .redeem(&token, &binding, new_session, now)
+            .redeem_selected(&token, &binding, new_session, now, Some(&listed))
             .map_err(WireError::Token)?
             .streams;
-        let listed: HashSet<u64> = self.streams.iter().map(|s| s.stream_id).collect();
         let owned_set: HashSet<u64> = owned.iter().copied().collect();
         let mut out = Redeemed::default();
         for pos in &self.streams {
@@ -148,7 +148,6 @@ impl ResumeHello {
         }
         for id in owned {
             if !listed.contains(&id) {
-                registry.unbind_stream(id);
                 out.orphaned.push(id);
             }
         }
