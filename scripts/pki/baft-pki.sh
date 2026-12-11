@@ -128,7 +128,9 @@ new_node() {
   validate_node_id "$node_id"
   mkdir -p "$node_dir"
   chmod 700 "$node_dir"
-  [[ ! -e "$node_dir/node.key" && ! -e "$node_dir/node.csr" ]] ||
+  # -e follows symlinks, so also reject dangling output links before invoking OpenSSL.
+  [[ ! -e "$node_dir/node.key" && ! -L "$node_dir/node.key" &&
+     ! -e "$node_dir/node.csr" && ! -L "$node_dir/node.csr" ]] ||
     die "node key or CSR already exists; refusing to overwrite"
   # SEC1 PEM is directly supported by rustls-ring. Older OpenSSL PKCS#8 output can omit
   # the public-key field required by ring; runtime also normalizes legacy PKCS#8 in memory.
