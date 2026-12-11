@@ -1,4 +1,109 @@
-//! Test-first contract for operation states and immutable request binding.
+//! Proposed host-v2 operation primitives. No ledger or execution authority.
+
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationState {
+    Accepted,
+    Running,
+    Succeeded,
+    Failed,
+    Aborted,
+    Interrupted,
+    Partial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition {
+    InProgress,
+    Terminal,
+    ReconciliationRequired,
+}
+
+impl Disposition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InProgress => "in_progress",
+            Self::Terminal => "terminal",
+            Self::ReconciliationRequired => "reconciliation_required",
+        }
+    }
+}
+
+impl OperationState {
+    pub fn parse(wire: &str) -> Option<Self> {
+        Some(match wire {
+            "accepted" => Self::Accepted,
+            "running" => Self::Running,
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "aborted" => Self::Aborted,
+            "interrupted" => Self::Interrupted,
+            "partial" => Self::Partial,
+            _ => return None,
+        })
+    }
+
+    pub fn disposition(self) -> Disposition {
+        match self {
+            Self::Accepted | Self::Running => Disposition::InProgress,
+            Self::Succeeded | Self::Failed | Self::Aborted => Disposition::Terminal,
+            Self::Interrupted | Self::Partial => Disposition::ReconciliationRequired,
+        }
+    }
+}
+
+pub fn valid_idempotency_key(key: &str) -> bool {
+    (8..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Proposed wire binding; callers must independently validate all fields before comparison.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OperationBinding {
+    host_id: String,
+    idempotency_key: String,
+    target_instance: String,
+    command: String,
+    body_sha256: String,
+    expected_revision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingComparison {
+    SameRequest,
+    Conflict,
+    DifferentKey,
+    DifferentHost,
+}
+
+impl BindingComparison {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SameRequest => "same_request",
+            Self::Conflict => "conflict",
+            Self::DifferentKey => "different_key",
+            Self::DifferentHost => "different_host",
+        }
+    }
+}
+
+/// Pure comparison of validated bindings, never permission to execute or replay.
+pub fn compare_binding(existing: &OperationBinding, incoming: &OperationBinding) -> BindingComparison {
+    if existing.host_id != incoming.host_id {
+        BindingComparison::DifferentHost
+    } else if existing.idempotency_key != incoming.idempotency_key {
+        BindingComparison::DifferentKey
+    } else if existing == incoming {
+        BindingComparison::SameRequest
+    } else {
+        BindingComparison::Conflict
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{OperationBinding, OperationState, compare_binding, valid_idempotency_key};
@@ -35,10 +140,9 @@ mod tests {
     }
 
     fn corpus() -> Corpus {
-        let corpus: Corpus = serde_json::from_str(include_str!(
-            "../contracts/host-v2/operation-cases.json"
-        ))
-        .expect("shared operation fixture must parse");
+        let corpus: Corpus =
+            serde_json::from_str(include_str!("../contracts/host-v2/operation-cases.json"))
+                .expect("shared operation fixture must parse");
         assert_eq!(corpus.contract_version, 2);
         assert_eq!(corpus.availability, "proposed");
         corpus

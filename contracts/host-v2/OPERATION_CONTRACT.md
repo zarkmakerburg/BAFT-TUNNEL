@@ -1,6 +1,6 @@
 # Proposed host-v2 operation primitives — Task 1C.1
 
-Status: **test-first proposal, unavailable at runtime**. This bounded slice of Task 1 in
+Status: **proposed primitives, unavailable at runtime**. This bounded slice of Task 1 in
 [PR #760](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/760) defines state vocabulary,
 idempotency key grammar and immutable request binding. It is not a complete HostOperation
 receipt schema or a durable execution ledger. No Agent route, helper, storage format, or v1
@@ -53,6 +53,7 @@ role is never authority; the future backend must calculate and validate independ
 The exact same bytes are loaded by the Rust and Android JVM tests.
 Run `cargo test --locked host_operation_contract::tests` and
 `./gradlew :app:testDebugUnitTest --tests 'io.baft.operator.core.HostOperationContractTest'`
-(from android/operator-app). The initial tests deliberately reference absent typed models
-and functions; the intended compile-stage RED must be observed before implementing them.
-No successful behavioral execution or readiness is claimed. No dependency or CI policy changes.
+(from android/operator-app). The initial tests deliberately referenced absent typed models and functions. Compile-stage
+RED was observed in both languages on the initial draft commit. The candidate implements
+pure classification and comparison, not validation of the full binding. Behavioral GREEN
+and runtime readiness remain unverified. No dependency or CI policy changes.
