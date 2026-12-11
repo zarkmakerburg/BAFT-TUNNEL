@@ -27,6 +27,15 @@ data class ServerProfile(
     val agentToken: String = "",
     /** 0 asks the OS for a free loopback port. The forwarded target is always 127.0.0.1:18080. */
     val localForwardPort: Int = 0,
+    /**
+     * The country the operator chose for this server, or empty for automatic detection.
+     * Detection (`GET /v1/geo`, an offline database on the server) fills the flag when this is
+     * empty; a value here always wins and can be corrected at any time. Old profiles decode
+     * with the default, so an upgraded file keeps working.
+     */
+    val countryOverride: String = "",
+    /** Optional tags the operator writes on a node, kept with the profile on this device. */
+    val tags: List<String> = emptyList(),
 ) {
     val usesKey: Boolean get() = privateKeyPem.isNotBlank()
 

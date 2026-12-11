@@ -26,6 +26,7 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -83,6 +84,7 @@ class NodeTargetBindingInstrumentedTest {
                 assertNull(vm.agent.report)
                 assertNull(vm.agent.fetchedAt)
                 assertTrue(vm.tunnels.tunnels.isEmpty())
+                assertFeaturesCleared(vm)
                 assertNull(vm.pendingTrust)
                 assertEquals("", vm.terminal)
                 vm.tunnelAction(LifecycleAction.START)
@@ -183,10 +185,12 @@ class NodeTargetBindingInstrumentedTest {
     fun anOldStatusResponseCannotBecomeTheNewNodesStatus() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
-        TestHttpServer {
-            started.countDown()
-            assertTrue(release.await(10, TimeUnit.SECONDS))
-            Reply(200, """{"agent":"A-late"}""")
+        TestHttpServer { request ->
+            if (request.route == "/v1/status") {
+                started.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                Reply(200, """{"agent":"A-late"}""")
+            } else featureReply(request, "A", "IR")
         }.use { oldServer ->
             TestHttpServer { Reply(200, """{"agent":"B"}""") }.use { newServer ->
                 val old = FakeSession(oldServer.port)
@@ -230,7 +234,7 @@ class NodeTargetBindingInstrumentedTest {
         val nextOpens = AtomicInteger()
         TestHttpServer { request ->
             if (request.bearer == a.agentToken) {
-                started.countDown()
+                if (request.route == "/v1/status") started.countDown()
                 assertTrue(release.await(10, TimeUnit.SECONDS))
                 Reply(200, """{"agent":"old-A"}""")
             } else Reply(200, """{"agent":"B"}""")
@@ -272,7 +276,16 @@ class NodeTargetBindingInstrumentedTest {
                     assertEquals(b.id, replacement.selectedId)
                     assertEquals(1, nextOpens.get())
                 }
-                assertEquals(listOf(a.agentToken, b.agentToken), requests(server).map { it.bearer })
+                val traffic = requests(server)
+                assertEquals(
+                    listOf(a.agentToken, b.agentToken),
+                    traffic.filter { it.route == "/v1/status" }.map { it.bearer },
+                )
+                assertTrue(
+                    "initial feature reads also finish before the port changes owners",
+                    traffic.indexOfLast { it.bearer == a.agentToken } <
+                        traffic.indexOfFirst { it.bearer == b.agentToken },
+                )
             } finally {
                 release.countDown()
                 onMain { previousStore.clear() }
@@ -342,6 +355,28 @@ class NodeTargetBindingInstrumentedTest {
                 release.countDown()
             }
         }
+    }
+
+    @Test
+    fun selectingAnotherNodeDiscardsPendingTrustWithoutPinningEitherNode() {
+        val opens = AtomicInteger()
+        val vm = model { _, _ ->
+            opens.incrementAndGet()
+            throw HostKeyNotPinned("SHA256:node-a-only")
+        }
+        onMain { vm.connect() }
+        await { vm.pendingTrust != null }
+        onMain {
+            assertEquals(a.id, vm.pendingTrust?.profileId)
+            vm.select(b.id)
+            assertNull(vm.pendingTrust)
+            vm.trustHostKey()
+            assertEquals(b.id, vm.selectedId)
+            assertTrue(vm.profiles.all { it.hostKeyPin == null })
+            assertEquals(ConnectionState(), vm.connection)
+        }
+        assertEquals("dismissed trust cannot initiate a second connection", 1, opens.get())
+        assertTrue(ProfileRepository(application).load().all { it.hostKeyPin == null })
     }
 
     @Test
@@ -465,6 +500,285 @@ class NodeTargetBindingInstrumentedTest {
         } finally {
             directory.delete()
         }
+    }
+
+    @Test
+    fun connectingLoadsTheNewReportsAndSelectingAnotherNodeClearsThem() {
+        TestHttpServer { featureReply(it, "A", "IR") }.use { oldServer ->
+            TestHttpServer { featureReply(it, "B", "DE") }.use { newServer ->
+                val old = FakeSession(oldServer.port)
+                val vm = model { profile, _ -> if (profile.id == a.id) old else FakeSession(newServer.port) }
+                onMain { vm.connect() }
+                await { vm.agent.report?.agent == "A" && hasFeatures(vm, "A", "IR") }
+                onMain {
+                    vm.select(b.id)
+                    assertFeaturesCleared(vm)
+                    vm.refreshEngines()
+                    vm.refreshDiagnostics()
+                    vm.refreshGeo()
+                    vm.runDiagnostics()
+                }
+                assertTrue(old.closed)
+                assertEquals("a disconnected selection cannot start feature work", 4, requests(oldServer).size)
+                onMain { vm.connect() }
+                await { vm.agent.report?.agent == "B" && hasFeatures(vm, "B", "DE") }
+                for ((server, profile) in listOf(oldServer to a, newServer to b)) {
+                    val traffic = requests(server)
+                    assertEquals(setOf("/v1/status", "/v1/engines", "/v1/diagnostics", "/v1/geo"), traffic.map { it.route }.toSet())
+                    assertTrue(traffic.all { it.method == "GET" && it.bearer == profile.agentToken })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun delayedFeatureReadsCannotBecomeTheNextSelectedNodesEvidence() {
+        assertDelayedFeatureReadsAreDiscarded(editIdentity = false)
+    }
+
+    @Test
+    fun delayedFeatureReadFailuresCannotLeakAfterASameIdEndpointEdit() {
+        assertDelayedFeatureReadsAreDiscarded(editIdentity = true)
+    }
+
+    private fun assertDelayedFeatureReadsAreDiscarded(editIdentity: Boolean) {
+        val started = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val nextProfile = if (editIdentity) a.copy(host = "192.0.2.99") else b
+        TestHttpServer { request ->
+            if (request.route in featureRoutes) {
+                started.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                if (editIdentity) Reply(503, """{"error":"old endpoint unavailable"}""")
+                else featureReply(request, "A-late", "IR")
+            } else featureReply(request, "A", "IR")
+        }.use { oldServer ->
+            TestHttpServer { featureReply(it, "B", "DE") }.use { newServer ->
+                val old = FakeSession(oldServer.port)
+                val nextOpens = AtomicInteger()
+                val vm = model { profile, _ ->
+                    if (profile.host == a.host) old else {
+                        nextOpens.incrementAndGet()
+                        FakeSession(newServer.port)
+                    }
+                }
+                try {
+                    onMain { vm.connect() }
+                    assertTrue("all three initial feature reads started", started.await(5, TimeUnit.SECONDS))
+                    onMain {
+                        if (editIdentity) assertTrue(vm.saveProfile(nextProfile).isEmpty())
+                        else vm.select(nextProfile.id)
+                        assertFeaturesCleared(vm)
+                        vm.connect()
+                    }
+                    instrumentation.waitForIdleSync()
+                    assertEquals("the old feature HTTP workers still own the forward", 0, nextOpens.get())
+                    release.countDown()
+                    await { hasFeatures(vm, "B", "DE") }
+                    onMain {
+                        assertTrue(old.closed)
+                        assertEquals(nextProfile.id, vm.selectedId)
+                        assertNull(vm.enginesError)
+                        assertNull(vm.diagnosticsError)
+                    }
+                    assertTrue(requests(oldServer).all { it.bearer == a.agentToken })
+                    assertTrue(requests(newServer).all { it.bearer == nextProfile.agentToken })
+                } finally {
+                    release.countDown()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun deletingANodeDuringDiagnosticsKeepsTheLateWriteOutOfTheNextNode() {
+        assertInterruptedDiagnosticsWriteIsDiscarded(removeProfile = true)
+    }
+
+    @Test
+    fun reconnectingTheSameNodeDiscardsThePreviousGenerationsDiagnosticsWrite() {
+        assertInterruptedDiagnosticsWriteIsDiscarded(removeProfile = false)
+    }
+
+    private fun assertInterruptedDiagnosticsWriteIsDiscarded(removeProfile: Boolean) {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        TestHttpServer { request ->
+            if (request.route == "/v1/diagnostics" && request.method == "POST") {
+                started.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                featureReply(request, "A-late", "IR")
+            } else featureReply(request, "A", "IR")
+        }.use { oldServer ->
+            TestHttpServer { request ->
+                featureReply(request, if (request.method == "POST") "B-run" else "B", "DE")
+            }.use { newServer ->
+                val old = FakeSession(oldServer.port)
+                val opens = AtomicInteger()
+                val vm = model { _, _ ->
+                    if (opens.getAndIncrement() == 0) old else FakeSession(newServer.port)
+                }
+                try {
+                    onMain { vm.connect() }
+                    await { hasFeatures(vm, "A", "IR") }
+                    onMain { vm.runDiagnostics() }
+                    assertTrue(started.await(5, TimeUnit.SECONDS))
+                    onMain {
+                        assertTrue(vm.diagnosticsBusy)
+                        if (removeProfile) vm.deleteProfile(a.id) else vm.disconnect()
+                        assertFeaturesCleared(vm)
+                        assertTrue(vm.log.any { it.contains("diagnostics run") && it.contains("outcome is unknown") })
+                        vm.connect()
+                    }
+                    instrumentation.waitForIdleSync()
+                    assertEquals("reconnection waits for the outstanding diagnostics POST", 1, opens.get())
+                    release.countDown()
+                    await { hasFeatures(vm, "B", "DE") }
+                    onMain {
+                        assertTrue(old.closed)
+                        assertFalse(vm.diagnosticsBusy)
+                        assertNull(vm.diagnosticsError)
+                        assertEquals(if (removeProfile) b.id else a.id, vm.selectedId)
+                        vm.runDiagnostics()
+                    }
+                    await { vm.diagnostics?.engine == "B-run" && !vm.diagnosticsBusy }
+                    val oldWrite = requests(oldServer).single { it.method == "POST" }
+                    val newWrite = requests(newServer).single { it.method == "POST" }
+                    assertEquals("/v1/diagnostics", oldWrite.route)
+                    assertEquals("{}", oldWrite.body)
+                    assertEquals(a.agentToken, oldWrite.bearer)
+                    assertEquals(if (removeProfile) b.agentToken else a.agentToken, newWrite.bearer)
+                } finally {
+                    release.countDown()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aSameNodeCredentialEditKeepsCapturedTokensAndUsesTheNewTokenForLaterWork() {
+        val started = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val hold = AtomicBoolean(false)
+        val edited = a.copy(password = "new-ssh-password", agentToken = "new-agent-token-for-a")
+        TestHttpServer { request ->
+            val delayed = hold.get() && request.route in featureRoutes
+            if (delayed) {
+                started.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+            }
+            if (request.bearer == edited.agentToken) featureReply(request, "new-credential", "DE")
+            else featureReply(request, if (delayed) "old-credential" else "initial", "IR")
+        }.use { server ->
+            val live = FakeSession(server.port)
+            val vm = model { _, _ -> live }
+            try {
+                onMain { vm.connect() }
+                await { hasFeatures(vm, "initial", "IR") }
+                hold.set(true)
+                onMain {
+                    vm.refreshEngines()
+                    vm.refreshDiagnostics()
+                    vm.refreshGeo()
+                }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                onMain {
+                    assertTrue(vm.saveProfile(edited).isEmpty())
+                    assertFalse("credentials do not replace the live node identity", live.closed)
+                }
+                assertTrue("already admitted requests retain their token", requests(server).all { it.bearer == a.agentToken })
+                release.countDown()
+                await { hasFeatures(vm, "old-credential", "IR") }
+                hold.set(false)
+                onMain {
+                    vm.refreshEngines()
+                    vm.refreshDiagnostics()
+                    vm.refreshGeo()
+                    vm.runDiagnostics()
+                }
+                await { hasFeatures(vm, "new-credential", "DE") && !vm.diagnosticsBusy }
+                val newTraffic = requests(server).filter { it.bearer == edited.agentToken }
+                assertEquals(4, newTraffic.size)
+                assertEquals(featureRoutes, newTraffic.map { it.route }.toSet())
+                assertEquals(1, newTraffic.count { it.method == "POST" })
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun savingTheInstallerTokenPreservesSameNodeMetadataEditedDuringInstallation() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val token = "installer-token-for-node-a"
+        val edited = a.copy(name = "Renamed A", password = "new-ssh-password", countryOverride = "DE", tags = listOf("edge", "primary"))
+        TestHttpServer { featureReply(it, "A", "IR") }.use { server ->
+            val live = FakeSession(server.port) { command ->
+                when (command) {
+                    AgentInstaller.installCommand("metadata") -> {
+                        started.countDown()
+                        assertTrue(release.await(10, TimeUnit.SECONDS))
+                        ExecResult(0, "installation finished", "", false)
+                    }
+                    AgentInstaller.readTokenCommand() -> ExecResult(0, "$token\n", "", false)
+                    AgentInstaller.probeCommand("metadata") -> ExecResult(0, "0\nactive\nloaded\nbaft-token=present\n", "", false)
+                    else -> error("unexpected SSH command")
+                }
+            }
+            val vm = model { _, _ -> live }
+            try {
+                onMain { vm.connect() }
+                await { hasFeatures(vm, "A", "IR") }
+                onMain { vm.setInstallInstance("metadata"); vm.requestInstall(); vm.confirmInstall() }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                onMain {
+                    assertTrue(vm.saveProfile(edited).isEmpty())
+                    assertFalse(live.closed)
+                }
+                release.countDown()
+                await { vm.install.stage == InstallStage.INSTALLED }
+                val expected = edited.copy(agentToken = token)
+                onMain {
+                    assertEquals(expected, vm.selected)
+                    assertFalse(vm.log.any { it.contains(token) || it.contains(edited.password.orEmpty()) })
+                }
+                assertEquals(expected, ProfileRepository(application).load().single { it.id == a.id })
+                assertEquals(b, ProfileRepository(application).load().single { it.id == b.id })
+                assertEquals(token, requests(server).last { it.route == "/v1/status" }.bearer)
+                assertEquals(
+                    listOf(AgentInstaller.installCommand("metadata"), AgentInstaller.readTokenCommand(), AgentInstaller.probeCommand("metadata")),
+                    live.commands.toList(),
+                )
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    private val featureRoutes = setOf("/v1/engines", "/v1/diagnostics", "/v1/geo")
+
+    private fun featureReply(request: ReceivedRequest, node: String, country: String): Reply = when (request.route) {
+        "/v1/status" -> Reply(200, """{"agent":"$node"}""")
+        "/v1/engines" -> Reply(200, """{"agent_version":"$node","engines":[{"id":"tcp-tls","status":"stable"}]}""")
+        "/v1/diagnostics" -> Reply(200, """{"engine":"$node","tiers":[{"id":"agent","result":"unknown"}],"verified":false}""")
+        "/v1/geo" -> Reply(200, """{"local":{"country":"$country","source":"fixture"},"attribution":"$node"}""")
+        "/v1/health" -> Reply(200, """{"ok":true}""")
+        "/v1/host/tunnels" -> Reply(200, """{"tunnels":[],"total":0}""")
+        else -> Reply(404, """{"error":"not found"}""")
+    }
+
+    private fun hasFeatures(vm: OperatorViewModel, node: String, country: String): Boolean =
+        vm.enginesCatalog?.agentVersion == node && vm.diagnostics?.engine == node &&
+            vm.geo?.local?.code == country && vm.geo?.attribution == node
+
+    private fun assertFeaturesCleared(vm: OperatorViewModel) {
+        assertNull(vm.enginesCatalog)
+        assertNull(vm.enginesError)
+        assertNull(vm.diagnostics)
+        assertNull(vm.diagnosticsError)
+        assertFalse(vm.diagnosticsBusy)
+        assertNull(vm.geo)
     }
 
     private fun model(open: (ServerProfile, (String) -> Unit) -> SshSession): OperatorViewModel {

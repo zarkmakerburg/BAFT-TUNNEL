@@ -17,7 +17,10 @@ import io.baft.operator.core.AgentStatusReport
 import io.baft.operator.core.InstallGuide
 import io.baft.operator.core.AuthRules
 import io.baft.operator.core.FleetList
+import io.baft.operator.core.DiagnosticsReport
+import io.baft.operator.core.EnginesCatalog
 import io.baft.operator.core.FieldError
+import io.baft.operator.core.GeoReport
 import io.baft.operator.core.HostKeyPin
 import io.baft.operator.core.HostTunnel
 import io.baft.operator.core.LifecycleAction
@@ -161,6 +164,18 @@ class OperatorViewModel @JvmOverloads constructor(
     var busy by mutableStateOf(false)
         private set
     var tunnels by mutableStateOf(TunnelsState())
+        private set
+    var enginesCatalog by mutableStateOf<EnginesCatalog?>(null)
+        private set
+    var enginesError by mutableStateOf<String?>(null)
+        private set
+    var diagnostics by mutableStateOf<DiagnosticsReport?>(null)
+        private set
+    var diagnosticsError by mutableStateOf<String?>(null)
+        private set
+    var diagnosticsBusy by mutableStateOf(false)
+        private set
+    var geo by mutableStateOf<GeoReport?>(null)
         private set
     var agentCheck by mutableStateOf(AgentCheck.IDLE)
         private set
@@ -313,6 +328,12 @@ class OperatorViewModel @JvmOverloads constructor(
         connection = ConnectionState()
         agent = AgentSnapshot()
         tunnels = TunnelsState()
+        enginesCatalog = null
+        enginesError = null
+        diagnostics = null
+        diagnosticsError = null
+        diagnosticsBusy = false
+        geo = null
         agentCheck = AgentCheck.IDLE
         terminal = ""
         install = InstallFlow.disconnected()
@@ -456,6 +477,9 @@ class OperatorViewModel @JvmOverloads constructor(
                     )
                     addLog("connected; Agent forward on 127.0.0.1:${connected.localForwardPort}")
                     refreshAgent()
+                    refreshEngines()
+                    refreshDiagnostics()
+                    refreshGeo()
                     if (storedSessionActive) refreshSession()
                 }.onFailure { error ->
                     if (error is HostKeyNotPinned) {
@@ -542,6 +566,79 @@ class OperatorViewModel @JvmOverloads constructor(
                     val message = Redaction.line(failureText(error))
                     tunnels = tunnels.copy(loading = false, error = message)
                     addLog("tunnel list failed: $message")
+                }
+        }
+    }
+
+    /** Reads the engine catalog from the Agent. Null means unknown, never a fake list. */
+    fun refreshEngines() {
+        val context = liveContext() ?: return
+        launchFor(context.target) {
+            request(context) { agentApi.engines(context.port, context.profile.agentToken) }
+                .onSuccess { cat ->
+                    enginesCatalog = cat
+                    enginesError = if (cat == null) "engine catalog is not the published document" else null
+                    addLog("engine catalog read: ${cat?.engines?.size ?: 0}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(failureText(error))
+                    enginesError = message
+                    addLog("engine catalog failed: $message")
+                }
+        }
+    }
+
+    /** Reads the diagnostics report the Agent stored. Null means none yet. */
+    fun refreshDiagnostics() {
+        val context = liveContext() ?: return
+        launchFor(context.target) {
+            request(context) { agentApi.diagnostics(context.port, context.profile.agentToken) }
+                .onSuccess { report ->
+                    diagnostics = report
+                    diagnosticsError = if (report == null) "no diagnostics report yet" else null
+                    addLog("diagnostics read: ${report?.tiers?.size ?: 0} tiers")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(failureText(error))
+                    diagnosticsError = message
+                    addLog("diagnostics read failed: $message")
+                }
+        }
+    }
+
+    /** Runs every diagnostics tier on the Agent. A command finishing is not a pass; the report says. */
+    fun runDiagnostics() {
+        val context = liveContext() ?: return
+        if (diagnosticsBusy) return
+        diagnosticsBusy = true
+        launchFor(context.target, write = "diagnostics run") {
+            request(context) { agentApi.runDiagnostics(context.port, context.profile.agentToken) }
+                .onSuccess { report ->
+                    diagnostics = report
+                    diagnosticsError = if (report == null) "diagnostics did not return a report" else null
+                    addLog("diagnostics ran: verified=${report?.isVerified}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(failureText(error))
+                    diagnosticsError = message
+                    addLog("diagnostics run failed: $message")
+                }
+            diagnosticsBusy = false
+        }
+    }
+
+    /** Reads the country of the local and peer node. Country only, never the address. */
+    fun refreshGeo() {
+        val context = liveContext() ?: return
+        launchFor(context.target) {
+            request(context) { agentApi.geo(context.port, context.profile.agentToken) }
+                .onSuccess { report ->
+                    geo = report
+                    addLog("geo read: local=${report?.local?.code}, peer=${report?.peer?.code}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(failureText(error))
+                    addLog("geo read failed: $message")
                 }
         }
     }

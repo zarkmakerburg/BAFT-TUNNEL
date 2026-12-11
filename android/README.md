@@ -1,17 +1,13 @@
 # BAFT-TUNNEL operator app (Android)
 
-Status: **first development slice**. There is no release, no published APK and no emulator or
-real-device run yet. Every claim below is either a file in this tree or a command that ran in the
-workspace on 2026-12-09; nothing else is claimed.
+Status: **development**. The screen and security descriptions below describe the current source;
+the dated workspace results at the end are historical evidence, not results for the current head.
+The Android and hosted-emulator workflows provide commit-specific build and test evidence.
+Physical-device and real-host SSH acceptance remain separate gates.
 
-Architecture decision record: [ADR-0059](../docs/ADR-0059-android-multiserver-operator-app.md)
-(PR #728, still a draft). PR #728 owns that file and carries the 2026-12-09 first-connect and
-password sign-in update; this branch does not add a second copy. The A0 library gate is
+Architecture background: [PR #728](https://github.com/zarkmakerburg/BAFT-TUNNEL/pull/728).
+The A0 library gate is
 [PR #731](../lab/android-a0/ssh-library-gate/).
-
-The glass UI, first-connect fingerprint confirmation and password sign-in are on branch
-`android/glass-ui-first-connect-confirm`, based on the PR #732 head `73ebab3`. Nothing is merged
-or published.
 
 ## A0 decision — accepted by the owner on 2026-12-09
 
@@ -59,7 +55,7 @@ arrive in API 26), not from a device result. Gate A3 below decides it.
 
 ## What this slice does
 
-The app opens on a sign-in screen, then uses a bottom bar of five tabs. Surfaces are translucent
+The app opens on a sign-in screen, then uses a bottom bar of six tabs. Surfaces are translucent
 "liquid glass" cards over a slowly moving gradient. The theme is light, dark or system, the language
 is English or Persian, both can be changed in Settings, and both are remembered on the device.
 Persian also switches the layout to right-to-left.
@@ -73,17 +69,32 @@ Persian also switches the layout to right-to-left.
 | Terminal | real SSH shell channel over the session; resize is wired but unproven on a device |
 | Logs | redacted in-app log; "Copy" puts the whole list on the clipboard and the text can be selected |
 | Settings | theme (system/light/dark), language (English/Persian), fixed Agent endpoint, delete all local data |
-| Install BAFT | the signed install line and the token line, each with Copy; a pasted Agent token; one check of `/v1/health` then `/v1/status` |
+| Install BAFT | check the selected SSH target; explicitly confirm the signed installer; read and seal its Agent token; verify `/v1/health` then authenticated `/v1/status`; manual commands and token entry remain available |
 | Tunnels | the host list from `/v1/host/tunnels`; start, stop and restart, peer-address edit and remove for the instance the Agent controls |
+| Management | operator sign-in, renewal and logout; operations, Fleet and account/security screens |
+| Engines | the selected Agent's discovered catalog, reached from Settings; maturity and guided availability come from that document |
+| Diagnostics | the selected Agent's stored report and explicit Run action, reached from Settings |
+
+After connecting, the app reads status, engines, diagnostics and country data for that node. Missing
+feature documents remain unknown; a country result does not establish reachability. Selecting or
+removing a node, editing its SSH endpoint/user/pin or forward port, and reconnecting clear that
+connection's evidence. Old HTTP and SSH workers drain before a replacement connection may open.
+Late feature reads and diagnostics results cannot populate the replacement node's state; an
+interrupted diagnostics write is logged as having an unknown host outcome.
+
+Display names, metadata and credentials can be edited without replacing the same live node.
+Already admitted requests retain their captured credentials; later requests use the saved values.
+Saving an installer token preserves the latest name, country override and tags for its original
+node. This is a single active connection, not independent runtimes for all saved nodes.
 
 Layer by layer:
 
 - `core/` — pure Kotlin, no Android import, covered by JVM unit tests: profile model and codec,
   validation, host key pin parsing and matching, loopback forward plan, redaction, Agent status
   parser.
-- `data/` — `KeystoreCipher` (AES-256-GCM in the Android Keystore) and `ProfileRepository`
-  (one sealed file in the app's private directory; cloud backup and device transfer exclude it).
-- `ssh/` — `JschSshClient`: pinned host key, `publickey` only, one loopback forward to
+- `data/` — `KeystoreCipher` (AES-256-GCM in the Android Keystore), `ProfileRepository`
+  and node-bound `SessionStore`; cloud backup and device transfer exclude these secrets.
+- `ssh/` — `JschSshClient`: pinned host key, password and/or public-key authentication, one loopback forward to
   `127.0.0.1:18080`, shell channel.
 - `agent/` — `AgentApiClient`: `GET /v1/status` on the forwarded loopback port with the bearer
   token.
@@ -107,10 +118,9 @@ Layer by layer:
   (`LocalForwardPlan`); another target port is refused.
 - Password, private key, passphrase and Agent token live only in the Keystore-sealed file.
   `ServerProfile` `toString` prints `<redacted>` for them.
-- The app never runs the installer and never asks for a root password. The Install screen only shows
-  the signed `scripts/quick-install.sh` line for a checked instance name; the server administrator
-  runs it. No install is claimed until the Agent answers.
-- The Agent token is pasted by the operator and sealed like the password. A refused token is shown
+- The Install screen can run the signed installer over the approved SSH session after explicit
+  confirmation, using a checked instance name. No install is claimed until the Agent answers.
+- The Agent token is read after installation or pasted by the operator and sealed like the password. A refused token is shown
   as a refused token, never as an uninstalled Agent, and the token never reaches a log line.
 - Start, stop, restart, peer edit and remove send `"confirm": true` only after an in-app
   confirmation, one action at a time, each with a fresh idempotency key. Remove also needs the
@@ -122,18 +132,17 @@ Layer by layer:
 
 ## Not implemented — do not claim these
 
-Install, uninstall, update, tunnel create (the setup plan and apply flow with a peer bundle), service
-control beyond start, stop and restart, Agent token acquisition (the token is pasted by the operator
-today), fleet control, SFTP, background service, biometric unlock, release signing and any published
-artifact. A visual check of the new screens on a device
-or emulator is not done: there is no emulator on the build VM.
+Uninstall, update, tunnel create (the setup plan and apply flow with a peer bundle), service
+control beyond start, stop and restart, fleet enrollment/control, SFTP, background service,
+biometric unlock, release signing and any published artifact. Emulator tests do not establish
+physical-device behavior or a real-host SSH result.
 
 ## Gates
 
 | gate | what it is | state |
 |---|---|---|
-| A1 | `.github/workflows/android.yml` job `android`: pinned Gradle 8.11.1 (wrapper checksum), pinned SDK, build, unit tests, lint, instrumented-test compile | the same commands pass locally; the workflow has not run yet |
-| A2 | job `instrumented` on a self-hosted runner labelled `android-device`: `connectedDebugAndroidTest` on an emulator **and** on at least one real device | not run; the job exists and the test is written |
+| A1 | `.github/workflows/android.yml` job `android`: pinned Gradle 8.11.1 (wrapper checksum), pinned SDK, build, unit tests, lint, instrumented-test compile | verify the workflow result for the exact head; the dated local results below are historical |
+| A2 | hosted `.github/workflows/android-emulator.yml` plus job `instrumented` on a self-hosted runner labelled `android-device` | emulator and physical-device evidence are distinct; a hosted pass does not close the device/real-SSH gate |
 | A3 | minimum API level, decided from A2 results | open; 26 is provisional |
 
 `android` is path-filtered and is **not** one of the three required checks for `main`

@@ -128,6 +128,13 @@ data class FleetNode(
     val version: String? = null,
     val update: String? = null,
     val instances: List<FleetInstance> = emptyList(),
+    // Forward-compatible fields for the Node onboarding/pairing slice (ADR-0051).
+    // The Agent does not publish them yet; they stay null (unknown) until it does.
+    @SerialName("display_name") val displayName: String? = null,
+    val country: String? = null,
+    val ip: String? = null,
+    @SerialName("installed_engines") val installedEngines: List<String>? = null,
+    @SerialName("tunnel_count") val tunnelCount: Int? = null,
 ) {
     /** Only a live node's measured fields are trusted; a stale node shows nothing measured. */
     val live: Boolean get() = freshness == "live"
@@ -243,8 +250,10 @@ object ManagementJson {
         } catch (_: Exception) {
             return null
         }
-        val offerNode = offers?.let(::root) ?: return list
-        val raw = offerNode["offers"] as? JsonArray ?: return list
+        // A node without an id is not a registered Node; an error body must not become one.
+        val cleanNodes = list.nodes.filter { it.nodeId.isNotBlank() }
+        val offerNode = offers?.let(::root) ?: return list.copy(nodes = cleanNodes)
+        val raw = offerNode["offers"] as? JsonArray ?: return list.copy(nodes = cleanNodes)
         val parsed = raw.mapNotNull { element ->
             try {
                 json.decodeFromJsonElement(EnrollOffer.serializer(), element)
@@ -252,7 +261,7 @@ object ManagementJson {
                 null
             }
         }
-        return list.copy(offers = parsed.filter { it.id.isNotBlank() })
+        return list.copy(nodes = cleanNodes, offers = parsed.filter { it.id.isNotBlank() })
     }
 
     /** Null when the body has no `operators` array. */
