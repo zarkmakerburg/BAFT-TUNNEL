@@ -29,6 +29,8 @@ mod link_policy;
 mod noise;
 mod observe;
 mod operations;
+#[cfg(test)]
+mod host_operation_contract;
 mod operator_auth;
 mod pair_ca;
 mod pair_flow;
