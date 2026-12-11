@@ -30,6 +30,8 @@ mod noise;
 mod observe;
 mod operations;
 mod operator_auth;
+#[cfg(test)]
+mod host_route_policy;
 mod pair_ca;
 mod pair_flow;
 mod pair_helper;

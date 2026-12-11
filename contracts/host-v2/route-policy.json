@@ -1,0 +1,158 @@
+{
+  "contract_version": 2,
+  "availability": "proposed",
+  "routes": [
+    {
+      "id": "host_inventory",
+      "method": "GET",
+      "path_template": "/v2/host",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "engine_install",
+      "method": "POST",
+      "path_template": "/v2/host/engines/{engine}/install",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "tunnel_prepare",
+      "method": "POST",
+      "path_template": "/v2/host/tunnels/{instance}/prepare",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "tunnel_pair",
+      "method": "POST",
+      "path_template": "/v2/host/tunnels/{instance}/pair",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "owner"
+      }
+    },
+    {
+      "id": "tunnel_commit",
+      "method": "POST",
+      "path_template": "/v2/host/tunnels/{instance}/commit",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "tunnel_manage",
+      "method": "POST",
+      "path_template": "/v2/host/tunnels/{instance}/manage",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "diagnostics_read",
+      "method": "GET",
+      "path_template": "/v2/host/tunnels/{instance}/diagnostics",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "diagnostics_run",
+      "method": "POST",
+      "path_template": "/v2/host/tunnels/{instance}/diagnostics",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "operator"
+      }
+    },
+    {
+      "id": "operation_detail",
+      "method": "GET",
+      "path_template": "/v2/host/operations/{operation_id}",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "operation_list",
+      "method": "GET",
+      "path_template": "/v2/host/operations",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "workflow_list",
+      "method": "GET",
+      "path_template": "/v2/host/workflows",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "workflow_detail",
+      "method": "GET",
+      "path_template": "/v2/host/workflows/{workflow_id}",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "viewer"
+      }
+    },
+    {
+      "id": "workflow_prepare",
+      "method": "POST",
+      "path_template": "/v2/host/workflows/{workflow_id}/prepare",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "workflow_manage",
+      "method": "POST",
+      "path_template": "/v2/host/workflows/{workflow_id}/manage",
+      "authorization": {
+        "kind": "server_owned_step"
+      }
+    },
+    {
+      "id": "metadata_update",
+      "method": "POST",
+      "path_template": "/v2/host/metadata",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "import_prepare",
+      "method": "POST",
+      "path_template": "/v2/host/imports/prepare",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    },
+    {
+      "id": "import_commit",
+      "method": "POST",
+      "path_template": "/v2/host/imports/commit",
+      "authorization": {
+        "kind": "fixed",
+        "minimum_role": "administrator"
+      }
+    }
+  ]
+}
