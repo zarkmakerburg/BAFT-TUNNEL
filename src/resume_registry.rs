@@ -339,6 +339,53 @@ mod tests {
     }
 
     #[test]
+    fn redeem_preserves_the_stream_limit_and_capacity_refusal_is_retryable() {
+        let mut r = Registry::new(G, 4);
+        let old = r.register([1; 16], [9; 32], secs(0)).unwrap();
+        for id in 0..(MAX_STREAMS_PER_SESSION - 1) as u64 {
+            r.bind_stream(old, id).unwrap();
+        }
+        let new = r.register([2; 16], [8; 32], secs(0)).unwrap();
+        r.bind_stream(new, 1000).unwrap();
+        r.bind_stream(new, 1001).unwrap();
+        r.drop_session(old, secs(1));
+        assert!(
+            r.redeem(&[1; 16], &[9; 32], new, secs(2)).is_err(),
+            "resume must not exceed the destination session stream limit"
+        );
+        assert_eq!(r.len(), 2);
+        assert_eq!(r.stream_count(), MAX_STREAMS_PER_SESSION + 1);
+        for id in 0..(MAX_STREAMS_PER_SESSION - 1) as u64 {
+            assert_eq!(r.owner_of(id), Some(old));
+        }
+        assert_eq!(r.owner_of(1000), Some(new));
+        assert_eq!(r.owner_of(1001), Some(new));
+
+        // Free one slot: the same token must now work, filling the destination exactly.
+        r.unbind_stream(1001);
+        let resumed = r.redeem(&[1; 16], &[9; 32], new, secs(3)).unwrap();
+        assert_eq!(resumed.streams.len(), MAX_STREAMS_PER_SESSION - 1);
+        assert_eq!(r.stream_count(), MAX_STREAMS_PER_SESSION);
+        assert_eq!(r.owner_of(1000), Some(new));
+        for id in resumed.streams {
+            assert_eq!(r.owner_of(id), Some(new));
+        }
+        assert_eq!(r.bind_stream(new, 1002), Err(RegistryError::TooManyStreams));
+
+        // A full session can still move into an empty replacement, consuming its token once.
+        r.drop_session(new, secs(4));
+        let next = r.register([3; 16], [7; 32], secs(5)).unwrap();
+        let resumed = r.redeem(&[2; 16], &[8; 32], next, secs(6)).unwrap();
+        assert_eq!(resumed.streams.len(), MAX_STREAMS_PER_SESSION);
+        assert_eq!(r.owner_of(1000), Some(next));
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            r.redeem(&[2; 16], &[8; 32], next, secs(6)),
+            Err(TokenError::Unknown)
+        );
+    }
+
+    #[test]
     fn wrong_binding_burns_the_token_and_releases_streams() {
         let mut r = Registry::new(G, 4);
         let old = r.register([1; 16], [9; 32], secs(0)).unwrap();
