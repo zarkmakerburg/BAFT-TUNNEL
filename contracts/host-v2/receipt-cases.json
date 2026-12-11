@@ -1650,6 +1650,186 @@
       },
       "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
       "expected": null
+    },
+    {
+      "id": "timestamp_zero_and_i64_max",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":0,\"updated_unix\":9223372036854775807,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 0,
+        "updated_unix": 9223372036854775807,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "operation_id_exact_128_ascii",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "binding_escaped_key_valid",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"\\u0068ost_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "body_exact_8192_bytes",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    ",
+      "expected": {
+        "operation_id": "op-example-001",
+        "state": "accepted",
+        "stage": "accepted",
+        "accepted_unix": 1797000000,
+        "updated_unix": 1797000000,
+        "resource_kind": null
+      }
+    },
+    {
+      "id": "body_8193_bytes",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     ",
+      "expected": null
+    },
+    {
+      "id": "accepted_missing_nullable_resource",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797000000,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"]}",
+      "expected": null
+    },
+    {
+      "id": "timestamp_exponent_not_integer",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"accepted\",\"stage\":\"accepted\",\"accepted_unix\":1797e6,\"updated_unix\":1797000000,\"evidence\":[],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":null}",
+      "expected": null
+    },
+    {
+      "id": "resource_escaped_duplicate_kind",
+      "http_status": 200,
+      "mode": "read",
+      "expectation": {
+        "operation_id": "op-example-001",
+        "workflow_id": "workflow-example-001",
+        "binding": {
+          "host_id": "host-example-a",
+          "idempotency_key": "key-example-001",
+          "target_instance": "example-edge",
+          "command": "tunnel.prepare",
+          "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_revision": "example-revision-7"
+        }
+      },
+      "body": "{\"contract_version\":2,\"operation_id\":\"op-example-001\",\"workflow_id\":\"workflow-example-001\",\"binding\":{\"host_id\":\"host-example-a\",\"idempotency_key\":\"key-example-001\",\"target_instance\":\"example-edge\",\"command\":\"tunnel.prepare\",\"body_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expected_revision\":\"example-revision-7\"},\"state\":\"succeeded\",\"stage\":\"record_outcome\",\"accepted_unix\":1797000000,\"updated_unix\":1797000002,\"evidence\":[\"preflight_checked\",\"resource_observed\"],\"recovery_actions\":[\"refresh\"],\"resource_receipt\":{\"target_instance\":\"example-edge\",\"kind\":\"staged\",\"\\u006bind\":\"staged\",\"observed_revision\":\"example-revision-7\",\"resource_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "expected": null
     }
   ]
 }

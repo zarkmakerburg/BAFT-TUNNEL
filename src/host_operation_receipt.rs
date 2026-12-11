@@ -286,7 +286,7 @@ mod tests {
                 .expect("shared receipt fixture must parse");
         assert_eq!(corpus.contract_version, 2);
         assert_eq!(corpus.availability, "proposed");
-        assert_eq!(corpus.cases.len(), 82);
+        assert_eq!(corpus.cases.len(), 90);
         for case in corpus.cases {
             let actual =
                 decode_receipt(case.http_status, &case.mode, &case.body, &case.expectation).map(
