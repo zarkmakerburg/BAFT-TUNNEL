@@ -69,3 +69,12 @@ Trusted run 43937260711 (`phase1-trusted-reverse-lab.yml`, candidate `3757bdcb9d
 `integrity_probe_public=pass integrity_probe_service=pass`, soak 1800 s (138 rounds, 0 failed, max 4 s), fd/RSS flat, 0 restarts,
 backup/restore, update and automatic rollback, revocation refused, uninstall clean. Verdict unchanged: **Preview**, not Stable.
 Open: multi-hour soak, cross-version update in the two-host gate (hosted upgrade path proven in PR #440), `receipt_ready=unknown` by design.
+
+## Extended Reverse acceptance
+
+The manual Reverse workflow accepts 60 to 7200 seconds in canonical decimal form.
+Use 7200 for an uninterrupted two-hour run. The default remains 600 seconds.
+Duration validation precedes the credential-bearing job. Its 180-minute timeout
+reserves one hour for installation, recovery checks and cleanup at maximum soak.
+Record the exact candidate, probe failures, resource deltas, restarts and cleanup
+outcome. A longer timeout alone provides no acceptance evidence.

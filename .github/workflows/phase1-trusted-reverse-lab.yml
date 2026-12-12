@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       soak_seconds:
-        description: Reverse acceptance soak seconds (60-3600)
+        description: Reverse acceptance soak seconds (60-7200)
         required: false
         type: string
         default: '600'
@@ -35,10 +35,12 @@ jobs:
     steps:
       - name: Require explicit approval and immutable candidate
         env:
+          SOAK: ${{ inputs.soak_seconds }}
           CONFIRM: ${{ inputs.confirm }}
           REQUESTED_SHA: ${{ inputs.candidate_sha }}
         run: |
           set -euo pipefail
+          [[ "$SOAK" =~ ^[1-9][0-9]{1,3}$ ]] && (( SOAK >= 60 && SOAK <= 7200 )) || { echo 'soak_seconds must be 60-7200' >&2; exit 2; }
           [[ "$CONFIRM" == RUN_TRUSTED_PHASE1_LAB ]] || { echo 'Explicit confirmation is required' >&2; exit 2; }
           [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'candidate_sha must be a full lowercase 40-character SHA' >&2; exit 2; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -86,7 +88,7 @@ jobs:
     needs: [validate-candidate, build-candidate]
     runs-on: ubuntu-22.04
     environment: baft-tunnel-lab
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       # Trusted main scripts orchestrate the test. Only the separately built candidate binary is imported.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -114,10 +116,14 @@ jobs:
           set -euo pipefail
           candidate="$RUNNER_TEMP/baft-tunnel-rev-candidate/baft-tunnel"
           install -D -m 0755 "$candidate" target/release/baft-tunnel
+          trap 'rm -f "$RUNNER_TEMP/rev-lab-id_ed25519" "$RUNNER_TEMP/rev-lab-known_hosts"' EXIT
+          previous_umask=$(umask)
+          umask 077
           printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/rev-lab-id_ed25519"
           printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/rev-lab-known_hosts"
           chmod 600 "$RUNNER_TEMP/rev-lab-id_ed25519" "$RUNNER_TEMP/rev-lab-known_hosts"
           unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
+          umask "$previous_umask"
           export SSH_KEY_FILE="$RUNNER_TEMP/rev-lab-id_ed25519"
           export SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/rev-lab-known_hosts"
           export MVP_BINARY="$PWD/target/release/baft-tunnel"
@@ -125,7 +131,5 @@ jobs:
           export MVP_SOURCE="$CANDIDATE_SHA"
           export LAB_SOAK_SECONDS=0 LAB_IMPAIR=0 LAB_SETUP=0 LAB_ROLLOVER=0
           export LAB_REVERSE=0 LAB_MVP=0 LAB_OPS=0 LAB_AGENT_SVC=0
-          [[ "$SOAK" =~ ^[0-9]+$ ]] && (( SOAK >= 60 && SOAK <= 3600 )) || { echo 'soak_seconds must be 60-3600' >&2; exit 2; }
           export LAB_REVERSE_ACCEPT="$SOAK"
-          trap 'rm -f "$RUNNER_TEMP/rev-lab-id_ed25519" "$RUNNER_TEMP/rev-lab-known_hosts"' EXIT
           bash lab/real-hosts/phase1-two-host-e2e.sh
