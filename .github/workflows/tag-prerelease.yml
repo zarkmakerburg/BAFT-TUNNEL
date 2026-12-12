@@ -54,6 +54,9 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || { echo '::error::only vX.Y.Z-rc.N prerelease tags'; exit 2; }
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::sha must be a full commit SHA'; exit 2; }
           git merge-base --is-ancestor "$SHA" "$GITHUB_SHA" || { echo '::error::sha is not on main'; exit 2; }
+          source scripts/release/release-tools.sh
+          pv="$(git show "$SHA:Cargo.toml" | release_version "$TAG" false "$GITHUB_RUN_ID")"
+          android_version_code "$pv" >/dev/null
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
             echo '::error::tag already exists; tags are immutable'; exit 2
           fi
@@ -62,6 +65,11 @@ jobs:
               --jq '[.check_runs[]|select(.conclusion=="success")]|length')"
             [[ "$ok" -ge 1 ]] || { echo "::error::required check $check is not green on $SHA"; exit 2; }
           done
+      - name: Check APK signing configuration before reserving an immutable tag
+        env:
+          READY: ${{ secrets.ANDROID_RELEASE_KEYSTORE != '' && secrets.ANDROID_RELEASE_KEY_ALIAS != '' && secrets.ANDROID_RELEASE_STORE_PASSWORD != '' && secrets.ANDROID_RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          [[ "$READY" == true ]] || { echo "::error::configure Android release signing before tagging"; exit 2; }
       - name: Create the annotated tag and dispatch the signed release
         run: |
           set -euo pipefail

@@ -9,11 +9,9 @@ here is a production-readiness claim; `ready` stays Unknown unless independently
 ### Added
 
 - **Unified product release governance (Engine, Agent, Web Panel, Android, Installer, Documentation).**
-  One product version from `Cargo.toml`, one Release Manifest, one compatibility gate. The internal
-  panel version (`0.1.0`) and the Android draft `versionName` are recorded in the Manifest and are
-  not the product version. The release APK is built at the product version with the release signing
-  key; without the `ANDROID_RELEASE_*` secrets the release pipeline stops instead of publishing
-  an unsigned or debug APK.
+  The manifest records the Cargo product version, internal panel version and built APK version.
+  An unsigned rehearsal checks the APK metadata and recomputes the manifest after download.
+  Publishing requires a tagged build and the Android release signing key.
 - **Agent and API:** operator accounts, sessions and roles (viewer, operator, administrator, owner)
   on the existing Agent API (`/v1/auth/login`, `/v1/auth/renew`, `/v1/auth/logout`, `/v1/auth/whoami`,
   `/v1/operators*`), and the durable operations ledger (`GET /v1/operations`, `GET /v1/operations/{id}`)
@@ -26,6 +24,12 @@ here is a production-readiness claim; `ready` stays Unknown unless independently
   with filter and pagination, Fleet view, separate loading, empty, error and success states, Persian
   RTL and English LTR, light and dark themes.
 
+### Fixed
+
+- The Android operator scopes sessions to the selected node and includes engine and diagnostic views.
+- Session resumption now enforces the stream limit across redemptions.
+- Node certificate generation refuses dangling output symlinks.
+
 ### Known limits
 
 - The release APK needs the `ANDROID_RELEASE_*` signing secrets, which are not set in this
@@ -33,10 +37,8 @@ here is a production-readiness claim; `ready` stays Unknown unless independently
   only and is never a release asset.
 - No Android device or emulator run and no browser visual run were made for this candidate; the
   device gate stays manual. No live two-client run against one Agent on a real host was made.
-- Product version `0.6.2` is recorded here as the candidate name only. `Cargo.toml` on `main`
-  still reads `0.6.1`; the bump to `0.6.2` must land on `main` before any `v0.6.2-rc.1` tag,
-  because the release pipeline requires the tag to match `Cargo.toml` and the tagged commit to
-  be on `main`.
+- The package version is now `0.6.2`. A successful unsigned rehearsal does not establish signed
+  candidate or two-host LAB acceptance.
 
 ### Evidence
 
