@@ -81,6 +81,7 @@ impl ResourceKind {
 #[serde(deny_unknown_fields)]
 pub struct ResourceReceipt {
     target_instance: String,
+    #[serde(deserialize_with = "string_enum")]
     kind: ResourceKind,
     observed_revision: String,
     resource_sha256: String,
@@ -94,11 +95,15 @@ pub struct HostOperationReceipt {
     pub workflow_id: String,
     #[serde(deserialize_with = "object_only")]
     pub binding: OperationBinding,
+    #[serde(deserialize_with = "string_enum")]
     pub state: OperationState,
+    #[serde(deserialize_with = "string_enum")]
     pub stage: ReceiptStage,
     pub accepted_unix: i64,
     pub updated_unix: i64,
+    #[serde(deserialize_with = "string_enum_list")]
     pub evidence: Vec<Evidence>,
+    #[serde(deserialize_with = "string_enum_list")]
     pub recovery_actions: Vec<RecoveryAction>,
     #[serde(deserialize_with = "required_resource")]
     pub resource_receipt: Option<ResourceReceipt>,
@@ -130,6 +135,28 @@ where
     struct Object(#[serde(deserialize_with = "object_only")] ResourceReceipt);
 
     Option::<Object>::deserialize(deserializer).map(|value| value.map(|object| object.0))
+}
+
+// Serde's enum visitor also accepts externally tagged JSON objects. First
+// deserialize strings, then map only those strings to the existing wire enums.
+fn string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    T::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(value))
+}
+
+fn string_enum_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .map(|value| T::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(value)))
+        .collect()
 }
 
 fn distinct<T: Eq + Hash>(values: &[T]) -> bool {
@@ -246,7 +273,7 @@ mod tests {
                 .expect("shared receipt fixture must parse");
         assert_eq!(corpus.contract_version, 2);
         assert_eq!(corpus.availability, "proposed");
-        assert_eq!(corpus.cases.len(), 90);
+        assert_eq!(corpus.cases.len(), 95);
         for case in corpus.cases {
             let actual =
                 decode_receipt(case.http_status, &case.mode, &case.body, &case.expectation).map(
