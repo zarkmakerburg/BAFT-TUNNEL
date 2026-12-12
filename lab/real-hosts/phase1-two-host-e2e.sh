@@ -30,7 +30,7 @@ REVERSE="${LAB_REVERSE:-0}"
 REVERSE_R3="${LAB_REVERSE_R3:-0}"
 MVP="${LAB_MVP:-0}"
 REVERSE_ACCEPT="${LAB_REVERSE_ACCEPT:-0}"
-[[ "$REVERSE_ACCEPT" =~ ^[0-9]+$ ]] && (( REVERSE_ACCEPT <= 3600 )) || { echo "LAB_REVERSE_ACCEPT must be 0-3600 (acceptance soak seconds; 0 = off)" >&2; exit 2; }
+[[ "$REVERSE_ACCEPT" =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( REVERSE_ACCEPT <= 7200 )) || { echo "LAB_REVERSE_ACCEPT must be 0-7200 (acceptance soak seconds; 0 = off)" >&2; exit 2; }
 [[ "$MVP" == 0 || "$MVP" == 1 ]] || { echo "LAB_MVP must be 0 or 1" >&2; exit 2; }
 MVP_BINARY_PATH="${MVP_BINARY:-}"; MVP_SOURCE="${MVP_SOURCE:-unknown}"
 if [[ "$MVP" == 1 || "$REVERSE_ACCEPT" != 0 ]]; then [[ -x "$MVP_BINARY_PATH" ]] || { echo "LAB_MVP=1 or LAB_REVERSE_ACCEPT needs MVP_BINARY" >&2; exit 2; }; fi
