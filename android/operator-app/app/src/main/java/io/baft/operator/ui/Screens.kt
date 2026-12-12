@@ -988,13 +988,13 @@ fun SettingsScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassButton(
-                    text = "Engines",
+                    text = strings.enginesTitle,
                     onClick = onOpenEngines,
                     modifier = Modifier.weight(1f),
                     accent = Palette.Aqua,
                 )
                 GlassButton(
-                    text = "Diagnostics",
+                    text = strings.diagTitle,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f),
                     accent = Palette.Mint,
@@ -1741,7 +1741,7 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         if (vm.connection.localPort != null) vm.refreshEngines()
     }
     scrollScreen {
-        Header(title = "Engines", subtitle = "Modular transport engines", onBack = onBack, trailing = {
+        Header(title = strings.enginesTitle, subtitle = strings.enginesSubtitle, onBack = onBack, trailing = {
             Text(
                 text = strings.actionRefresh,
                 style = MaterialTheme.typography.labelLarge,
@@ -1753,7 +1753,7 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
             )
         })
         if (vm.connection.localPort == null) {
-            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            GlassCard { Text(strings.connectFirst, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@scrollScreen
         }
         vm.enginesError?.let { message ->
@@ -1829,9 +1829,9 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         if (vm.connection.localPort != null) vm.refreshDiagnostics()
     }
     scrollScreen {
-        Header(title = "Diagnostics", subtitle = "Node and tunnel health", onBack = onBack, trailing = {
+        Header(title = strings.diagTitle, subtitle = strings.diagSubtitle, onBack = onBack, trailing = {
             Text(
-                text = "Run",
+                text = strings.diagStart,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
@@ -1841,37 +1841,46 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
             )
         })
         if (vm.connection.localPort == null) {
-            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            GlassCard { Text(strings.connectFirst, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@scrollScreen
         }
         vm.diagnosticsError?.let { message ->
             GlassCard { Text("${strings.statusFailed}: $message", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
-        if (vm.diagnosticsBusy) {
+        if (vm.diagnosticsBusy || vm.diagnosticsLoading) {
             GlassCard { Text(strings.working, style = MaterialTheme.typography.bodySmall) }
+            return@scrollScreen
         }
         val report = vm.diagnostics
-        if (report == null && !vm.diagnosticsBusy && vm.diagnosticsError == null) {
-            GlassCard { Text("No diagnostics report yet. Tap Run.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (report == null && vm.diagnosticsError == null) {
+            GlassCard { Text(strings.diagEmpty, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         report?.let { r ->
             GlassCard {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(text = "Verified: ${r.isVerified}", style = MaterialTheme.typography.titleSmall, color = if (r.isVerified) Palette.Mint else MaterialTheme.colorScheme.error)
-                    Text(text = "Highest passed tier: ${r.highestPassedTier ?: "none"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    r.nextActionText?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    val source = if (vm.diagnosticsStored) strings.diagStored else strings.diagRun
+                    val recorded = r.atUnix?.let { vm.formattedTime(it) } ?: strings.unknown
+                    Text(text = "$source · $recorded", style = MaterialTheme.typography.titleSmall)
+                    val verification = when (r.isVerified) {
+                        true -> strings.diagVerified
+                        false -> strings.diagUnverified
+                        null -> strings.diagUnknown
+                    }
+                    Text(text = verification, style = MaterialTheme.typography.bodyMedium)
+                    r.highestPassedTier?.let { Text(text = "${strings.diagHighest} · $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    r.nextActionText?.let { Text(text = "${strings.diagNext} · $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             r.tiers.forEach { tier ->
                 GlassCard {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(text = "${tier.id}: ${tier.resultOrUnknown}", style = MaterialTheme.typography.bodyMedium, color = when (tier.resultOrUnknown) {
+                        Text(text = "${tier.id}: ${tier.resultOrUnknown}", style = MaterialTheme.typography.bodyMedium, color = if (vm.diagnosticsStored) MaterialTheme.colorScheme.onSurfaceVariant else when (tier.resultOrUnknown) {
                             "pass" -> Palette.Mint
                             "fail" -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         })
                         tier.evidence?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        tier.next?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        tier.next?.let { Text(text = "${strings.diagNext} · $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
             }

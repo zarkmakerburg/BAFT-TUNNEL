@@ -92,18 +92,16 @@ data class EnginesCatalog(
 )
 
 object EnginesJson {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val json = Json { ignoreUnknownKeys = true }
 
     /** Null when there is no engines array, so a screen shows "unknown" and never a fake catalog. */
     fun parse(text: String): EnginesCatalog? = try {
         val root = json.parseToJsonElement(text) as? JsonObject
-        if (root == null || !root.containsKey("engines")) {
+        if (root == null || root["contract_version"] != JsonPrimitive(1) || !root.containsKey("engines")) {
             null
         } else {
             json.decodeFromJsonElement(EnginesCatalog.serializer(), root)
+                .takeIf { catalog -> catalog.engines.none { it.id.isBlank() } }
         }
     } catch (_: Exception) {
         null

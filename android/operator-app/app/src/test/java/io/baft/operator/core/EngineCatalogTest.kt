@@ -34,6 +34,15 @@ class EngineCatalogTest {
     }
 
     @Test
+    fun `only the published numeric engine catalog version is accepted`() {
+        assertEquals(null, EnginesJson.parse("""{"engines":[]}"""))
+        for (version in listOf("0", "2", "null", "\"1\"", "true")) {
+            assertEquals(null, EnginesJson.parse("""{"contract_version":$version,"engines":[]}"""))
+        }
+        assertEquals(0, EnginesJson.parse("""{"contract_version":1,"engines":[]}""")?.engines?.size)
+    }
+
+    @Test
     fun `bad json is unknown`() {
         assertEquals(null, EnginesJson.parse("not json"))
     }

@@ -59,11 +59,20 @@ class AgentApiClient(
             ?: throw AgentApiException("the tunnel list is not the published document")
     }
 
+    /** Distinguish an unsupported contract from a malformed v1 payload without echoing the body. */
+    private fun documentError(body: String, document: String, versionKey: String): AgentApiException {
+        val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val reason = if (root != null && root[versionKey] != JsonPrimitive(1)) {
+            " (missing or unsupported $versionKey, expected 1)"
+        } else ""
+        return AgentApiException("the $document is not the published document$reason")
+    }
+
     /** `GET /v1/engines`: an authenticated catalog; unavailable routes and failures stay errors. */
     suspend fun engines(forwardedPort: Int, token: String): io.baft.operator.core.EnginesCatalog = withContext(dispatcher) {
         val body = call(forwardedPort, "GET", "/v1/engines", token, null, timeoutMs)
         io.baft.operator.core.EnginesJson.parse(body)
-            ?: throw AgentApiException("the engine catalog is not the published document")
+            ?: throw documentError(body, "engine catalog", "contract_version")
     }
 
     /** `GET /v1/geo`: country evidence can be unknown in a valid report; API failures stay errors. */
@@ -78,7 +87,7 @@ class AgentApiClient(
         try {
             val body = call(forwardedPort, "GET", "/v1/diagnostics", token, null, timeoutMs)
             io.baft.operator.core.DiagnosticsJson.parse(body)
-                ?: throw AgentApiException("the diagnostics report is not the published document")
+                ?: throw documentError(body, "diagnostics report", "diagnostics_version")
         } catch (error: AgentApiException) {
             // Other 404 bodies can mean an unsupported route. Authentication, setup, transport and
             // server failures must not tell the operator that the report simply has not been run.
@@ -90,7 +99,7 @@ class AgentApiClient(
     suspend fun runDiagnostics(forwardedPort: Int, token: String): io.baft.operator.core.DiagnosticsReport = withContext(dispatcher) {
         val body = call(forwardedPort, "POST", "/v1/diagnostics", token, "{}", actionTimeoutMs)
         io.baft.operator.core.DiagnosticsJson.parse(body)
-            ?: throw AgentApiException("the diagnostics report is not the published document")
+            ?: throw documentError(body, "diagnostics report", "diagnostics_version")
     }
 
     suspend fun lifecycle(forwardedPort: Int, token: String, body: String): TunnelReceipt =

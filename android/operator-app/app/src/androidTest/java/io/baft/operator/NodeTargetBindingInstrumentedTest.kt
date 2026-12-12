@@ -855,7 +855,7 @@ class NodeTargetBindingInstrumentedTest {
                     server.close()
                     Reply(200, dropResponse = true)
                 }
-                request.route == "/v1/diagnostics" -> Reply(200, """{"engine":"A","tiers":[],"verified":true}""")
+                request.route == "/v1/diagnostics" -> verifiedReport("A")
                 else -> featureReply(request, "A", "IR")
             }
         }
@@ -865,6 +865,7 @@ class NodeTargetBindingInstrumentedTest {
             await { vm.agent.report?.agent == "A" && hasFeatures(vm, "A", "IR") }
             onMain {
                 assertTrue(vm.diagnostics?.isVerified == true)
+                assertTrue(vm.diagnosticsStored)
                 vm.runDiagnostics()
             }
             await { !vm.diagnosticsBusy && vm.diagnosticsError?.contains("unconfirmed") == true }
@@ -891,6 +892,36 @@ class NodeTargetBindingInstrumentedTest {
     }
 
     @Test
+    fun anOlderEngineReadCannotReplaceANewerCatalogOnTheSameConnection() {
+        val first = AtomicBoolean(true)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        TestHttpServer { request ->
+            if (request.route == "/v1/engines" && first.getAndSet(false)) {
+                started.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                Reply(503, """{"error":"old failure"}""")
+            } else featureReply(request, "A", "IR")
+        }.use { server ->
+            val vm = model { _, _ -> FakeSession(server.port) }
+            try {
+                onMain { vm.connect() }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                onMain { vm.refreshEngines() }
+                await { vm.enginesCatalog?.agentVersion == "A" }
+                release.countDown()
+                await { vm.log.any { it.contains("engine catalog read ignored:") } }
+                onMain {
+                    assertEquals("A", vm.enginesCatalog?.agentVersion)
+                    assertNull(vm.enginesError)
+                }
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
     fun anOlderVerifiedGetCannotReplaceANewerUnverifiedRunForTheSameConnection() {
         assertOlderDiagnosticsReadCannotReplaceRunOutcome(runFails = false)
     }
@@ -910,13 +941,13 @@ class NodeTargetBindingInstrumentedTest {
                 request.route == "/v1/diagnostics" && request.method == "GET" -> {
                     readStarted.countDown()
                     assertTrue(releaseRead.await(10, TimeUnit.SECONDS))
-                    Reply(200, """{"engine":"old","at_unix":10,"tiers":[],"verified":true}""")
+                    verifiedReport("old")
                 }
                 request.route == "/v1/diagnostics" && request.method == "POST" -> {
                     runStarted.countDown()
                     assertTrue(releaseRun.await(10, TimeUnit.SECONDS))
                     if (runFails) Reply(503, """{"error":"diagnostics service unavailable"}""")
-                    else Reply(200, """{"engine":"new","at_unix":20,"tiers":[],"verified":false}""")
+                    else Reply(200, """{"diagnostics_version":1,"engine":"new","at_unix":20,"verified_unix":10,"tiers":[{"id":"data_path","result":"unknown"}],"verified":false}""")
                 }
                 else -> featureReply(request, "A", "IR")
             }
@@ -955,6 +986,7 @@ class NodeTargetBindingInstrumentedTest {
                         assertEquals(20L, vm.diagnostics?.atUnix)
                         assertEquals("new", vm.diagnostics?.engine)
                         assertFalse(vm.diagnostics?.isVerified == true)
+                        assertFalse(vm.diagnosticsStored)
                         assertNull(vm.diagnosticsError)
                     }
                 }
@@ -970,10 +1002,14 @@ class NodeTargetBindingInstrumentedTest {
 
     private val featureRoutes = setOf("/v1/engines", "/v1/diagnostics", "/v1/geo")
 
+    private fun verifiedReport(node: String) = Reply(200, """{"diagnostics_version":1,"engine":"$node",
+        "at_unix":10,"verified_unix":10,"highest_passed_tier":"data_path",
+        "tiers":[{"id":"data_path","result":"pass"}],"verified":true}""")
+
     private fun featureReply(request: ReceivedRequest, node: String, country: String): Reply = when (request.route) {
         "/v1/status" -> Reply(200, """{"agent":"$node"}""")
-        "/v1/engines" -> Reply(200, """{"agent_version":"$node","engines":[{"id":"tcp-tls","status":"stable"}]}""")
-        "/v1/diagnostics" -> Reply(200, """{"engine":"$node","tiers":[{"id":"agent","result":"unknown"}],"verified":false}""")
+        "/v1/engines" -> Reply(200, """{"contract_version":1,"agent_version":"$node","engines":[{"id":"tcp-tls","status":"stable"}]}""")
+        "/v1/diagnostics" -> Reply(200, """{"diagnostics_version":1,"engine":"$node","at_unix":10,"tiers":[{"id":"agent","result":"unknown"}],"verified":false}""")
         "/v1/geo" -> Reply(200, """{"local":{"country":"$country","source":"fixture"},"attribution":"$node"}""")
         "/v1/health" -> Reply(200, """{"ok":true}""")
         "/v1/host/tunnels" -> Reply(200, """{"tunnels":[],"total":0}""")
