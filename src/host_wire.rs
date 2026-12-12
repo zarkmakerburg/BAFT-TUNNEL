@@ -1,5 +1,6 @@
 //! Shared strict JSON boundaries for the proposed host-v2 contracts.
 
+use serde::de::value::StringDeserializer;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -41,4 +42,13 @@ pub(crate) fn digest(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+// Serde also accepts object representations of unit variants. The wire uses strings only.
+pub(crate) fn string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(StringDeserializer::new(String::deserialize(deserializer)?))
 }

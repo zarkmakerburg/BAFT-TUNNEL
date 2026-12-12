@@ -2,12 +2,14 @@ package io.baft.operator.core
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.encoding.decodeStructure
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -37,7 +39,8 @@ internal object HostWire {
 
 /**
  * Read member streams rather than normalized JSON maps. Apply the same strict
- * object reader to every nested object; scalar/list members are type-checked later.
+ * object reader to nested objects, including those in lists. Scalar members and
+ * lists of scalars are type-checked by the individual decoders.
  * Every declared field is required, including an explicitly nullable child.
  */
 internal class HostV2ObjectReader(
@@ -45,11 +48,15 @@ internal class HostV2ObjectReader(
     private val fields: List<String>,
     private val nested: Map<String, KSerializer<JsonObject>> = emptyMap(),
     private val nullableNested: Set<String> = emptySet(),
+    objectLists: Map<String, KSerializer<JsonObject>> = emptyMap(),
 ) : KSerializer<JsonObject> {
+    private val lists = objectLists.mapValues { ListSerializer(it.value) }
+
     override val descriptor = buildClassSerialDescriptor(name) {
         for (field in fields) {
             val child = nested[field]
             val childDescriptor = when {
+                field in lists -> lists.getValue(field).descriptor
                 child == null -> JsonElement.serializer().descriptor
                 field in nullableNested -> child.nullable.descriptor
                 else -> child.descriptor
@@ -67,7 +74,9 @@ internal class HostV2ObjectReader(
             val field = fields[index]
             if (values.containsKey(field)) throw SerializationException("duplicate host-v2 field")
             val child = nested[field]
+            val list = lists[field]
             val value = when {
+                list != null -> JsonArray(decodeSerializableElement(descriptor, index, list))
                 child == null -> decodeSerializableElement(descriptor, index, JsonElement.serializer())
                 field in nullableNested -> decodeSerializableElement(descriptor, index, child.nullable) ?: JsonNull
                 else -> decodeSerializableElement(descriptor, index, child)

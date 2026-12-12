@@ -25,6 +25,8 @@ mod handshake;
 mod history_store;
 #[allow(dead_code)] // proposed v2 inventory projection, no live route
 mod host_engine_inventory;
+#[allow(dead_code)] // proposed host-v2 discovery contract, no live route
+mod host_inventory;
 #[allow(dead_code)] // proposed v2 primitives; no live callers yet
 mod host_operation_contract;
 #[allow(dead_code)] // proposed v2 receipt decoder; no live callers yet

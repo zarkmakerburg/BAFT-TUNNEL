@@ -1,8 +1,7 @@
 //! Proposed host-v2 engine observations. No route, store access or installation authority.
 
-use crate::host_wire::{digest, identifier, object_only};
-use serde::de::value::StringDeserializer;
-use serde::{Deserialize, Deserializer};
+use crate::host_wire::{digest, identifier, object_only, string_enum};
+use serde::Deserialize;
 
 const MAX_BODY_BYTES: usize = 4096;
 
@@ -36,16 +35,8 @@ pub enum BaftState {
     Unknown,
 }
 
-// Serde also accepts object representations of unit variants. The wire uses strings only.
-fn string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(StringDeserializer::new(String::deserialize(deserializer)?))
-}
-
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct BaftInstallation {
     #[serde(deserialize_with = "string_enum")]
@@ -58,6 +49,7 @@ pub struct BaftInstallation {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Engines {
     #[serde(rename = "tcp-tls", deserialize_with = "string_enum")]
@@ -80,7 +72,7 @@ pub struct HostEngineInventory {
     pub engines: Engines,
 }
 
-fn version_label(value: &str) -> bool {
+pub(crate) fn version_label(value: &str) -> bool {
     value.len() <= 64
         && value.as_bytes().first().is_some_and(u8::is_ascii_digit)
         && value
@@ -89,7 +81,7 @@ fn version_label(value: &str) -> bool {
 }
 
 impl BaftInstallation {
-    fn consistent_with(&self, platform: &Platform) -> bool {
+    pub(crate) fn consistent_with(&self, platform: &Platform) -> bool {
         let supported = *platform == Platform::LinuxAmd64;
         if self.state == BaftState::InstalledVerified {
             return supported
