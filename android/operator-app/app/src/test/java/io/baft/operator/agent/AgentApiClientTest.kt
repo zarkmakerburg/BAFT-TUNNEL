@@ -301,6 +301,30 @@ class AgentApiClientTest {
     }
 
     @Test
+    fun `an unsupported or absent version is distinguishable from an invalid v1 body`() {
+        for (call in featureCalls.filterNot { it.path == "/v1/geo" }) {
+            val catalog = call.path == "/v1/engines"
+            val versionKey = if (catalog) "contract_version" else "diagnostics_version"
+            val arrayKey = if (catalog) "engines" else "tiers"
+            for (document in listOf("""{"$arrayKey":[]}""", """{"$versionKey":9,"$arrayKey":[]}""")) {
+                StubServer(200, document).use { server ->
+                    val error = assertThrows(AgentApiException::class.java) {
+                        runBlocking { call.send(AgentApiClient(), server.port) }
+                    }
+                    assertTrue(error.message.orEmpty().contains("missing or unsupported $versionKey"))
+                }
+            }
+            StubServer(200, """{"$versionKey":1}""").use { server ->
+                val error = assertThrows(AgentApiException::class.java) {
+                    runBlocking { call.send(AgentApiClient(), server.port) }
+                }
+                assertTrue(error.message.orEmpty().contains("not the published document"))
+                assertFalse(error.message.orEmpty().contains("unsupported"))
+            }
+        }
+    }
+
+    @Test
     fun `a non-text Agent error still keeps its HTTP status`() {
         StubServer(503, """{"error":{"message":"unavailable"}}""").use { server ->
             val error = assertThrows(AgentApiException::class.java) {
