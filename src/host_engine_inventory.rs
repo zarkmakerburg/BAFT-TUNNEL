@@ -107,6 +107,9 @@ pub(crate) fn observe_baft(
         version: None,
         artifact_sha256: None,
     };
+    if *platform == Platform::Unknown {
+        return unavailable(Unknown);
+    }
     if *platform != Platform::LinuxAmd64 {
         return unavailable(UnsupportedPlatform);
     }
