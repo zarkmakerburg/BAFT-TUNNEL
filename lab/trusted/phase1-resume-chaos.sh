@@ -56,6 +56,12 @@ REMOTE_BASE="/opt/baft-res-lab-$RUN_ID"
 REMOTE_BIN="$REMOTE_BASE/baft-tunnel"
 ECHO_STATE="$REMOTE_BASE/echo-state"
 LOCAL_TMP="$(mktemp -d)"
+remove_local_tmp() {
+  rm -rf -- "${LOCAL_TMP:?}" || return 1
+  [[ ! -e "$LOCAL_TMP" && ! -L "$LOCAL_TMP" ]] || return 1
+  echo RES_LAB_LOCAL_CLEANUP=pass
+}
+trap remove_local_tmp EXIT
 SSH_KEY="$LOCAL_TMP/id_ed25519"
 KNOWN_HOSTS="$LOCAL_TMP/known_hosts"
 TUNNEL_PORT=18300
@@ -156,7 +162,7 @@ cleanup() {
       fi
     fi
   done
-  rm -rf "$LOCAL_TMP"
+  remove_local_tmp || rc=1
   exit "$rc"
 }
 trap cleanup EXIT
