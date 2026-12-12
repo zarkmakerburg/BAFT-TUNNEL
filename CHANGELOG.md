@@ -27,6 +27,9 @@ here is a production-readiness claim; `ready` stays Unknown unless independently
 ### Fixed
 
 - The Android operator scopes sessions to the selected node and includes engine and diagnostic views.
+- The panel distinguishes certificate issuance from enrollment and blocks stale offer actions.
+- Rust and Android validate shared read-only host and engine inventory documents. No live v2
+  route is enabled by these contracts.
 - Session resumption now enforces the stream limit across redemptions.
 - Node certificate generation refuses dangling output symlinks.
 
