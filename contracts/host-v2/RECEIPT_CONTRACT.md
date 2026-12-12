@@ -58,8 +58,8 @@ These status and field choices are proposed wire decisions, not runtime authorit
 
 ## TDD
 
-`receipt-cases.json` contains 90 shared cases (17 accepted projections,
-73 rejected), with JSON bodies stored as strings so malformed and duplicate
+`receipt-cases.json` contains 95 shared cases (17 accepted projections,
+78 rejected), with JSON bodies stored as strings so malformed and duplicate
 fields remain testable. Both languages load exactly the same bytes via the existing
 Gradle test-resource configuration. The original 59 cases are unchanged. Compile-stage RED was observed in both
 languages before implementing the candidate decoder. Added negative cases cover
@@ -67,9 +67,9 @@ nested sequences, escaped duplicate keys, numeric coercion and field presence.
 Eight additional boundary cases cover signed 64-bit timestamp endpoints, exact
 128-byte identifiers, escaped key equivalence, 8192/8193-byte body limits,
 required nullable-field presence, exponent tokens and escaped resource duplicates.
-The prior 82-case candidate `b5f72fe998a8e87625a3d54eacf60ddf2f0de070`
-passed all six CI workflows. The expanded 90-case candidate still requires
-exact-head behavioral verification. Run
+Five more cases reject externally tagged objects in state, stage, resource kind,
+evidence and recovery actions. These fields require JSON strings for each enum.
+Run
 `cargo test --locked host_operation_receipt::tests` and
 `./gradlew :app:testDebugUnitTest --tests 'io.baft.operator.core.HostOperationReceiptTest'`
 from android/operator-app. Prior Task 1C.1 fixtures and tests remain unchanged.
