@@ -5,6 +5,8 @@ on:
       - main
     paths:
       - src/baft_engine.rs
+      - src/engine_store.rs
+      - src/host_engine_inventory.rs
       - src/testdata/baft/**
       - scripts/baft-validate-golden.sh
       - release/baft-engine.pin
@@ -51,3 +53,24 @@ jobs:
           [[ "$a" == "$want" ]] || { echo "manifest hash differs from the built artifact" >&2; exit 1; }
           test -s "$RUNNER_TEMP/out1/licenses/LICENSE" && test -s "$RUNNER_TEMP/out1/licenses/THIRD_PARTY_LICENSES.md"
           echo BAFT_REPRODUCIBLE=PASS
+      - name: Check the real pinned engine through the inventory CLI
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 build --locked --bin baft-tunnel
+          cli=target/debug/baft-tunnel
+          store="$RUNNER_TEMP/inventory-store"
+          inventory() {
+            "$cli" engine inventory --store "$store" --host-id ci-node
+          }
+          inventory | jq -e '.engines.baft.state == "absent"'
+          test ! -e "$store"
+          "$cli" engine install --store "$store" --manifest release/engine-manifest.json \
+            --id baft --binary "$RUNNER_TEMP/out1/baft"
+          inventory | jq -e --slurpfile pins release/engine-manifest.json '
+            ($pins[0].engines[] | select(.id == "baft")) as $pin |
+            .contract_version == 2 and .host_id == "ci-node" and
+            .engines["tcp-tls"] == "bundled" and .engines["noise-tcp"] == "bundled" and
+            .engines.baft == {state:"installed_verified",version:$pin.version,artifact_sha256:$pin.artifact_sha256}'
+          printf x >> "$store/baft/current/engine"
+          inventory | jq -e '.engines.baft == {state:"verification_failed",version:null,artifact_sha256:null}'
