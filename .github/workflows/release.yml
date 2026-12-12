@@ -9,7 +9,7 @@ on:
         type: string
         default: ""
       dry_run:
-        description: "Build and hand over to the signing job, but do not sign or publish (any ref)"
+        description: "Build and independently verify unsigned artifacts without signing or publishing (any ref)"
         type: boolean
         default: false
   push:
@@ -34,11 +34,13 @@ jobs:
       checks: read      # stable tags: required checks must be green on the tagged commit
     outputs:
       tag: ${{ steps.v.outputs.tag }}
+      build_attempt: ${{ steps.v.outputs.attempt }}
+      apk_cert: ${{ steps.sign_apk.outputs.cert }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Require a version tag on reviewed main history
@@ -59,23 +61,17 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          test -f Cargo.toml || { echo "::error::Cargo.toml not found on this ref"; exit 1; }
+          source scripts/release/release-tools.sh
+          pv="$(release_version "$REF_NAME" "$DRY_RUN" "$GITHUB_RUN_ID" < Cargo.toml)"
           tag="$REF_NAME"
-          if [[ "$DRY_RUN" == true ]]; then tag="v0.0.0-dryrun.$GITHUB_RUN_ID"; fi
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::invalid release tag"; exit 1; }
+          if [[ "$DRY_RUN" == true ]]; then tag="v${pv}-dryrun.$GITHUB_RUN_ID"; fi
           case "$tag" in *-*) pre=true ;; *) pre=false ;; esac
-          # The binary reports Cargo.toml's version, so a release tag must name that version.
-          if [[ "$DRY_RUN" != true ]]; then
-            cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
-            [[ "${tag#v}" == "$cargo_version" || "${tag#v}" == "$cargo_version"-* ]] \
-              || { echo "::error::tag $tag does not match Cargo.toml version $cargo_version; bump it on main first"; exit 1; }
-          fi
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "version=$pv" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
-      - name: Require green required checks for a stable tag
-        # Prerelease tags (vX.Y.Z-rc.N) are checked by tag-prerelease.yml before tagging and keep
-        # their behaviour. A stable tag is pushed by hand, so check here (audit A-07).
-        if: ${{ steps.v.outputs.prerelease == 'false' }}
+      - name: Require green checks for the exact tagged commit
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,17 +82,10 @@ jobs:
               --jq '[.check_runs[]|select(.conclusion=="success")]|length')"
             [[ "$ok" -ge 1 ]] || { echo "::error::required check $check is not green on $sha; a stable release needs green reviewed main"; exit 1; }
           done
-      - name: Unified product compatibility gate (product version, panel record, Android versionName, API contract)
-        # Unified product policy: a release ships every official component of
-        # the same product version. This check fails the whole release on a
-        # mismatch; it never sets ALLOW_MISSING_ANDROID, so a missing Android
-        # tree is a hard failure here, not a skip.
+      - name: Check unified product compatibility
         env:
-          RELEASE_VERSION_NAME: ${{ steps.v.outputs.tag }}
-        run: |
-          set -euo pipefail
-          pv="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
-          RELEASE_VERSION_NAME="$pv" bash scripts/release/check-compatibility.sh
+          RELEASE_VERSION_NAME: ${{ steps.v.outputs.version }}
+        run: bash scripts/release/check-compatibility.sh
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.88.0 --profile minimal
       - name: Build release binary (datagram plane compiled in, off at runtime)
@@ -118,7 +107,8 @@ jobs:
           echo "baft-tunnel glibc floor: GLIBC_$need"
           # The plane must be inside the artifact we publish, and a binary built without the feature
           # must not contain it. Both directions are checked on the published bytes.
-          if strings -a "dist/baft-tunnel-${TAG}-linux-x86_64" | grep -q 'baft-udp-datagram/1'; then
+          source scripts/release/release-tools.sh
+          if check_datagram "dist/baft-tunnel-${TAG}-linux-x86_64"; then
             echo "datagram plane present in dist/baft-tunnel-${TAG}-linux-x86_64 (ALPN baft-udp-datagram/1)"
           else
             echo "::error::the release binary does not carry the datagram plane; build with --features udp-carrier (ADR-0046 decision 18)"
@@ -150,7 +140,8 @@ jobs:
           bash "$x/$name/scripts/install.sh" --binary "$x/$name/baft-tunnel" \
             --destdir "$x/root" --systemd-version 249 >/dev/null
           cmp "$x/root/usr/local/bin/baft-tunnel" target/release/baft-tunnel
-          strings -a "$x/root/usr/local/bin/baft-tunnel" | grep -q 'baft-udp-datagram/1' \
+          source scripts/release/release-tools.sh
+          check_datagram "$x/root/usr/local/bin/baft-tunnel" \
             || { echo "::error::the installed package binary lost the datagram plane"; exit 1; }
           for f in scripts/install.sh scripts/panel-https.sh scripts/menu.sh scripts/uninstall.sh scripts/install-agent-control.sh scripts/quick-install.sh \
                    scripts/pki/baft-pki.sh scripts/pki/push-crl.sh systemd/baft-tunnel@.service; do
@@ -163,7 +154,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="$TAG"
-          scripts/build-baft-engine.sh "$RUNNER_TEMP/baft-out" >/dev/null
+          source release/baft-engine.pin
+          GOTOOLCHAIN="go${GO_VERSION}" scripts/build-baft-engine.sh "$RUNNER_TEMP/baft-out" >/dev/null
           want="$(python3 -c 'import json;m=json.load(open("release/engine-manifest.json"));print([e for e in m["engines"] if e["id"]=="baft"][0]["artifact_sha256"])')"
           have="$(sha256sum "$RUNNER_TEMP/baft-out/baft" | cut -d' ' -f1)"
           [ "$want" = "$have" ] || { echo "::error::engine build $have differs from engine-manifest.json $want"; exit 1; }
@@ -184,12 +176,41 @@ jobs:
             || { echo "::error::committed panel-react/dist does not match a fresh build; rebuild and commit it first"; exit 1; }
           (cd panel-react && node scripts/check-dist.mjs)
           echo "web panel: tests, typecheck, build and dist check OK"
-      - name: Build the Android APK at the product version (release pipeline only)
-        # Unified product policy section 8: the APK is a release artifact of
-        # BAFT-TUNNEL, built from the tagged Main commit at the product version.
-        # A release signing key is required; without one the step fails and the
-        # whole release stops. A debug APK is never staged as a release asset.
+      - name: Build and inspect the unsigned Android release
         env:
+          PV: ${{ steps.v.outputs.version }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          source scripts/release/release-tools.sh
+          code="$(android_version_code "$PV")"
+          echo "Android release: versionName=$PV versionCode=$code"
+          gradle_kts=android/operator-app/app/build.gradle.kts
+          sed -i "s/versionCode = .*/versionCode = $code/;s/versionName = .*/versionName = \"$PV\"/" "$gradle_kts"
+          for jdk in /usr/lib/jvm/{temurin-17,temurin-21,java-17-openjdk,java-21-openjdk}*-amd64; do
+            if [[ -x "$jdk/bin/java" ]]; then export JAVA_HOME="$jdk"; break; fi
+          done
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          sdk="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/commandlinetools.zip"
+          curl -fsSL --retry 3 --output "$archive" "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $archive" | sha256sum --check --strict -
+          mkdir -p "$sdk/cmdline-tools" "$RUNNER_TEMP/cmdline-tools"
+          unzip -q "$archive" -d "$RUNNER_TEMP/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          accept_licenses "$manager" --sdk_root="$sdk" --licenses
+          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          (cd android/operator-app && ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease)
+          apk=android/operator-app/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$sdk/build-tools/35.0.0/aapt" dump badging "$apk" | verify_badging "$PV"
+          cp "$apk" "dist/baft-operator-${TAG}-android.apk"
+      - name: Sign and verify the release APK
+        id: sign_apk
+        if: ${{ !inputs.dry_run && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          PV: ${{ steps.v.outputs.version }}
           TAG: ${{ steps.v.outputs.tag }}
           ANDROID_RELEASE_KEYSTORE: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
@@ -197,65 +218,36 @@ jobs:
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          pv="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
-          [ -n "${ANDROID_RELEASE_KEYSTORE:-}" ] || { echo "::error::ANDROID_RELEASE_KEYSTORE secret is not set; a release APK needs the release signing key (policy section 8). No APK is published without it."; exit 1; }
-          [ -n "${ANDROID_RELEASE_KEY_ALIAS:-}" ] || { echo "::error::ANDROID_RELEASE_KEY_ALIAS secret is not set"; exit 1; }
-          [ -n "${ANDROID_RELEASE_STORE_PASSWORD:-}" ] || { echo "::error::ANDROID_RELEASE_STORE_PASSWORD secret is not set"; exit 1; }
-          [ -n "${ANDROID_RELEASE_KEY_PASSWORD:-}" ] || { echo "::error::ANDROID_RELEASE_KEY_PASSWORD secret is not set"; exit 1; }
-          gradle_kts="android/operator-app/app/build.gradle.kts"
-          [ -f "$gradle_kts" ] || { echo "::error::Android tree missing at $gradle_kts; the unified release needs every official component"; exit 1; }
-          # Derive a monotonic versionCode from the product version: X.Y.Z -> X*10000+Y*100+Z + a large base keeps it above draft codes.
-          IFS=. read -r major minor patch <<< "${pv%%-*}"
-          version_code=$(( major * 1000000 + minor * 1000 + patch + 100000 ))
-          echo "Android release: versionName=$pv versionCode=$version_code"
-          sed -i "s/versionCode = .*/versionCode = $version_code/" "$gradle_kts"
-          sed -i "s/versionName = .*/versionName = \"$pv\"/" "$gradle_kts"
-          ks="$RUNNER_TEMP/release.keystore"
-          printf '%s' "$ANDROID_RELEASE_KEYSTORE" | base64 -d > "$ks"
-          chmod 600 "$ks"
-          # Select a JDK (same order as .github/workflows/android.yml).
-          for candidate in /usr/lib/jvm/temurin-21-jdk-amd64 /usr/lib/jvm/temurin-17-jdk-amd64 /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-amd64; do
-            if [ -x "$candidate/bin/java" ]; then echo "JAVA_HOME=$candidate" >> "$GITHUB_ENV"; break; fi
+          source scripts/release/release-tools.sh
+          for name in ANDROID_RELEASE_KEYSTORE ANDROID_RELEASE_KEY_ALIAS ANDROID_RELEASE_STORE_PASSWORD ANDROID_RELEASE_KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "::error::$name is required for a signed release"; exit 1; }
           done
-          sdk="$RUNNER_TEMP/android-sdk"
-          archive="$RUNNER_TEMP/commandlinetools.zip"
-          curl --silent --show-error --location --retry 3 --output "$archive" "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
-          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $archive" | sha256sum --check --strict -
-          mkdir -p "$sdk/cmdline-tools" "$RUNNER_TEMP/cmdline-tools"
-          unzip -q "$archive" -d "$RUNNER_TEMP/cmdline-tools"
-          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
-          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
-          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
-          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
-          cd android/operator-app
-          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease \
-            -Pandroid.injected.signing.store.file="$ks" \
-            -Pandroid.injected.signing.store.password="$ANDROID_RELEASE_STORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_RELEASE_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_RELEASE_KEY_PASSWORD"
-          apk="app/build/outputs/apk/release/app-release.apk"
-          [ -f "$apk" ] || { echo "::error::release APK not found at $apk"; exit 1; }
-          if [ -x "$sdk/build-tools/35.0.0/apksigner" ]; then
-            "$sdk/build-tools/35.0.0/apksigner" verify --verbose "$apk"
-          else
-            echo "::error::apksigner not found; APK signature cannot be verified"; exit 1
+          umask 077
+          ks="$(mktemp "$RUNNER_TEMP/release-keystore.XXXXXX")"
+          trap 'rm -f -- "$ks"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE" | base64 -d > "$ks"
+          unset ANDROID_RELEASE_KEYSTORE
+          bt="$RUNNER_TEMP/android-sdk/build-tools/35.0.0"
+          apk="dist/baft-operator-${TAG}-android.apk"
+          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
+            --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD --key-pass env:ANDROID_RELEASE_KEY_PASSWORD \
+            --v4-signing-enabled false "$apk"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/apk-cert.txt"
+          if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/apk-cert.txt"; then
+            echo "::error::debug signing certificate is not allowed"; exit 1
           fi
-          cp "$apk" "$GITHUB_WORKSPACE/dist/baft-operator-${TAG}-android.apk"
-          echo "android APK staged: dist/baft-operator-${TAG}-android.apk sha256=$(sha256sum "$GITHUB_WORKSPACE/dist/baft-operator-${TAG}-android.apk" | cut -d' ' -f1)"
-      - name: Write the Release Manifest (links every artifact to the exact Main SHA)
+          cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-cert.txt")"
+          [[ "$cert" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "::error::missing APK certificate digest"; exit 1; }
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+          echo "android APK staged: $apk sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+          "$bt/aapt" dump badging "$apk" | verify_badging "$PV"
+      - name: Write the release manifest for this checkout
         env:
           TAG: ${{ steps.v.outputs.tag }}
-          MAIN_SHA: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          TAG="$TAG" MAIN_SHA="$MAIN_SHA" DIST_DIR=dist CI_RUN_ID="$GITHUB_RUN_ID" CI_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
-            BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            ART_PANEL=panel-react/dist ART_ANDROID="baft-operator-${TAG}-android.apk" \
-            scripts/release/make-release-manifest.sh "dist/release-manifest-${TAG}.json"
-          cat "dist/release-manifest-${TAG}.json"
+          MAIN_SHA="$(git rev-parse HEAD)" scripts/release/make-release-manifest.sh
       - name: Generate SBOM (CycloneDX)
         env:
           TAG: ${{ steps.v.outputs.tag }}
@@ -272,7 +264,31 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  verify-dry-run:
+    if: ${{ inputs.dry_run }}
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
+        with:
+          name: release-dist-unsigned
+          path: dist
+      - name: Verify the unsigned handover without publishing
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          CI_RUN_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
+          DRY_RUN: "true"
+        run: bash scripts/release/verify-handover.sh
+
   sign-and-publish:
+    if: ${{ !inputs.dry_run && startsWith(github.ref, 'refs/tags/v') }}
     needs: build
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -282,28 +298,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Receive the artifacts built from this ref
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: release-dist-unsigned
           path: dist
-      - name: Check the hand-over is complete
+      - name: Validate downloaded artifacts and compute checksums
         env:
           TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          set -euo pipefail
-          for f in "baft-tunnel-${TAG}-linux-x86_64" "baft-tunnel-${TAG}-linux-x86_64.tar.gz" \
-                   "baft-engine-${TAG}-linux-amd64" "baft-engine-${TAG}-licenses.tar.gz" \
-                   "engine-manifest-${TAG}.json" "baft-tunnel-${TAG}.sbom.cdx.json" \
-                   "baft-operator-${TAG}-android.apk" "release-manifest-${TAG}.json"; do
-            [[ -f "dist/$f" && ! -L "dist/$f" ]] || { echo "::error::missing release artifact $f"; exit 1; }
-          done
-          [[ "$(find dist -mindepth 1 | wc -l)" == 8 ]] || { echo "::error::unexpected files in the hand-over"; exit 1; }
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum -- * > SHA256SUMS
+          CI_RUN_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
+          DRY_RUN: "false"
+        run: bash scripts/release/verify-handover.sh
       - if: ${{ !inputs.dry_run }}
         uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
         with:
@@ -329,10 +336,21 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
           PRE: ${{ needs.build.outputs.prerelease }}
           NOTES: ${{ inputs.notes }}
+          APK_CERT: ${{ needs.build.outputs.apk_cert }}
         run: |
           set -euo pipefail
-          flags=(--title "$TAG" --target "$(git rev-parse HEAD)")
-          if [ -n "$NOTES" ]; then flags+=(--notes "$NOTES"); else flags+=(--generate-notes); fi
+          flags=(--title "$TAG" --verify-tag)
+          apk="baft-operator-${TAG}-android.apk"
+          [[ "$APK_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
+          if [[ -z "$NOTES" ]]; then flags+=(--generate-notes); fi
+          {
+            printf '%s\n\n' "$NOTES"
+            printf 'Built from `%s`.\n\n' "$(git rev-parse HEAD)"
+            printf '[Android APK](%s/%s/releases/download/%s/%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" "$apk"
+            printf -- '- APK SHA-256 `%s`\n' "$(sha256sum "dist/$apk" | cut -d' ' -f1)"
+            printf -- '- Signing certificate SHA-256 `%s`\n' "$APK_CERT"
+          } > "$RUNNER_TEMP/release-notes.md"
+          flags+=(--notes-file "$RUNNER_TEMP/release-notes.md")
           [ "$PRE" = "true" ] && flags+=(--prerelease)
           gh release create "$TAG" dist/* "${flags[@]}"
       - name: Verify the published release through the public quick installer

@@ -14,9 +14,11 @@ A debug APK is never used as a release artifact.
 | `ANDROID_RELEASE_STORE_PASSWORD` | Keystore password | plain text |
 | `ANDROID_RELEASE_KEY_PASSWORD` | Key password | plain text |
 
-`release.yml` decodes the keystore to `$RUNNER_TEMP/release.keystore` with mode `600`, builds
-`:app:assembleRelease` with the injected signing properties, runs `apksigner verify --verbose` and
-copies the APK to `dist/baft-operator-<tag>-android.apk`.
+The build runs `:app:assembleRelease` without signing credentials. It reads the APK back with
+`aapt` to check the application ID, release mode, product version and version code. On an existing
+release tag only, a separate step decodes the keystore into a temporary file with owner-only
+permissions and removes it on exit. `apksigner` reads passwords from the environment, signs the
+APK, verifies it and prints the public certificate fingerprint. A dry run skips this step.
 
 ## 2. Create the key on a machine you control
 
@@ -32,7 +34,9 @@ keytool -genkeypair \
   -storetype PKCS12
 ```
 
-- Choose two different, long random passwords (32+ characters). Store them in a password manager.
+- Use a long random password (32+ characters) and store it in a password manager.
+  For this keytool PKCS12 recipe the key and store use the same password. Set both password
+  secrets to that password. For an existing keystore use its actual store and key passwords.
 - Keep `baft-operator-release.jks` and both passwords out of the repository, out of chat and out of
   any log. Do not commit it and do not paste it into an issue or a pull request.
 - Back it up offline in two separate places. Losing it means every installed copy cannot be
@@ -93,9 +97,8 @@ sha256sum baft-operator-<tag>-android.apk
   the two password secrets, and run the release again.
 - Do not delete the old key while any published version is signed with it.
 
-## 7. Current state
+## 7. Preflight
 
-As of the second mission (2026-12-10) the repository holds one secret, `API_KEY_21ST`. None of the
-four `ANDROID_RELEASE_*` secrets exists, so no signed APK has been produced and no release has been
-published. `Cargo.toml` is at `0.6.1`, the newest tag is `v0.6.1`, and no manifest for a new
-version has been written.
+Check the four secret names before creating an immutable tag. Name checks alone cannot
+validate the key or its passwords. Compare the public fingerprint with the recorded release
+certificate before distributing the APK. Unsigned rehearsal artifacts cannot update an app.

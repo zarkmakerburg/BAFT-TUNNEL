@@ -434,11 +434,7 @@ jobs:
           retention-days: 7
 
   unified-product-compatibility:
-    # Unified product policy (docs/architecture/unified-product-and-release-policy.md):
-    # the product version, panel record and API contract must fit together on
-    # every PR. The Android tree joins main with PR #732, so ALLOW_MISSING_ANDROID
-    # keeps this gate honest (UNKNOWN, not a silent pass) until then. The release
-    # pipeline runs the same script without that flag and fails hard.
+    # The release workflow consumes every component in the integrated tree.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -446,11 +442,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Check unified product compatibility (version, panel record, API contract)
-        env:
-          ALLOW_MISSING_ANDROID: "1"
         run: bash scripts/release/check-compatibility.sh
-      - name: Validate the release manifest generator syntax
-        run: bash -n scripts/release/make-release-manifest.sh scripts/release/check-compatibility.sh
+      - name: Exercise compatibility, release staging and manifest validation
+        run: |
+          set -euo pipefail
+          for script in scripts/release/*.sh; do bash -n "$script"; done
+          for suite in scripts/release/test-*.py; do python3 "$suite"; done
 
   panel-react:
     runs-on: ubuntu-24.04

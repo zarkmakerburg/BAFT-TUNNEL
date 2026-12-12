@@ -21,18 +21,27 @@ the datagram-plane ALPN `baft-udp-datagram/1`, smoke-installs the package into a
 generates `SHA256SUMS` and verifies every checksum. Two consecutive runs produce byte-identical
 tarballs. CI runs this as `.github/workflows/stage-release.yml` on Ubuntu 22.04 and 24.04.
 
-## Trigger (one line)
+## Unsigned rehearsal
+
+Run `release.yml` with `dry_run=true` on the intended ref. The build uses the Cargo package
+version and a run-specific `-dryrun.N` suffix. It assembles the unsigned release APK, checks
+its embedded identity and version, and stages the other product artifacts. A separate read-only
+job downloads the eight files, recomputes the manifest from the checkout and artifact bytes,
+and verifies the checksums. The APK signing step and the job with OIDC and release write access
+are skipped. The rehearsal creates no tag, signed APK or public release.
+
+## Trigger
 
 Create and push a version tag on a reviewed commit already contained in `main`:
 
 ```
-git tag vX.Y.Z <reviewed-main-sha>
+git tag -a vX.Y.Z <accepted-rc-sha> -m "BAFT-TUNNEL vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
 The tag push starts the release workflow. To rerun it manually, select that existing
 version tag as the workflow ref (or run `gh workflow run release.yml --ref vX.Y.Z`).
-A tag containing `-`, e.g. `v0.1.0-rc.1`, is a pre-release. A tag without `-` is a Stable
+A candidate tag such as `v0.1.0-rc.1` is a pre-release. A tag without `-` is a Stable
 release: it is cut only on a commit that already has a signed release candidate with
 two-host LAB evidence, and only with the owner's explicit approval of the tag push. Stable
 releases (v0.2.0 onward) ship with their known issues listed below; evidence levels (CI, VM,
@@ -42,12 +51,14 @@ The workflow builds the Linux binary (Rust 1.88.0, `--locked --release --feature
 decision 18) and refuses to stage it unless the datagram plane's ALPN is present in both the bare binary and the
 package-installed binary; it writes
 `SHA256SUMS` and a CycloneDX SBOM, signs `SHA256SUMS` keylessly with cosign
-(GitHub OIDC; **no private key exists anywhere**), self-verifies, then publishes.
+using GitHub OIDC, self-verifies, then publishes. The APK uses a separate
+[Android release key](RELEASE_ANDROID_SIGNING.md).
 
 Assets per release: the bare binary, the install package
 `baft-tunnel-TAG-linux-x86_64.tar.gz` (binary, `scripts/*.sh`, `scripts/pki/*.sh` without tests,
 `systemd/`, `QUICKSTART.en.md`/`QUICKSTART.fa.md`), the pinned BAFT engine and licences, the
-engine manifest, the SBOM, `SHA256SUMS` and its cosign bundle. Every file is listed in the signed
+engine manifest, the SBOM, the signed Android APK, the six-component release manifest,
+`SHA256SUMS` and its cosign bundle. All eight payload files are listed in the signed
 `SHA256SUMS`. Before publishing, the workflow extracts the package and runs its own
 `scripts/install.sh --destdir` to prove it installs without the repository. Install steps:
 [quickstart.en.md](quickstart.en.md) / [quickstart.fa.md](quickstart.fa.md).
