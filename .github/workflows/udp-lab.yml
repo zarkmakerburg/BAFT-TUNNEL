@@ -63,15 +63,6 @@ jobs:
     runs-on: ubuntu-22.04
     environment: baft-tunnel-lab
     timeout-minutes: 45
-    env:
-      LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
-      LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
-      LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
-      LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
-      LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
-      LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
-      LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
-      LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
@@ -164,13 +155,30 @@ jobs:
           printf '%s\n' "$version" > "$RUNNER_TEMP/under-test/version"
           echo "$reported"
 
-      - name: Run the datagram acceptance on both LAB hosts
+      - name: Prepare temporary datagram PKI
         run: |
           set -euo pipefail
+          umask 077
           W="$RUNNER_TEMP/udp-lab"; mkdir -p "$W"
           GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$RUNNER_TEMP/under-test/baft-tunnel" \
-            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18080 "" ""
+            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18197 "" ""
+
+      - name: Run the datagram acceptance on both LAB hosts
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+          LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/udp-lab"
           key="$W/lab-id"; kh="$W/lab-kh"
+          install -m 600 /dev/null "$key"
+          install -m 600 /dev/null "$kh"
           printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$key"
           printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$kh"
           chmod 0600 "$key" "$kh"; unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
@@ -242,8 +250,17 @@ jobs:
 
       - name: Both hosts must be clean afterwards
         if: always()
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
         run: |
           set -euo pipefail
+          test -s "$RUNNER_TEMP/udp-lab/lab-id" || exit 0
+          test -s "$RUNNER_TEMP/udp-lab/lab-kh" || exit 0
           d="/tmp/baft-udp-lab-$GITHUB_RUN_ID"
           opts=(-i "$RUNNER_TEMP/udp-lab/lab-id" -o UserKnownHostsFile="$RUNNER_TEMP/udp-lab/lab-kh"
                 -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
@@ -268,3 +285,13 @@ jobs:
             fi
           done
           exit "$rc"
+
+      - name: Remove ephemeral LAB credentials and test PKI
+        if: always()
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP:?}/udp-lab"
+          rm -rf -- "$dir"
+          test ! -e "$dir"
+          test ! -L "$dir"
+          echo UDP_LAB_LOCAL_CLEANUP=pass
