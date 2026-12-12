@@ -34,7 +34,7 @@ data class ReceivedRequest(
 }
 
 /** What the test server answers. */
-data class Reply(val status: Int, val body: String = "{}")
+data class Reply(val status: Int, val body: String = "{}", val dropResponse: Boolean = false)
 
 /**
  * A real HTTP server on 127.0.0.1, so a test sends real bytes through the same client class the app
@@ -44,6 +44,7 @@ data class Reply(val status: Int, val body: String = "{}")
 class TestHttpServer(private val answer: (ReceivedRequest) -> Reply) : Closeable {
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val worker = Thread({ acceptLoop() }, "baft-test-http")
+    private val clients = mutableSetOf<Socket>()
     val requests: MutableList<ReceivedRequest> = Collections.synchronizedList(mutableListOf())
 
     val port: Int get() = socket.localPort
@@ -58,6 +59,15 @@ class TestHttpServer(private val answer: (ReceivedRequest) -> Reply) : Closeable
             val client = try {
                 socket.accept()
             } catch (_: Exception) {
+                continue
+            }
+            val admitted = synchronized(clients) {
+                // close() can win after accept() but before this socket is registered. Never let
+                // that accepted connection escape fixture cleanup and hold a client until timeout.
+                if (socket.isClosed) false else clients.add(client)
+            }
+            if (!admitted) {
+                runCatching { client.close() }
                 continue
             }
             Thread({ serve(client) }, "baft-test-http-conn").apply { isDaemon = true }.start()
@@ -76,11 +86,13 @@ class TestHttpServer(private val answer: (ReceivedRequest) -> Reply) : Closeable
             } catch (_: Exception) {
                 Reply(500, """{"error":"test server failure"}""")
             }
+            if (reply.dropResponse) return
             write(output, reply)
         } catch (_: Exception) {
             // A broken connection is the test's business, not the server's.
         } finally {
             runCatching { client.close() }
+            synchronized(clients) { clients.remove(client) }
         }
     }
 
@@ -152,5 +164,7 @@ class TestHttpServer(private val answer: (ReceivedRequest) -> Reply) : Closeable
     override fun close() {
         runCatching { socket.close() }
         worker.interrupt()
+        val accepted = synchronized(clients) { clients.toList().also { clients.clear() } }
+        accepted.forEach { client -> runCatching { client.close() } }
     }
 }

@@ -19,7 +19,11 @@ import org.junit.Test
  */
 class AgentApiClientTest {
 
-    private class StubServer(private val status: Int, private val body: String) : AutoCloseable {
+    private class StubServer(
+        private val status: Int,
+        private val body: String,
+        private val dropResponse: Boolean = false,
+    ) : AutoCloseable {
         private val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port: Int = socket.localPort
         var lastMethod: String? = null
@@ -57,6 +61,12 @@ class AgentApiClientTest {
                             read += step
                         }
                         lastBody = String(chars, 0, read)
+                    }
+                    if (dropResponse) {
+                        // The request reached the server, but no response can confirm its outcome.
+                        // Closing the listener also prevents a transparent retry from hanging here.
+                        socket.close()
+                        return@use
                     }
                     val bytes = body.toByteArray(Charsets.UTF_8)
                     val head = "HTTP/1.1 $status X\r\nContent-Type: application/json\r\n" +
@@ -221,5 +231,109 @@ class AgentApiClientTest {
         }
         assertEquals("agent did not answer on the forward", error.message)
         assertNull(error.httpCode)
+    }
+
+    private data class FeatureCall(
+        val method: String,
+        val path: String,
+        val send: suspend (AgentApiClient, Int) -> Any?,
+    )
+
+    private val featureCalls = listOf(
+        FeatureCall("GET", "/v1/engines") { client, port -> client.engines(port, "feature-token") },
+        FeatureCall("GET", "/v1/geo") { client, port -> client.geo(port, "feature-token") },
+        FeatureCall("GET", "/v1/diagnostics") { client, port -> client.diagnostics(port, "feature-token") },
+        FeatureCall("POST", "/v1/diagnostics") { client, port -> client.runDiagnostics(port, "feature-token") },
+    )
+
+    @Test
+    fun `feature routes preserve authentication unsupported setup and server failures`() {
+        val failures = listOf(
+            401 to "unauthorized",
+            403 to "forbidden",
+            404 to "route not supported",
+            409 to "setup pending: this instance has no configuration yet",
+            503 to "diagnostics service unavailable",
+        )
+        for (call in featureCalls) {
+            for ((status, reason) in failures) {
+                StubServer(status, """{"error":"$reason"}""").use { server ->
+                    val error = assertThrows(AgentApiException::class.java) {
+                        runBlocking { call.send(AgentApiClient(), server.port) }
+                    }
+                    assertEquals("${call.method} ${call.path}", status, error.httpCode)
+                    assertEquals(if (status == 401) "the Agent refused the token" else reason, error.message)
+                    assertEquals(call.method, server.lastMethod)
+                    assertEquals(call.path, server.lastPath)
+                    assertEquals("Bearer feature-token", server.lastAuth)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `only the explicit missing stored diagnostics GET becomes null`() {
+        val missing = """{"error":"no diagnostics stored"}"""
+        StubServer(404, missing).use { server ->
+            assertNull(runBlocking { AgentApiClient().diagnostics(server.port, "feature-token") })
+            assertEquals("GET", server.lastMethod)
+        }
+        for (call in featureCalls.filterNot { it.method == "GET" && it.path == "/v1/diagnostics" }) {
+            StubServer(404, missing).use { server ->
+                val error = assertThrows(AgentApiException::class.java) {
+                    runBlocking { call.send(AgentApiClient(), server.port) }
+                }
+                assertEquals(404, error.httpCode)
+            }
+        }
+    }
+
+    @Test
+    fun `invalid feature documents do not become absent data or successful runs`() {
+        for (call in featureCalls) {
+            StubServer(200, "{}").use { server ->
+                val error = assertThrows(AgentApiException::class.java) {
+                    runBlocking { call.send(AgentApiClient(), server.port) }
+                }
+                assertTrue(error.message.orEmpty().contains("not the published document"))
+            }
+        }
+    }
+
+    @Test
+    fun `a non-text Agent error still keeps its HTTP status`() {
+        StubServer(503, """{"error":{"message":"unavailable"}}""").use { server ->
+            val error = assertThrows(AgentApiException::class.java) {
+                runBlocking { AgentApiClient().geo(server.port, "feature-token") }
+            }
+            assertEquals(503, error.httpCode)
+            assertEquals("agent answered HTTP 503", error.message)
+        }
+    }
+
+    @Test
+    fun `feature transport failures keep their cause instead of returning null`() {
+        for (call in featureCalls) {
+            val error = assertThrows(AgentApiException::class.java) {
+                runBlocking { call.send(AgentApiClient(timeoutMs = 1_000, actionTimeoutMs = 1_000), freePort()) }
+            }
+            assertNull(error.httpCode)
+            assertTrue(error.cause != null)
+            assertEquals("agent did not answer on the forward", error.message)
+        }
+    }
+
+    @Test
+    fun `a diagnostics POST accepted without a response remains a transport failure`() {
+        StubServer(200, "{}", dropResponse = true).use { server ->
+            val error = assertThrows(AgentApiException::class.java) {
+                runBlocking { AgentApiClient(actionTimeoutMs = 1_000).runDiagnostics(server.port, "feature-token") }
+            }
+            assertEquals("POST", server.lastMethod)
+            assertEquals("/v1/diagnostics", server.lastPath)
+            assertEquals("{}", server.lastBody)
+            assertNull(error.httpCode)
+            assertTrue(error.cause != null)
+        }
     }
 }

@@ -27,6 +27,20 @@ class ProfileCodecTest {
     }
 
     @Test
+    fun `country overrides and tags survive profile encoding`() {
+        val tagged = profile().copy(countryOverride = "DE", tags = listOf("edge", "primary"))
+        assertEquals(listOf(tagged), ProfileCodec.decode(ProfileCodec.encode(listOf(tagged))))
+    }
+
+    @Test
+    fun `old profiles decode without inventing country or tags`() {
+        val legacy = """{"version":1,"profiles":[{"id":"legacy","name":"old server","host":"192.0.2.1","user":"root"}]}"""
+        val decoded = ProfileCodec.decode(legacy).single()
+        assertEquals("", decoded.countryOverride)
+        assertTrue(decoded.tags.isEmpty())
+    }
+
+    @Test
     fun `a key pin round trips as a key and not as a fingerprint`() {
         val pin = HostKeyPin.Fingerprint("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         val decoded = ProfileCodec.decode(ProfileCodec.encode(listOf(profile()))).first()

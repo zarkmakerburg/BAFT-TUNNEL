@@ -9,7 +9,7 @@ import androidx.compose.runtime.setValue
  * The overlays the shell can show above a tab. They are screens that cover the tab content, not tabs
  * of their own, so the bottom bar stays the one way back to the main sections.
  */
-enum class Overlay { NONE, ADD_SERVER, INSTALL, TUNNELS, OPERATIONS, FLEET, SECURITY }
+enum class Overlay { NONE, ADD_SERVER, INSTALL, TUNNELS, OPERATIONS, FLEET, SECURITY, ENGINES, DIAGNOSTICS }
 
 /**
  * The one place that knows which tab is shown and which overlay covers it.

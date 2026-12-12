@@ -23,6 +23,15 @@ data class HostTunnel(
     val active: Boolean = false,
     val sub: String? = null,
     val enabled: Boolean = false,
+    // Forward-compatible fields for the tunnel lifecycle slice. The Agent does not publish them
+    // yet for /v1/host/tunnels; they stay null (unknown) until it does.
+    val engine: String? = null,
+    @SerialName("service_port") val servicePort: Int? = null,
+    @SerialName("tunnel_port") val tunnelPort: Int? = null,
+    val direction: String? = null,
+    val peer: String? = null,
+    val traffic: JsonObject? = null,
+    val health: String? = null,
 )
 
 @Serializable
@@ -64,7 +73,8 @@ object TunnelJson {
         if (root == null || !root.containsKey("tunnels")) {
             null
         } else {
-            json.decodeFromJsonElement(HostTunnelList.serializer(), root)
+            val parsed = json.decodeFromJsonElement(HostTunnelList.serializer(), root)
+            parsed.copy(tunnels = parsed.tunnels.filter { it.instance.isNotBlank() })
         }
     } catch (_: Exception) {
         null

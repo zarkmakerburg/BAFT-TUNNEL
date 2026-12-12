@@ -673,6 +673,10 @@ fun ServersScreen(vm: OperatorViewModel, onAddServer: () -> Unit, onOpenHome: ()
                         Glyph.Server,
                         tint = if (active) Palette.Aqua else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val flag = io.baft.operator.core.CountryCodes.flag(profile.countryOverride.ifBlank { null })
+                    if (flag.isNotBlank()) {
+                        Text(text = flag, style = MaterialTheme.typography.titleMedium)
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = profile.name,
@@ -871,6 +875,8 @@ fun SettingsScreen(
     vm: OperatorViewModel,
     onOpenInstall: () -> Unit,
     onOpenTunnels: () -> Unit,
+    onOpenEngines: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val strings = LocalStrings.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -978,6 +984,20 @@ fun SettingsScreen(
                     onClick = onOpenInstall,
                     modifier = Modifier.weight(1f),
                     accent = Palette.Amber,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(
+                    text = "Engines",
+                    onClick = onOpenEngines,
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Aqua,
+                )
+                GlassButton(
+                    text = "Diagnostics",
+                    onClick = onOpenDiagnostics,
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Mint,
                 )
             }
         }
@@ -1712,4 +1732,149 @@ fun ConnectionTrustDialog(vm: OperatorViewModel) {
             TextButton(onClick = { vm.dismissTrust() }) { Text(strings.cancel) }
         },
     )
+}
+
+@Composable
+fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
+    val strings = LocalStrings.current
+    LaunchedEffect(vm.connection.localPort, vm.selectedId) {
+        if (vm.connection.localPort != null) vm.refreshEngines()
+    }
+    scrollScreen {
+        Header(title = "Engines", subtitle = "Modular transport engines", onBack = onBack, trailing = {
+            Text(
+                text = strings.actionRefresh,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = vm.connection.localPort != null) { vm.refreshEngines() }
+                    .padding(8.dp),
+            )
+        })
+        if (vm.connection.localPort == null) {
+            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            return@scrollScreen
+        }
+        vm.enginesError?.let { message ->
+            GlassCard { Text("${strings.statusFailed}: $message", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+        val catalog = vm.enginesCatalog
+        if (catalog == null && vm.enginesError == null) {
+            GlassCard { Text(strings.working, style = MaterialTheme.typography.bodySmall) }
+        }
+        catalog?.engines?.forEach { engine ->
+            GlassCard {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = engine.id, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            text = engine.maturity ?: "unknown",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (engine.guidedAvailable) Palette.Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = io.baft.operator.core.EngineGuide.guide(engine.id)?.what ?: "No description published by the Agent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Directions: ${engine.directions.joinToString().ifBlank { "unknown" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Carrier: ${engine.carrier ?: "unknown"}  Security: ${engine.security ?: "unknown"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (engine.osList != null) {
+                        Text(text = "OS: ${engine.osList}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (engine.minAgent != null) {
+                        Text(text = "Min agent: ${engine.minAgent}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!engine.guidedAvailable) {
+                        Text(
+                            text = "Guided setup unavailable: ${engine.guidedReason ?: "not supported on this host"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (engine.reverseState != null) {
+                        Text(
+                            text = "Reverse: ${engine.reverseState}${engine.reverseReason?.let { " ($it)" } ?: ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        catalog?.let {
+            Text(
+                text = "Contract ${it.contractVersion ?: "?"}, agent ${it.agentVersion ?: "unknown"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
+    val strings = LocalStrings.current
+    LaunchedEffect(vm.connection.localPort, vm.selectedId) {
+        if (vm.connection.localPort != null) vm.refreshDiagnostics()
+    }
+    scrollScreen {
+        Header(title = "Diagnostics", subtitle = "Node and tunnel health", onBack = onBack, trailing = {
+            Text(
+                text = "Run",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !vm.diagnosticsBusy && vm.connection.localPort != null) { vm.runDiagnostics() }
+                    .padding(8.dp),
+            )
+        })
+        if (vm.connection.localPort == null) {
+            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            return@scrollScreen
+        }
+        vm.diagnosticsError?.let { message ->
+            GlassCard { Text("${strings.statusFailed}: $message", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+        if (vm.diagnosticsBusy) {
+            GlassCard { Text(strings.working, style = MaterialTheme.typography.bodySmall) }
+        }
+        val report = vm.diagnostics
+        if (report == null && !vm.diagnosticsBusy && vm.diagnosticsError == null) {
+            GlassCard { Text("No diagnostics report yet. Tap Run.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        report?.let { r ->
+            GlassCard {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(text = "Verified: ${r.isVerified}", style = MaterialTheme.typography.titleSmall, color = if (r.isVerified) Palette.Mint else MaterialTheme.colorScheme.error)
+                    Text(text = "Highest passed tier: ${r.highestPassedTier ?: "none"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    r.nextActionText?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+            r.tiers.forEach { tier ->
+                GlassCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(text = "${tier.id}: ${tier.resultOrUnknown}", style = MaterialTheme.typography.bodyMedium, color = when (tier.resultOrUnknown) {
+                            "pass" -> Palette.Mint
+                            "fail" -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        })
+                        tier.evidence?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        tier.next?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
+        }
+    }
 }

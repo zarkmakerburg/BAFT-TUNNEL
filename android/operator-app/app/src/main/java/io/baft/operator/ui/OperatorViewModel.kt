@@ -17,7 +17,10 @@ import io.baft.operator.core.AgentStatusReport
 import io.baft.operator.core.InstallGuide
 import io.baft.operator.core.AuthRules
 import io.baft.operator.core.FleetList
+import io.baft.operator.core.DiagnosticsReport
+import io.baft.operator.core.EnginesCatalog
 import io.baft.operator.core.FieldError
+import io.baft.operator.core.GeoReport
 import io.baft.operator.core.HostKeyPin
 import io.baft.operator.core.HostTunnel
 import io.baft.operator.core.LifecycleAction
@@ -39,7 +42,8 @@ import io.baft.operator.data.ProfileRepository
 import io.baft.operator.ssh.HostKeyNotPinned
 import io.baft.operator.ssh.JschSshClient
 import io.baft.operator.ssh.ShellChannel
-import io.baft.operator.ssh.SshConnection
+import io.baft.operator.ssh.SshClient
+import io.baft.operator.ssh.SshSession
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,9 +51,15 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,11 +134,13 @@ data class ManagementState(
 /** A server key that the operator has seen but not accepted yet. */
 data class PendingTrust(val profileId: String, val fingerprint: String)
 
-class OperatorViewModel(application: Application) : AndroidViewModel(application) {
+class OperatorViewModel @JvmOverloads constructor(
+    application: Application,
+    private val ssh: SshClient = JschSshClient(),
+) : AndroidViewModel(application) {
 
     private val repository = ProfileRepository(application)
     private val preferences = AppPreferences(application)
-    private val ssh = JschSshClient()
     private val agentApi = AgentApiClient()
 
     var profiles by mutableStateOf<List<ServerProfile>>(emptyList())
@@ -153,6 +165,20 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         private set
     var tunnels by mutableStateOf(TunnelsState())
         private set
+    var enginesCatalog by mutableStateOf<EnginesCatalog?>(null)
+        private set
+    var enginesError by mutableStateOf<String?>(null)
+        private set
+    var diagnostics by mutableStateOf<DiagnosticsReport?>(null)
+        private set
+    var diagnosticsError by mutableStateOf<String?>(null)
+        private set
+    var diagnosticsBusy by mutableStateOf(false)
+        private set
+    var geo by mutableStateOf<GeoReport?>(null)
+        private set
+    var geoError by mutableStateOf<String?>(null)
+        private set
     var agentCheck by mutableStateOf(AgentCheck.IDLE)
         private set
     var management by mutableStateOf(ManagementState())
@@ -160,13 +186,36 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     var install by mutableStateOf(InstallFlow.disconnected())
         private set
 
-    private val sessionStore = SessionStore(application)
     private var storedSessionActive = false
 
-    private var session: SshConnection? = null
+    private var session: SshSession? = null
     private var shell: ShellChannel? = null
     private var terminalJob: Job? = null
     private var installJob: Job? = null
+    private var generation = 0L
+    // A run supersedes earlier stored-report reads within this connection. Old HTTP work still
+    // belongs to connectionWork and drains normally; only its permission to publish is retired.
+    private var diagnosticsSequence = 0L
+    private var connectionWork = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private val hostWrites = mutableMapOf<Any, String>()
+
+    private companion object {
+        // Admission and lifecycle invalidation run on the main thread. Register ownership before
+        // opening SSH, including across ViewModel replacement. A later owner waits until earlier
+        // owners release their forwards and their noncancellable HTTP workers have drained.
+        val connectionOwners = mutableListOf<Job>()
+    }
+
+    /** A request retains its node and credentials even when the selected profile later changes. */
+    private data class NodeTarget(
+        val generation: Long,
+        val profile: ServerProfile,
+        val store: SessionStore,
+    )
+
+    private data class LiveContext(val target: NodeTarget, val live: SshSession, val port: Int) {
+        val profile: ServerProfile get() = target.profile
+    }
 
     val selected: ServerProfile?
         get() = profiles.firstOrNull { it.id == selectedId }
@@ -178,7 +227,14 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         } catch (error: Exception) {
             addLog("profiles could not be read: ${error.javaClass.simpleName}")
         }
-        runCatching { sessionStore.load() }
+        loadSelectedSession()
+    }
+
+    private fun loadSelectedSession() {
+        storedSessionActive = false
+        management = ManagementState()
+        val profile = selected ?: return
+        runCatching { SessionStore(getApplication(), profile).load() }
             .onSuccess { saved ->
                 if (saved == null) return@onSuccess
                 storedSessionActive = true
@@ -192,7 +248,104 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun select(id: String) {
+        if (selectedId == id || profiles.none { it.id == id }) return
+        invalidateConnection()
         selectedId = id
+        loadSelectedSession()
+    }
+
+    private fun sameNode(left: ServerProfile, right: ServerProfile): Boolean =
+        left.id == right.id && left.host == right.host && left.sshPort == right.sshPort &&
+            left.user == right.user && left.hostKeyPin?.encode() == right.hostKeyPin?.encode()
+
+    private fun target(): NodeTarget? = selected?.let {
+        NodeTarget(generation, it, SessionStore(getApplication(), it))
+    }
+
+    private fun liveContext(): LiveContext? {
+        val target = target() ?: return null
+        val live = session ?: return null
+        val port = connection.localPort ?: return null
+        if (!live.connected || connection.phase != ConnectionState.Phase.CONNECTED) return null
+        return LiveContext(target, live, port)
+    }
+
+    private fun isCurrent(target: NodeTarget): Boolean =
+        target.generation == generation && selected?.let { sameNode(it, target.profile) } == true
+
+    private suspend fun checkCurrent(target: NodeTarget) {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent(target)) throw CancellationException("node connection changed")
+    }
+
+    private fun launchFor(
+        target: NodeTarget,
+        write: String? = null,
+        action: suspend CoroutineScope.() -> Unit,
+    ): Job {
+        val writeKey = write?.let { label -> Any().also { hostWrites[it] = label } }
+        return viewModelScope.launch(connectionWork) {
+            try {
+                checkCurrent(target)
+                action()
+            } finally {
+                // A cancelled old job must not clear a new node's pending operation.
+                if (isCurrent(target) && writeKey != null) hostWrites.remove(writeKey)
+            }
+        }
+    }
+
+    /** Check ownership on both sides of every suspension, including exceptions and cancellation. */
+    private suspend fun <T> request(target: NodeTarget, action: suspend () -> T): Result<T> {
+        checkCurrent(target)
+        val result = try {
+            Result.success(action())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+        checkCurrent(target)
+        return result
+    }
+
+    private suspend fun <T> request(context: LiveContext, action: suspend () -> T): Result<T> =
+        request(context.target, action)
+
+    private fun invalidateConnection() {
+        if (hostWrites.isNotEmpty()) {
+            addLog(
+                "connection to ${selected?.name ?: "server"} closed while ${hostWrites.values.joinToString()} " +
+                    "was pending; the host outcome is unknown; reconnect and verify before retrying",
+            )
+        }
+        generation += 1
+        connectionWork.cancel()
+        connectionOwners.removeAll { it.isCompleted }
+        connectionWork = SupervisorJob(viewModelScope.coroutineContext[Job])
+        hostWrites.clear()
+        installJob = null
+        closeShell()
+        runCatching { session?.close() }
+        session = null
+        pendingTrust = null
+        busy = false
+        connection = ConnectionState()
+        agent = AgentSnapshot()
+        tunnels = TunnelsState()
+        enginesCatalog = null
+        enginesError = null
+        diagnostics = null
+        diagnosticsError = null
+        diagnosticsBusy = false
+        diagnosticsSequence += 1
+        geo = null
+        geoError = null
+        agentCheck = AgentCheck.IDLE
+        terminal = ""
+        install = InstallFlow.disconnected()
+        management = ManagementState()
+        storedSessionActive = false
     }
 
     fun setTheme(mode: ThemeMode) {
@@ -216,14 +369,23 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     fun saveProfile(profile: ServerProfile): List<FieldError> {
         val errors = ProfileValidator.validate(profile)
         if (errors.isNotEmpty()) return errors
+        val previous = profiles.firstOrNull { it.id == profile.id }
+        val identityChanged = previous != null && !sameNode(previous, profile)
+        val selectionChanged = selectedId != profile.id || identityChanged ||
+            selected?.localForwardPort != profile.localForwardPort
+        if (identityChanged && !clearSavedSession(requireNotNull(previous))) {
+            return listOf(FieldError("save", "the previous node session could not be removed"))
+        }
         val next = ProfileEdits.upsert(profiles, profile)
         val committed = ProfileEdits.commit(next) { repository.save(it) }
         if (committed == null) {
             addLog("profile could not be saved: the profile file could not be written")
             return listOf(FieldError("save", "the profile file could not be written"))
         }
+        if (selectionChanged) invalidateConnection()
         profiles = committed
         selectedId = profile.id
+        if (selectionChanged) loadSelectedSession()
         addLog("profile saved: ${profile.name} (${profile.user}@${profile.host}:${profile.sshPort})")
         return emptyList()
     }
@@ -236,23 +398,43 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun deleteProfile(id: String) {
-        if (session != null && selectedId == id) disconnect()
+        val removed = profiles.firstOrNull { it.id == id } ?: return
+        if (!clearSavedSession(removed)) return
         val next = ProfileEdits.remove(profiles, id)
         val committed = ProfileEdits.commit(next) { repository.save(it) }
         if (committed == null) {
             addLog("profile could not be deleted: the profile file could not be written")
             return
         }
+        val deletingSelected = selectedId == id
+        if (deletingSelected) invalidateConnection()
         profiles = committed
-        if (selectedId == id) selectedId = committed.firstOrNull()?.id
+        if (deletingSelected) {
+            selectedId = committed.firstOrNull()?.id
+            loadSelectedSession()
+        }
         addLog("profile deleted")
     }
 
+    /** Do not replace/delete an identity while its old persisted credential could be resurrected. */
+    private fun clearSavedSession(profile: ServerProfile): Boolean {
+        val result = runCatching { SessionStore(getApplication(), profile).clear() }
+        if (result.isFailure) {
+            addLog("node session could not be removed: ${result.exceptionOrNull()?.javaClass?.simpleName}")
+            return false
+        }
+        if (selected?.let { sameNode(it, profile) } == true) {
+            storedSessionActive = false
+            management = management.copy(sessionOperator = null, sessionRole = null, sessionExpiresUnix = null)
+        }
+        return true
+    }
+
     fun deleteAllData() {
-        disconnect()
+        invalidateConnection()
         try {
             repository.deleteAll()
-            runCatching { sessionStore.clear() }
+            SessionStore.clearAll(getApplication())
             storedSessionActive = false
             profiles = emptyList()
             selectedId = null
@@ -264,47 +446,66 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun connect() {
-        val profile = selected ?: run {
+        if (selected == null) {
             addLog("no server selected")
             return
         }
         if (connection.phase == ConnectionState.Phase.CONNECTING) return
-        if (session?.connected == true) disconnect()
+        invalidateConnection()
+        loadSelectedSession()
+        val target = target() ?: return
+        val owner = connectionWork
+        val draining = connectionOwners.toList()
+        connectionOwners.add(owner)
         connection = ConnectionState(ConnectionState.Phase.CONNECTING)
-        agent = AgentSnapshot()
-        tunnels = TunnelsState()
-        agentCheck = AgentCheck.IDLE
-        if (!install.busy) install = InstallFlow.disconnected(install.instance)
-        management = management.copy(
-            operations = emptyList(), fleet = null, accounts = emptyList(),
-            selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
-        )
         busy = true
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { ssh.connect(profile) { line -> addLog(line) } }
-            }
-            busy = false
-            result.onSuccess { opened ->
-                session = opened
-                connection = ConnectionState(
-                    ConnectionState.Phase.CONNECTED,
-                    localPort = opened.localForwardPort,
-                    hostKey = opened.hostKeyFingerprint,
-                )
-                addLog("connected; Agent forward on 127.0.0.1:${opened.localForwardPort}")
-                refreshAgent()
-                if (storedSessionActive) refreshSession()
-            }.onFailure { error ->
-                if (error is HostKeyNotPinned) {
-                    pendingTrust = PendingTrust(profile.id, error.fingerprint)
-                    connection = ConnectionState()
-                    addLog("first connection to ${profile.host}: the key is not pinned yet")
-                } else {
-                    val message = Redaction.line(error.message ?: error.javaClass.simpleName)
-                    connection = ConnectionState(ConnectionState.Phase.FAILED, message = message)
-                    addLog("connection failed: $message")
+        launchFor(target) {
+            // HTTP IO can outlive cancellation. Never give a reused local port to another node
+            // until every worker that could still send the previous node's credentials has ended.
+            draining.joinAll()
+            checkCurrent(target)
+            connectionOwners.removeAll { it.isCompleted }
+            var opened: SshSession? = null
+            val messages = mutableListOf<String>()
+            try {
+                val result = request(target) {
+                    withContext(Dispatchers.IO) {
+                        ssh.connect(target.profile) { messages.add(it) }.also { opened = it }
+                    }
                 }
+                busy = false
+                messages.forEach(::addLog)
+                result.onSuccess { connected ->
+                    session = connected
+                    connection = ConnectionState(
+                        ConnectionState.Phase.CONNECTED,
+                        localPort = connected.localForwardPort,
+                        hostKey = connected.hostKeyFingerprint,
+                    )
+                    addLog("connected; Agent forward on 127.0.0.1:${connected.localForwardPort}")
+                    refreshAgent()
+                    refreshEngines()
+                    refreshDiagnostics()
+                    refreshGeo()
+                    if (storedSessionActive) refreshSession()
+                }.onFailure { error ->
+                    if (error is HostKeyNotPinned) {
+                        pendingTrust = PendingTrust(target.profile.id, error.fingerprint)
+                        connection = ConnectionState()
+                        addLog("first connection to ${target.profile.host}: the key is not pinned yet")
+                    } else {
+                        val message = Redaction.line(error.message ?: error.javaClass.simpleName)
+                        connection = ConnectionState(ConnectionState.Phase.FAILED, message = message)
+                        addLog("connection failed: $message")
+                    }
+                }
+            } finally {
+                // withContext can be cancelled after SSH opened but before it returns the object.
+                // Ownership is transferred only by assigning this exact session above.
+                if (opened !== session) runCatching { opened?.close() }
+                // A refused/failed connection has no forward to own. Do not block a replacement
+                // controller until someone explicitly disconnects a connection that never opened.
+                if (opened == null || opened !== session) owner.cancel()
             }
         }
     }
@@ -329,32 +530,18 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun disconnect() {
-        installJob?.cancel()
-        installJob = null
-        closeShell()
-        runCatching { session?.close() }
-        session = null
-        connection = ConnectionState()
-        agent = AgentSnapshot()
-        tunnels = TunnelsState()
-        agentCheck = AgentCheck.IDLE
-        install = InstallFlow.disconnected(install.instance)
-        management = management.copy(
-            operations = emptyList(), fleet = null, accounts = emptyList(),
-            selectedOperation = null, accountBusy = null, sessionBusy = false, loading = false,
-        )
+        invalidateConnection()
+        loadSelectedSession()
         addLog("disconnected")
     }
 
     fun refreshAgent() {
-        val profile = selected
-        val port = connection.localPort
-        if (profile == null || port == null) {
+        val context = liveContext() ?: run {
             addLog("no live forward to read the Agent API")
             return
         }
-        viewModelScope.launch {
-            runCatching { agentApi.status(port, profile.agentToken) }
+        launchFor(context.target) {
+            request(context) { agentApi.status(context.port, context.profile.agentToken) }
                 .onSuccess { report ->
                     agent = AgentSnapshot(report = report, fetchedAt = stamp())
                     addLog("agent status read")
@@ -369,25 +556,17 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     /** Reads the host tunnel list through the live forward. Nothing is shown until the Agent answers. */
     fun refreshTunnels() {
-        val profile = selected ?: run {
-            addLog("no server selected")
-            return
-        }
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             tunnels = tunnels.copy(error = null)
             addLog("no live forward to read the tunnel list")
             return
         }
         if (tunnels.loading || tunnels.busyAction != null) return
         tunnels = tunnels.copy(loading = true, error = null)
-        viewModelScope.launch {
-            runCatching { agentApi.tunnels(port, profile.agentToken) }
+        launchFor(context.target) {
+            request(context) { agentApi.tunnels(context.port, context.profile.agentToken) }
                 .onSuccess { list ->
-                    tunnels = TunnelsState(
-                        tunnels = list.tunnels,
-                        readAt = stamp(),
-                    )
+                    tunnels = TunnelsState(tunnels = list.tunnels, readAt = stamp())
                     addLog("tunnel list read: ${list.tunnels.size} of ${list.total}")
                 }
                 .onFailure { error ->
@@ -398,30 +577,117 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Reads the engine catalog from the Agent, preserving failures separately from evidence. */
+    fun refreshEngines() {
+        val context = liveContext() ?: return
+        launchFor(context.target) {
+            request(context) { agentApi.engines(context.port, context.profile.agentToken) }
+                .onSuccess { cat ->
+                    enginesCatalog = cat
+                    enginesError = null
+                    addLog("engine catalog read: ${cat.engines.size}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(featureFailureText(error))
+                    enginesCatalog = null
+                    enginesError = message
+                    addLog("engine catalog failed: $message")
+                }
+        }
+    }
+
+    /** Reads the diagnostics report the Agent stored. Null means none yet. */
+    fun refreshDiagnostics() {
+        val context = liveContext() ?: return
+        if (diagnosticsBusy) return
+        val sequence = ++diagnosticsSequence
+        launchFor(context.target) {
+            val answer = request(context) { agentApi.diagnostics(context.port, context.profile.agentToken) }
+            if (sequence != diagnosticsSequence) {
+                addLog("diagnostics read ignored: a newer request owns the report")
+                return@launchFor
+            }
+            answer
+                .onSuccess { report ->
+                    diagnostics = report
+                    diagnosticsError = null
+                    addLog(if (report == null) "no diagnostics report stored" else "diagnostics read: ${report.tiers.size} tiers")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(featureFailureText(error))
+                    diagnostics = null
+                    diagnosticsError = message
+                    addLog("diagnostics read failed: $message")
+                }
+        }
+    }
+
+    /** Runs every diagnostics tier on the Agent. A command finishing is not a pass; the report says. */
+    fun runDiagnostics() {
+        val context = liveContext() ?: return
+        if (diagnosticsBusy) return
+        val sequence = ++diagnosticsSequence
+        diagnosticsBusy = true
+        diagnostics = null
+        diagnosticsError = null
+        launchFor(context.target, write = "diagnostics run") {
+            val answer = request(context) { agentApi.runDiagnostics(context.port, context.profile.agentToken) }
+            if (sequence != diagnosticsSequence) return@launchFor
+            answer
+                .onSuccess { report ->
+                    diagnostics = report
+                    diagnosticsError = null
+                    addLog("diagnostics ran: verified=${report.isVerified}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(featureFailureText(error))
+                    val code = (error as? AgentApiException)?.httpCode
+                    val unconfirmed = code == null || code >= 500
+                    val outcome = if (unconfirmed) {
+                        "diagnostics outcome is unconfirmed; read the stored report before retrying: $message"
+                    } else {
+                        "diagnostics run refused: $message"
+                    }
+                    diagnosticsError = outcome
+                    addLog(outcome)
+                }
+            diagnosticsBusy = false
+        }
+    }
+
+    /** Reads the country of the local and peer node. Country only, never the address. */
+    fun refreshGeo() {
+        val context = liveContext() ?: return
+        launchFor(context.target) {
+            request(context) { agentApi.geo(context.port, context.profile.agentToken) }
+                .onSuccess { report ->
+                    geo = report
+                    geoError = null
+                    addLog("geo read: local=${report.local?.code}, peer=${report.peer?.code}")
+                }
+                .onFailure { error ->
+                    val message = Redaction.line(featureFailureText(error))
+                    geo = null
+                    geoError = message
+                    addLog("geo read failed: $message")
+                }
+        }
+    }
+
     /** Start, stop or restart the instance this Agent controls. One action at a time. */
     fun tunnelAction(action: LifecycleAction) {
-        val profile = selected ?: return
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             tunnels = tunnels.copy(actionError = "no live forward")
             addLog("tunnel ${action.wire} refused: no live forward")
             return
         }
         if (tunnels.busyAction != null || tunnels.loading) return
+        val body = TunnelRequests.lifecycle(action, TunnelRequests.newIdempotencyKey())
         tunnels = tunnels.copy(
-            busyAction = action.wire,
-            actionResult = null,
-            actionReplayed = false,
-            actionError = null,
+            busyAction = action.wire, actionResult = null, actionReplayed = false, actionError = null,
         )
-        viewModelScope.launch {
-            runCatching {
-                agentApi.lifecycle(
-                    port,
-                    profile.agentToken,
-                    TunnelRequests.lifecycle(action, TunnelRequests.newIdempotencyKey()),
-                )
-            }
+        launchFor(context.target, write = "tunnel ${action.wire}") {
+            request(context) { agentApi.lifecycle(context.port, context.profile.agentToken, body) }
                 .onSuccess { receipt -> afterReceipt(action.wire, receipt) }
                 .onFailure { error -> afterActionFailure(action.wire, error) }
         }
@@ -429,33 +695,21 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     /** Changes the peer addresses of a forward instance; the Agent keeps ports, keys and identities. */
     fun editTunnel(peerHost: String, backupHosts: List<String>) {
-        val profile = selected ?: return
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             tunnels = tunnels.copy(actionError = "no live forward")
             addLog("tunnel edit refused: no live forward")
             return
         }
         if (tunnels.busyAction != null || tunnels.loading) return
-        val backups = backupHosts.map { it.trim() }.filter { it.isNotEmpty() }
-        tunnels = tunnels.copy(
-            busyAction = "edit",
-            actionResult = null,
-            actionReplayed = false,
-            actionError = null,
+        val body = TunnelRequests.edit(
+            TunnelRequests.newIdempotencyKey(), peerHost.trim(),
+            backupHosts.map { it.trim() }.filter { it.isNotEmpty() },
         )
-        viewModelScope.launch {
-            runCatching {
-                agentApi.editTunnel(
-                    port,
-                    profile.agentToken,
-                    TunnelRequests.edit(
-                        TunnelRequests.newIdempotencyKey(),
-                        peerHost.trim(),
-                        backups,
-                    ),
-                )
-            }
+        tunnels = tunnels.copy(
+            busyAction = "edit", actionResult = null, actionReplayed = false, actionError = null,
+        )
+        launchFor(context.target, write = "tunnel edit") {
+            request(context) { agentApi.editTunnel(context.port, context.profile.agentToken, body) }
                 .onSuccess { receipt -> afterReceipt("edit", receipt) }
                 .onFailure { error -> afterActionFailure("edit", error) }
         }
@@ -463,31 +717,18 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     /** Removes the instance this Agent controls; [confirmName] must repeat its name. */
     fun removeTunnel(confirmName: String) {
-        val profile = selected ?: return
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             tunnels = tunnels.copy(actionError = "no live forward")
             addLog("tunnel remove refused: no live forward")
             return
         }
         if (tunnels.busyAction != null || tunnels.loading) return
+        val body = TunnelRequests.remove(TunnelRequests.newIdempotencyKey(), confirmName.trim())
         tunnels = tunnels.copy(
-            busyAction = "remove",
-            actionResult = null,
-            actionReplayed = false,
-            actionError = null,
+            busyAction = "remove", actionResult = null, actionReplayed = false, actionError = null,
         )
-        viewModelScope.launch {
-            runCatching {
-                agentApi.removeTunnel(
-                    port,
-                    profile.agentToken,
-                    TunnelRequests.remove(
-                        TunnelRequests.newIdempotencyKey(),
-                        confirmName.trim(),
-                    ),
-                )
-            }
+        launchFor(context.target, write = "tunnel remove") {
+            request(context) { agentApi.removeTunnel(context.port, context.profile.agentToken, body) }
                 .onSuccess { receipt -> afterReceipt("remove", receipt) }
                 .onFailure { error -> afterActionFailure("remove", error) }
         }
@@ -505,26 +746,21 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
      * says which of the two failed, so a wrong token is never shown as "not installed".
      */
     fun verifyAgent() {
-        val profile = selected ?: run {
-            addLog("no server selected")
-            return
-        }
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             agentCheck = AgentCheck.UNREACHABLE
             addLog("verify: no live forward; connect to the server first")
             return
         }
         if (agentCheck == AgentCheck.RUNNING) return
         agentCheck = AgentCheck.RUNNING
-        viewModelScope.launch {
-            if (!agentApi.health(port)) {
+        launchFor(context.target) {
+            if (!request(context) { agentApi.health(context.port) }.getOrDefault(false)) {
                 agentCheck = AgentCheck.UNREACHABLE
                 addLog("verify: nothing answers on the forward; the Agent is not installed or not running")
-                return@launch
+                return@launchFor
             }
             addLog("verify: the Agent health route answered")
-            runCatching { agentApi.status(port, profile.agentToken) }
+            request(context) { agentApi.status(context.port, context.profile.agentToken) }
                 .onSuccess { report ->
                     agentCheck = if (report.setupPending) AgentCheck.SETUP_MODE else AgentCheck.REACHABLE
                     addLog("verify: the Agent answered with status")
@@ -553,39 +789,37 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
             install = install.copy(failure = InstallFailure.BUSY)
             return
         }
-        val live = session
-        if (live == null || !live.connected || connection.localPort == null) {
+        val context = liveContext() ?: run {
             install = install.copy(stage = InstallStage.DISCONNECTED, failure = InstallFailure.NO_SESSION)
             addLog("install check: no live SSH session")
             return
         }
-        if (!InstallGuide.validInstanceName(install.instance)) {
+        val instance = install.instance
+        if (!InstallGuide.validInstanceName(instance)) {
             install = install.copy(stage = InstallStage.NOT_INSTALLED, failure = null)
             addLog("install check: the instance name is not valid")
             return
         }
+        val command = AgentInstaller.probeCommand(instance)
         install = InstallFlow.checking(install)
-        installJob = viewModelScope.launch {
-            val probe = withContext(Dispatchers.IO) {
-                runCatching {
-                    val answer = live.exec(
-                        AgentInstaller.probeCommand(install.instance),
-                        timeoutMs = 30_000,
-                    )
+        installJob = launchFor(context.target) {
+            val probe = request(context) {
+                withContext(Dispatchers.IO) {
+                    val answer = context.live.exec(command, timeoutMs = 30_000)
                     if (answer.timedOut) null else AgentInstaller.parseProbe(answer.stdout)
-                }.getOrNull()
-            }
+                }
+            }.getOrNull()
             if (probe == null) {
                 install = InstallFlow.failed(install, InstallFailure.SSH_LOST)
                 addLog("install check: the server did not answer")
-                return@launch
+                return@launchFor
             }
             addLog(
                 "install check: unit=${probe.activeState ?: "absent"} token=${probe.tokenPresent} " +
                     "root=${probe.isRoot}",
             )
             install = InstallFlow.checked(install, probe)
-            if (probe.presence == AgentPresence.RUNNING) confirmAgentAnswers()
+            if (probe.presence == AgentPresence.RUNNING) confirmAgentAnswers(context)
         }
     }
 
@@ -596,8 +830,12 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelInstall() {
+        if (install.stage != InstallStage.CONFIRMING) {
+            if (install.busy) addLog("the running install cannot be rolled back by dismissing its screen")
+            return
+        }
         install = InstallFlow.cancel(install)
-        addLog("install cancelled")
+        addLog("install confirmation dismissed; no installer was started")
     }
 
     /**
@@ -609,11 +847,10 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
             install = install.copy(failure = InstallFailure.BUSY)
             return
         }
-        val profile = selected
-        val live = session
+        val context = liveContext()
         val instance = install.instance
         if (!InstallGuide.validInstanceName(instance)) return
-        if (profile == null || live == null || !live.connected) {
+        if (context == null) {
             install = InstallFlow.failed(install, InstallFailure.NO_SESSION)
             return
         }
@@ -621,84 +858,90 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
             if (install.busy) install = install.copy(failure = InstallFailure.BUSY)
             return
         }
+        val command = AgentInstaller.installCommand(instance)
         install = InstallFlow.confirmed(install)
-        addLog("install started over the SSH session")
-        installJob = viewModelScope.launch {
+        addLog("install started over the SSH session to ${context.profile.name}")
+        installJob = launchFor(context.target, write = "Agent installation") {
             val lines = Channel<String>(Channel.UNLIMITED)
             val collector = launch {
                 for (line in lines) {
-                    if (line.isNotBlank()) install = InstallFlow.output(install, listOf(line))
+                    checkCurrent(context.target)
+                    if (line.isNotBlank()) install = InstallFlow.output(install, listOf(Redaction.line(line)))
                 }
             }
-            val answer = withContext(Dispatchers.IO) {
-                runCatching {
-                    live.exec(
-                        AgentInstaller.installCommand(instance),
-                        timeoutMs = 15 * 60_000,
-                    ) { line -> lines.trySend(line) }
+            val answer = try {
+                request(context) {
+                    withContext(Dispatchers.IO) {
+                        context.live.exec(command, timeoutMs = 15 * 60_000) { line -> lines.trySend(line) }
+                    }
                 }.getOrNull()
+            } finally {
+                lines.close()
             }
-            lines.close()
             collector.join()
+            checkCurrent(context.target)
             if (answer == null || answer.timedOut) {
                 install = InstallFlow.failed(install, InstallFailure.SSH_LOST)
-                addLog("install: the SSH session ended before the installer finished")
-                return@launch
+                addLog("install: the SSH session ended before a final result; the host outcome is unknown")
+                return@launchFor
             }
             if (!answer.ok) {
                 install = InstallFlow.failed(
-                    install,
-                    InstallFailure.INSTALL_FAILED,
+                    install, InstallFailure.INSTALL_FAILED,
                     AgentInstaller.tail(answer.stderr.ifBlank { answer.stdout }),
                 )
                 addLog("install failed: exit ${answer.exitCode}")
-                return@launch
+                return@launchFor
             }
             install = InstallFlow.step(install, InstallStep.DOWNLOAD, StepState.DONE)
             install = InstallFlow.step(install, InstallStep.INSTALL, StepState.DONE)
             install = InstallFlow.step(install, InstallStep.TOKEN, StepState.RUNNING)
-            val tokenAnswer = withContext(Dispatchers.IO) {
-                runCatching { live.exec(AgentInstaller.readTokenCommand(), timeoutMs = 20_000) }.getOrNull()
-            }
+            val tokenAnswer = request(context) {
+                withContext(Dispatchers.IO) {
+                    context.live.exec(AgentInstaller.readTokenCommand(), timeoutMs = 20_000)
+                }
+            }.getOrNull()
             val token = tokenAnswer?.takeIf { it.ok }?.stdout?.let(AgentInstaller::cleanToken)
             if (token == null) {
                 install = InstallFlow.failed(install, InstallFailure.TOKEN_REFUSED)
                 addLog("install: the installer finished but the token file could not be read")
-                return@launch
+                return@launchFor
             }
-            val saved = saveProfile(profile.copy(agentToken = token))
+            // Preserve a display-name/password edit, but never substitute the currently selected
+            // node for the immutable target that produced this token.
+            val original = profiles.firstOrNull { sameNode(it, context.profile) } ?: return@launchFor
+            val saved = saveProfile(original.copy(agentToken = token))
             if (saved.isNotEmpty()) {
                 install = InstallFlow.failed(install, InstallFailure.API_UNREACHABLE)
                 addLog("install: the token could not be sealed in the profile")
-                return@launch
+                return@launchFor
             }
             addLog("install: the Agent token was sealed in the profile")
             install = InstallFlow.step(install, InstallStep.TOKEN, StepState.DONE)
             install = InstallFlow.step(install, InstallStep.VERIFY, StepState.RUNNING)
-            val probe = withContext(Dispatchers.IO) {
-                runCatching {
+            val probe = request(context) {
+                withContext(Dispatchers.IO) {
                     AgentInstaller.parseProbe(
-                        live.exec(AgentInstaller.probeCommand(instance), timeoutMs = 30_000).stdout,
+                        context.live.exec(AgentInstaller.probeCommand(instance), timeoutMs = 30_000).stdout,
                     )
-                }.getOrNull()
-            }
+                }
+            }.getOrNull()
             if (probe != null && probe.activeState != null && probe.activeState != "active") {
                 install = InstallFlow.failed(install, InstallFailure.SERVICE_INACTIVE)
                 addLog("install: the Agent unit is not active (${probe.activeState})")
-                return@launch
+                return@launchFor
             }
-            val port = connection.localPort
-            val health = port != null && agentApi.health(port)
+            val health = request(context) { agentApi.health(context.port) }.getOrDefault(false)
             if (!health) {
                 install = InstallFlow.failed(install, InstallFailure.HEALTH_UNREACHABLE)
                 addLog("install: /v1/health did not answer after the install")
-                return@launch
+                return@launchFor
             }
-            val status = port?.let { runCatching { agentApi.status(it, token) }.getOrNull() }
+            val status = request(context) { agentApi.status(context.port, token) }.getOrNull()
             if (status == null) {
                 install = InstallFlow.failed(install, InstallFailure.API_UNREACHABLE)
                 addLog("install: /v1/status did not accept the token")
-                return@launch
+                return@launchFor
             }
             install = InstallFlow.installed(install, probe)
             agent = AgentSnapshot(report = status, fetchedAt = stamp())
@@ -714,14 +957,12 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Reads the Agent health and status with the stored token, for an already-running Agent. */
-    private suspend fun confirmAgentAnswers() {
-        val port = connection.localPort ?: return
-        val token = selected?.agentToken.orEmpty()
-        if (!agentApi.health(port)) {
+    private suspend fun confirmAgentAnswers(context: LiveContext) {
+        if (!request(context) { agentApi.health(context.port) }.getOrDefault(false)) {
             install = InstallFlow.failed(install, InstallFailure.HEALTH_UNREACHABLE)
             return
         }
-        val status = runCatching { agentApi.status(port, token) }.getOrNull()
+        val status = request(context) { agentApi.status(context.port, context.profile.agentToken) }.getOrNull()
         if (status == null) {
             install = InstallFlow.needsToken(install)
             return
@@ -733,36 +974,39 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openTerminal() {
-        val live = session ?: run {
+        val context = liveContext() ?: run {
             addLog("open a connection before the terminal")
             return
         }
         if (terminalJob != null) return
-        val channel = try {
-            live.openShell()
-        } catch (error: Exception) {
-            addLog("terminal could not open: ${Redaction.line(error.message ?: error.javaClass.simpleName)}")
-            return
-        }
-        shell = channel
-        terminal = ""
-        addLog("terminal opened")
-        terminalJob = viewModelScope.launch(Dispatchers.IO) {
-            val buffer = ByteArray(4096)
+        terminalJob = launchFor(context.target) {
+            var opened: ShellChannel? = null
             try {
-                while (isActive) {
-                    val read = channel.output.read(buffer)
-                    if (read < 0) break
-                    val text = String(buffer, 0, read, Charsets.UTF_8)
-                    withContext(Dispatchers.Main) { terminal = (terminal + text).takeLast(40_000) }
+                val channel = request(context) {
+                    withContext(Dispatchers.IO) { context.live.openShell().also { opened = it } }
+                }.getOrElse { error ->
+                    addLog("terminal could not open: ${Redaction.line(failureText(error))}")
+                    return@launchFor
                 }
-            } catch (error: Exception) {
-                withContext(Dispatchers.Main) {
-                    addLog("terminal read stopped: ${error.javaClass.simpleName}")
+                shell = channel
+                terminal = ""
+                addLog("terminal opened")
+                val buffer = ByteArray(4096)
+                while (isActive) {
+                    val read = request(context) {
+                        withContext(Dispatchers.IO) { channel.output.read(buffer) }
+                    }.getOrElse { error ->
+                        addLog("terminal read stopped: ${error.javaClass.simpleName}")
+                        return@launchFor
+                    }
+                    if (read < 0) break
+                    terminal = (terminal + String(buffer, 0, read, Charsets.UTF_8)).takeLast(40_000)
                 }
             } finally {
-                withContext(Dispatchers.Main) {
+                runCatching { opened?.close() }
+                if (isCurrent(context.target) && shell === opened) {
                     shell = null
+                    terminalJob = null
                     addLog("terminal closed")
                 }
             }
@@ -770,20 +1014,18 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendTerminal(text: String) {
-        val channel = shell
-        if (channel == null) {
+        val context = liveContext() ?: return
+        val channel = shell ?: run {
             addLog("terminal is not open")
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                channel.input.write(text.toByteArray(Charsets.UTF_8))
-                channel.input.flush()
-            }.onFailure { error ->
-                withContext(Dispatchers.Main) {
-                    addLog("terminal write failed: ${error.javaClass.simpleName}")
+        launchFor(context.target, write = "terminal input") {
+            request(context) {
+                withContext(Dispatchers.IO) {
+                    channel.input.write(text.toByteArray(Charsets.UTF_8))
+                    channel.input.flush()
                 }
-            }
+            }.onFailure { error -> addLog("terminal write failed: ${error.javaClass.simpleName}") }
         }
     }
 
@@ -805,24 +1047,25 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         if (management.sessionBusy) return
         val name = operator.trim()
         if (name.isEmpty()) return
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             management = management.copy(sessionError = "no-forward")
             addLog("operator sign-in: no live forward")
             return
         }
         management = management.copy(sessionBusy = true, sessionError = null)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().login(port, name, password) }
+        launchFor(context.target, write = "operator sign-in") {
+            val answer = request(context) { ManagementApiClient().login(context.port, name, password) }
                 .getOrElse { error ->
+                    management = management.copy(sessionBusy = false, sessionError = "other")
                     addLog("operator sign-in failed: ${error.javaClass.simpleName}")
-                    return@launch
+                    return@launchFor
                 }
             management = management.copy(sessionBusy = false)
             val grant = answer.value
             if (answer.status == 200 && AuthRules.accepted(grant, 200)) {
-                acceptGrant(grant)
-                addLog("operator signed in: ${grant?.operator}:${grant?.role}")
+                if (acceptGrant(context.target, grant)) {
+                    addLog("operator signed in: ${grant?.operator}:${grant?.role}")
+                }
             } else {
                 val failure = AuthRules.failure(answer.status, answer.reason)
                 management = management.copy(sessionError = failure.name)
@@ -833,56 +1076,50 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     fun signOutOperator() {
         if (management.sessionBusy) return
-        val port = connection.localPort
-        val token = storedCredential()
-        if (port != null && token != null) {
-            management = management.copy(sessionBusy = true)
-            viewModelScope.launch {
-                runCatching { ManagementApiClient().logout(port, token) }
-                runCatching { sessionStore.clear() }
-                storedSessionActive = false
-                management = management.copy(
-                    sessionBusy = false,
-                    sessionOperator = null,
-                    sessionRole = null,
-                    sessionExpiresUnix = null,
-                    sessionError = null,
-                )
-            }
-        } else {
-            runCatching { sessionStore.clear() }
-            storedSessionActive = false
-            management = management.copy(
-                sessionOperator = null, sessionRole = null, sessionExpiresUnix = null, sessionError = null,
-            )
+        val target = target() ?: return
+        val context = liveContext()
+        val token = storedCredential(target)
+        // Local sign-out belongs to this captured node, even if the remote logout is interrupted.
+        val cleared = runCatching { target.store.clear() }
+        if (cleared.isFailure) {
+            management = management.copy(sessionError = "other")
+            addLog("local operator session could not be removed")
+            return
         }
-        addLog("operator signed out")
+        storedSessionActive = false
+        management = ManagementState()
+        if (context != null && token != null) {
+            management = management.copy(sessionBusy = true)
+            launchFor(context.target, write = "operator sign-out") {
+                request(context) { ManagementApiClient().logout(context.port, token) }
+                management = management.copy(sessionBusy = false)
+            }
+        }
+        addLog("operator signed out locally")
     }
 
     fun renewSession() {
         if (management.sessionBusy) return
-        val port = connection.localPort
-        val token = storedCredential() ?: run {
-            management = management.copy(sessionError = "expired")
-            return
-        }
-        if (port == null) {
+        val context = liveContext() ?: run {
             management = management.copy(sessionError = "no-forward")
             return
         }
+        val token = storedCredential(context.target) ?: run {
+            management = management.copy(sessionError = "expired")
+            return
+        }
         management = management.copy(sessionBusy = true, sessionError = null)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().renew(port, token) }
+        launchFor(context.target, write = "operator session renewal") {
+            val answer = request(context) { ManagementApiClient().renew(context.port, token) }
                 .getOrElse { error ->
                     management = management.copy(sessionBusy = false, sessionError = "other")
                     addLog("session renewal failed: ${error.javaClass.simpleName}")
-                    return@launch
+                    return@launchFor
                 }
             val grant = answer.value
             management = management.copy(sessionBusy = false)
             if (answer.status == 200 && AuthRules.accepted(grant, 200)) {
-                acceptGrant(grant)
-                addLog("session renewed")
+                if (acceptGrant(context.target, grant)) addLog("session renewed")
             } else {
                 val failure = AuthRules.failure(answer.status, answer.reason)
                 management = management.copy(sessionError = failure.name)
@@ -891,39 +1128,33 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Re-reads who the Agent says this credential is; a 401 drops the local session display. */
+    /** Re-reads who the Agent says this credential is; a 401 drops this node's local session. */
     fun refreshSession() {
         if (management.sessionBusy) return
-        val port = connection.localPort
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
-        if (port == null || credential == null) return
+        val context = liveContext() ?: return
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: return
         management = management.copy(sessionBusy = true)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().whoAmI(port, credential) }.getOrNull()
+        launchFor(context.target) {
+            val answer = request(context) { ManagementApiClient().whoAmI(context.port, credential) }.getOrNull()
             management = management.copy(sessionBusy = false)
             if (answer == null) {
                 management = management.copy(sessionError = "other")
                 addLog("session read failed")
-                return@launch
+                return@launchFor
             }
             if (answer.status == 401 || answer.status == 503) {
                 val failure = AuthRules.failure(answer.status, answer.reason)
-                if (storedSessionActive) {
-                    runCatching { sessionStore.clear() }
-                    storedSessionActive = false
-                    management = management.copy(
-                        sessionOperator = null, sessionRole = null, sessionExpiresUnix = null,
-                    )
-                }
+                dropSession(context.target)
                 management = management.copy(sessionError = failure.name)
                 addLog("session refused by the Agent: ${failure.name}")
-                return@launch
+                return@launchFor
             }
             val identity = answer.value
             if (identity == null) {
                 management = management.copy(sessionError = "other")
                 addLog("identity document not published")
-                return@launch
+                return@launchFor
             }
             management = management.copy(
                 sessionOperator = identity.operator ?: identity.kind,
@@ -957,20 +1188,19 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshFleet() {
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
-            management = management.copy(fleetError = "no-credential")
-            return
-        }
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             management = management.copy(fleetError = "no-forward")
-            addLog("fleet read: no live forward")
             return
         }
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: run {
+                management = management.copy(fleetError = "no-credential")
+                return
+            }
         if (management.loading) return
         management = management.copy(loading = true, fleetError = null)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().fleet(port, credential) }.getOrNull()
+        launchFor(context.target) {
+            val answer = request(context) { ManagementApiClient().fleet(context.port, credential) }.getOrNull()
             management = management.copy(loading = false, readAt = stamp())
             when {
                 answer == null -> management = setFleetError("other")
@@ -978,7 +1208,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
                     fleetError = "no-store", noStore = true,
                 )
                 answer.status == 401 -> {
-                    dropSession()
+                    dropSession(context.target)
                     management = management.copy(fleetError = sessionFailureKey(answer.reason))
                 }
                 answer.status == 403 -> management = management.copy(fleetError = "forbidden")
@@ -992,25 +1222,25 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshAccounts() {
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
-            management = management.copy(accountsError = "no-credential")
-            return
-        }
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             management = management.copy(accountsError = "no-forward")
             return
         }
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: run {
+                management = management.copy(accountsError = "no-credential")
+                return
+            }
         if (management.loading) return
         management = management.copy(loading = true, accountsError = null)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().operators(port, credential) }.getOrNull()
+        launchFor(context.target) {
+            val answer = request(context) { ManagementApiClient().operators(context.port, credential) }.getOrNull()
             management = management.copy(loading = false, readAt = stamp())
             when {
                 answer == null -> management = management.copy(accountsError = "other")
                 answer.status == 503 -> management = management.copy(accountsError = "no-store", noStore = true)
                 answer.status == 401 -> {
-                    dropSession()
+                    dropSession(context.target)
                     management = management.copy(accountsError = sessionFailureKey(answer.reason))
                 }
                 answer.status == 403 -> management = management.copy(accountsError = "forbidden")
@@ -1025,17 +1255,17 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     fun createAccount(operator: String, role: Role, password: String) {
         if (management.accountBusy != null) return
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
-        val port = connection.localPort
-        if (credential == null || port == null) return
+        val context = liveContext() ?: return
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: return
         val name = operator.trim()
         if (name.isEmpty()) return
         management = management.copy(accountBusy = "create", accountError = null, accountResult = null)
-        viewModelScope.launch {
-            val answer = runCatching {
-                ManagementApiClient().createAccount(port, credential, name, role, password)
+        launchFor(context.target, write = "account create") {
+            val answer = request(context) {
+                ManagementApiClient().createAccount(context.port, credential, name, role, password)
             }.getOrNull()
-            accountDone(answer, revoked = 0)
+            accountDone(context.target, answer, revoked = 0)
         }
     }
 
@@ -1102,14 +1332,13 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     fun canManageAccounts(): Boolean = management.sessionRole == Role.OWNER
 
     /** Drops the local session display when the Agent refuses the credential as expired/revoked. */
-    private fun dropSession() {
-        if (!storedSessionActive) return
-        runCatching { sessionStore.clear() }
+    private fun dropSession(target: NodeTarget) {
+        if (!isCurrent(target) || !storedSessionActive) return
+        runCatching { target.store.clear() }
+            .onFailure { addLog("refused session could not be removed: ${it.javaClass.simpleName}") }
         storedSessionActive = false
         management = management.copy(
-            sessionOperator = null,
-            sessionRole = null,
-            sessionExpiresUnix = null,
+            sessionOperator = null, sessionRole = null, sessionExpiresUnix = null,
         )
     }
 
@@ -1119,25 +1348,29 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         else -> "expired"
     }
 
-    private fun storedCredential(): String? {
-        if (!storedSessionActive) return null
-        return runCatching { sessionStore.load() }.getOrNull()?.session?.takeIf { it.isNotBlank() }
+    private fun storedCredential(target: NodeTarget): String? {
+        if (!isCurrent(target) || !storedSessionActive) return null
+        return runCatching { target.store.load() }.getOrNull()?.session?.takeIf { it.isNotBlank() }
     }
 
-    private fun acceptGrant(grant: SessionGrant?) {
-        val token = grant?.session ?: return
+    private fun acceptGrant(target: NodeTarget, grant: SessionGrant?): Boolean {
+        if (!isCurrent(target)) return false
+        val token = grant?.session ?: return false
         val name = grant.operator.orEmpty()
         val role = grant.roleOrNull
         val expiry = grant.expiresUnix
-        runCatching { sessionStore.save(token, name, role, expiry) }
-            .onSuccess { storedSessionActive = true }
-            .onFailure { addLog("session could not be sealed: ${it.javaClass.simpleName}") }
+        val saved = runCatching { target.store.save(token, name, role, expiry) }
+        if (saved.isFailure) {
+            management = management.copy(sessionError = "other")
+            addLog("session could not be sealed: ${saved.exceptionOrNull()?.javaClass?.simpleName}")
+            return false
+        }
+        storedSessionActive = true
         management = management.copy(
-            sessionOperator = name.ifBlank { null },
-            sessionRole = role,
-            sessionExpiresUnix = expiry,
-            sessionError = null,
+            sessionOperator = name.ifBlank { null }, sessionRole = role,
+            sessionExpiresUnix = expiry, sessionError = null,
         )
+        return true
     }
 
     private fun currentFilter(offset: Int): OperationsFilter {
@@ -1156,26 +1389,25 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadPage(filter: OperationsFilter, append: Boolean) {
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() } ?: run {
-            management = management.copy(error = "no-credential")
-            return
-        }
-        val port = connection.localPort
-        if (port == null) {
+        val context = liveContext() ?: run {
             management = management.copy(error = "no-forward")
-            addLog("ledger read: no live forward")
             return
         }
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: run {
+                management = management.copy(error = "no-credential")
+                return
+            }
         if (management.loading) return
         management = management.copy(loading = true, error = null)
-        viewModelScope.launch {
-            val answer = runCatching { ManagementApiClient().operations(port, credential, filter) }.getOrNull()
+        launchFor(context.target) {
+            val answer = request(context) { ManagementApiClient().operations(context.port, credential, filter) }.getOrNull()
             management = management.copy(loading = false, readAt = stamp())
             when {
                 answer == null -> management = management.copy(error = "other")
                 answer.status == 503 -> management = management.copy(error = "no-store", noStore = true)
                 answer.status == 401 -> {
-                    dropSession()
+                    dropSession(context.target)
                     management = management.copy(error = sessionFailureKey(answer.reason))
                 }
                 answer.status == 403 -> management = management.copy(error = "forbidden")
@@ -1209,17 +1441,18 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         action: suspend (Int, String) -> AgentAnswer<io.baft.operator.core.ManagementAnswer>,
     ) {
         if (management.accountBusy != null) return
-        val credential = storedCredential() ?: selected?.agentToken?.takeIf { it.isNotBlank() }
-        val port = connection.localPort
-        if (credential == null || port == null) return
+        val context = liveContext() ?: return
+        val credential = storedCredential(context.target)
+            ?: context.profile.agentToken.takeIf { it.isNotBlank() } ?: return
         management = management.copy(accountBusy = busyKey, accountError = null, accountResult = null, accountRevoked = null)
-        viewModelScope.launch {
-            val answer = runCatching { action(port, credential) }.getOrNull()
-            accountDone(answer, revoked = answer?.value?.revokedSessions ?: 0)
+        launchFor(context.target, write = "account change") {
+            val answer = request(context) { action(context.port, credential) }.getOrNull()
+            accountDone(context.target, answer, revoked = answer?.value?.revokedSessions ?: 0)
         }
     }
 
     private fun accountDone(
+        target: NodeTarget,
         answer: AgentAnswer<io.baft.operator.core.ManagementAnswer>?,
         revoked: Int,
     ) {
@@ -1228,7 +1461,7 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
         when {
             answer == null -> management = management.copy(accountError = "other")
             answer.status == 401 -> {
-                dropSession()
+                dropSession(target)
                 management = management.copy(accountError = sessionFailureKey(answer.reason))
             }
             answer.status == 403 -> management = management.copy(accountError = "forbidden")
@@ -1247,6 +1480,9 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        generation += 1
+        connectionWork.cancel()
+        connectionOwners.removeAll { it.isCompleted }
         closeShell()
         runCatching { session?.close() }
         session = null
@@ -1272,6 +1508,12 @@ class OperatorViewModel(application: Application) : AndroidViewModel(application
 
     private fun failureText(error: Throwable): String =
         (error as? AgentApiException)?.message ?: error.message ?: error.javaClass.simpleName
+
+    private fun featureFailureText(error: Throwable): String {
+        val code = (error as? AgentApiException)?.httpCode
+        val message = failureText(error)
+        return if (code == null) message else "HTTP $code: $message"
+    }
 
     private fun stamp(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
