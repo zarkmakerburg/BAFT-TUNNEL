@@ -6,12 +6,14 @@ on:
   pull_request:
     paths:
       - 'android/**'
+      - 'contracts/host-v2/**'
       - '.github/workflows/android.yml'
   push:
     branches:
       - main
     paths:
       - 'android/**'
+      - 'contracts/host-v2/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 permissions:
