@@ -6,6 +6,45 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/baft-pki-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 umask 077
 
+# Refuse occupied output paths before generating either file, including dangling links.
+for output in node.key node.csr; do
+  for kind in regular symlink dangling; do
+    case_dir="$TMP/output-$output-$kind"
+    node_dir="$case_dir/node"
+    target="$case_dir/target"
+    mkdir -p "$node_dir"
+    printf 'keep-existing-output\n' > "$case_dir/expected"
+    case "$kind" in
+      regular) cp "$case_dir/expected" "$node_dir/$output" ;;
+      symlink) cp "$case_dir/expected" "$target"; ln -s "$target" "$node_dir/$output" ;;
+      dangling) ln -s "$target" "$node_dir/$output" ;;
+    esac
+    status=0
+    "$PKI" new-node output-test "$node_dir" > "$case_dir/result.log" 2>&1 || status=$?
+    [[ "$status" == 2 ]] || {
+      echo "new-node $output $kind returned $status, expected refusal (2)" >&2; exit 1;
+    }
+    grep -Fq 'baft-pki: node key or CSR already exists; refusing to overwrite' "$case_dir/result.log"
+    if [[ "$kind" == regular ]]; then
+      [[ ! -L "$node_dir/$output" ]]
+      cmp -s "$case_dir/expected" "$node_dir/$output"
+    else
+      [[ -L "$node_dir/$output" && "$(readlink "$node_dir/$output")" == "$target" ]]
+      if [[ "$kind" == dangling ]]; then
+        [[ ! -e "$target" && ! -L "$target" ]]
+      else
+        cmp -s "$case_dir/expected" "$target"
+      fi
+    fi
+    sibling=node.key
+    [[ "$output" != node.key ]] || sibling=node.csr
+    [[ ! -e "$node_dir/$sibling" && ! -L "$node_dir/$sibling" ]] || {
+      echo "new-node created $sibling while refusing $output $kind" >&2; exit 1;
+    }
+  done
+done
+echo "BAFT_PKI_OUTPUT_GUARD=PASS (6 existing-file and symlink cases)"
+
 CA="$TMP/ca"
 NODE="$TMP/iran"
 REVOKED="$TMP/revoked"
