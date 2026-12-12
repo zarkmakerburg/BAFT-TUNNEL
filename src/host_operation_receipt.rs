@@ -3,12 +3,10 @@
 use crate::host_operation_contract::{
     Disposition, OperationBinding, OperationState, valid_idempotency_key,
 };
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use crate::host_wire::{digest, identifier, object_only};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
-use std::fmt;
 use std::hash::Hash;
-use std::marker::PhantomData;
 
 const MAX_BODY_BYTES: usize = 8192;
 
@@ -122,30 +120,6 @@ impl HostOperationReceipt {
     }
 }
 
-/// A derived struct also accepts sequences. Require an actual JSON object at each
-/// object boundary, preserving duplicate keys for the derived field visitor.
-fn object_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct ObjectVisitor<T>(PhantomData<T>);
-
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-        type Value = T;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a JSON object")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            T::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-
-    deserializer.deserialize_map(ObjectVisitor(PhantomData))
-}
-
 // No serde default: the member must be present, although its value can be null.
 fn required_resource<'de, D>(deserializer: D) -> Result<Option<ResourceReceipt>, D::Error>
 where
@@ -156,20 +130,6 @@ where
     struct Object(#[serde(deserialize_with = "object_only")] ResourceReceipt);
 
     Option::<Object>::deserialize(deserializer).map(|value| value.map(|object| object.0))
-}
-
-fn identifier(value: &str) -> bool {
-    (1..=128).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
-}
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn distinct<T: Eq + Hash>(values: &[T]) -> bool {

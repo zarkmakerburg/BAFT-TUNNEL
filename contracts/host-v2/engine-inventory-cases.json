@@ -1,0 +1,674 @@
+{
+  "contract_version": 2,
+  "availability": "proposed",
+  "cases": [
+    {
+      "id": "bundled-with-absent-baft",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "absent",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "verified-manifest-version-and-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "installed_verified",
+        "version": "0.5.0+dialer-checks",
+        "artifact_sha256": "e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647"
+      }
+    },
+    {
+      "id": "unknown-is-not-absence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"unknown\",\"engines\":{\"tcp-tls\":\"unknown\",\"noise-tcp\":\"unknown\",\"baft\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "unknown",
+        "tcp_tls": "unknown",
+        "noise_tcp": "unknown",
+        "baft": "unknown",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "unreadable-store",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "unknown",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "known-incompatible",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"incompatible\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "incompatible",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "failed-verification",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"verification_failed\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "verification_failed",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "unsupported-architecture",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-arm64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unsupported_platform\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-arm64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "unsupported_platform",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "unavailable-external-build",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"other\",\"engines\":{\"tcp-tls\":\"unknown\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unsupported_platform\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "other",
+        "tcp_tls": "unknown",
+        "noise_tcp": "bundled",
+        "baft": "unsupported_platform",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "escaped-key-time-zero",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":0,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"unknown\",\"ba\\u0066t\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 0,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "unknown",
+        "baft": "unknown",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "safe-id-limit",
+      "http_status": 200,
+      "expected_host_id": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "body": "{\"contract_version\":2,\"host_id\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "absent",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "max-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":9223372036854775807,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 9223372036854775807,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "absent",
+        "version": null,
+        "artifact_sha256": null
+      }
+    },
+    {
+      "id": "version-limit",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": {
+        "host_id": "node:a1",
+        "observed_unix": 142,
+        "platform": "linux-amd64",
+        "tcp_tls": "bundled",
+        "noise_tcp": "bundled",
+        "baft": "installed_verified",
+        "version": "1111111111111111111111111111111111111111111111111111111111111111",
+        "artifact_sha256": "e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647"
+      }
+    },
+    {
+      "id": "http-202",
+      "http_status": 202,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "http-403",
+      "http_status": 403,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "http-404",
+      "http_status": 404,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "http-500",
+      "http_status": 500,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "wrong-host",
+      "http_status": 200,
+      "expected_host_id": "node:a2",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "empty-host",
+      "http_status": 200,
+      "expected_host_id": "",
+      "body": "{\"contract_version\":2,\"host_id\":\"\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "path-host",
+      "http_status": 200,
+      "expected_host_id": "a/b",
+      "body": "{\"contract_version\":2,\"host_id\":\"a/b\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "non-ascii-host",
+      "http_status": 200,
+      "expected_host_id": "سرور",
+      "body": "{\"contract_version\":2,\"host_id\":\"سرور\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "long-host",
+      "http_status": 200,
+      "expected_host_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "body": "{\"contract_version\":2,\"host_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unsupported-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":1,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "quoted-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":\"2\",\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "fraction-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2.0,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "exponent-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2e0,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "leading-zero-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":02,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "negative-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":-1,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "negative-zero-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":-0,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "quoted-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":\"142\",\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "fraction-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":14.2,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "exponent-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":1e2,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "overflow-observed-time",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":9223372036854775808,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate-host",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate-escaped-engine",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-\\u0074ls\":\"unknown\",\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate-baft-state",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"st\\u0061te\":\"absent\",\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-root-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"ready\":true,\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-engine",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"other\":\"unknown\",\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "missing-engine",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "missing-verified-version-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "missing-nullable-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "untrusted-path",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"path\":\"/tmp/test\",\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "no-guided-setup-as-install",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"guided_setup\":{\"available\":true},\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "array-instead-of-root",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "[2,\"node:a1\",142,\"linux-amd64\",{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}]",
+      "expected": null
+    },
+    {
+      "id": "array-instead-of-engines",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":[\"bundled\",\"bundled\",{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}]}",
+      "expected": null
+    },
+    {
+      "id": "array-instead-of-baft",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":[\"absent\",null,null]}}",
+      "expected": null
+    },
+    {
+      "id": "engine-null",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":null,\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "object-enum",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":{\"bundled\":null},\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "wrong-builtin-state",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"absent\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "baft-not-bundled",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"bundled\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-state",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "missing-pin-and-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "no-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":null,\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "no-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "version-coercion",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":2,\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "empty-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "long-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"11111111111111111111111111111111111111111111111111111111111111111\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "url-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"https://example.test\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "space-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5 0\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "control-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5\\n0\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "uppercase-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"E4F04837253F83B7E52BCA29BD93F0E4B2BD627325A75DEE37D93B1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "short-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "nonhex-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}}}",
+      "expected": null
+    },
+    {
+      "id": "pin-while-unknown",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "version-while-absent",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":\"1\",\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "failed-with-evidence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"verification_failed\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "unrecognized-platform",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"new-target\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-platform-claims-absence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"unknown\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-platform-claims-verified",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"unknown\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "unsupported-platform-claims-verified",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-arm64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0.5.0+dialer-checks\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "unsupported-platform-claims-absence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"other\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "supported-platform-marked-unsupported",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unsupported_platform\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "malformed-json",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}",
+      "expected": null
+    },
+    {
+      "id": "trailing-json",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}{}",
+      "expected": null
+    },
+    {
+      "id": "null-root",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "null",
+      "expected": null
+    },
+    {
+      "id": "object-as-baft-state",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":{\"absent\":null},\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "object-as-platform",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":{\"linux-amd64\":null},\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "version-must-start-with-digit",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"v0.5.0\",\"artifact_sha256\":\"e4f04837253f83b7e52bca29bd93f0e4b2bd627325a75dee37d93b1057513647\"}}}",
+      "expected": null
+    },
+    {
+      "id": "missing-version-while-unknown",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unknown\",\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "unknown-platform-marked-unsupported",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"unknown\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"unsupported_platform\",\"version\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    },
+    {
+      "id": "duplicate-nullable-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null,\"artifact_sha256\":null}}}",
+      "expected": null
+    }
+  ]
+}
