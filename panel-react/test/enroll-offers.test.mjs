@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { expiryUtc, offerState, offersWithHistory, withExpiry } from '../src/enroll-offers.mjs';
+import { canActOnOffer, expiryUtc, offerState, offersWithHistory, withExpiry } from '../src/enroll-offers.mjs';
 
 const source = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 const NOW = 1_800_000_000;
@@ -14,6 +14,43 @@ test('a listed offer keeps its Agent state while its own expires is in the futur
   assert.equal(offerState({ state: 'waiting-for-node', expires: NOW + 60 }, NOW), 'waiting-for-node');
   assert.equal(offerState({ state: 'needs-confirmation', expires: NOW + 60 }, NOW), 'needs-confirmation');
   assert.equal(offerState({ state: 'closed', expires: NOW + 60 }, NOW), 'closed');
+  for (const state of ['signing', 'issued-unconfirmed', 'awaiting-first-report']) {
+    assert.equal(withExpiry([{ state, expires: NOW + 60 }], NOW)[0].state, state);
+  }
+});
+
+test('a gone offer is read-only history until the Agent lists it again', () => {
+  const previous = [{ id: 'a', state: 'needs-confirmation', expires: NOW + 5 }];
+  const history = offersWithHistory([], previous);
+  assert.equal(withExpiry(history, NOW)[0].state, 'unlisted');
+  assert.equal(withExpiry(history, NOW + 6)[0].state, 'unlisted');
+  assert.equal(withExpiry(offersWithHistory(previous, history), NOW)[0].state, 'needs-confirmation');
+});
+
+test('only a current and unexpired request with a fingerprint can be confirmed', () => {
+  const offer = { id: 'a', node_id: 'edge', state: 'needs-confirmation', fingerprint: 'abc', expires: NOW };
+  const list = { status: 'ok', offers: [offer] };
+  const allowed = (row, action, current = { ...list, offers: [row] }, now = NOW) =>
+    canActOnOffer(current, row, action, now);
+  assert.equal(allowed(offer, 'confirm'), true, 'the Agent accepts the last second');
+  assert.equal(allowed({ ...offer, fingerprint: null }, 'confirm'), false);
+  const waiting = { ...offer, state: 'waiting-for-node', fingerprint: null };
+  assert.equal(allowed(waiting, 'deny'), true);
+  assert.equal(allowed(waiting, 'confirm'), false);
+  for (const action of ['confirm', 'deny']) {
+    assert.equal(allowed(offer, action), true);
+    assert.equal(allowed(null, action, list), false);
+    assert.equal(allowed(offer, action, list, NOW + 1), false, 'expired since render');
+    assert.equal(allowed(offer, action, { ...list, status: 'error' }), false);
+    assert.equal(allowed(offer, action, { ...list, status: 'loading' }), false);
+    assert.equal(allowed(offer, action, { ...list, offers: [] }), false);
+    assert.equal(allowed({ ...offer, unlisted: true }, action), false);
+    assert.equal(allowed({ ...offer, expires: undefined }, action), false);
+    assert.equal(allowed({ ...offer, fingerprint: 'other' }, action, list), false);
+    for (const state of ['signing', 'issued-unconfirmed', 'awaiting-first-report', 'closed', 'enrolled']) {
+      assert.equal(allowed({ ...offer, state }, action), false);
+    }
+  }
 });
 
 test('a listed offer whose expires has passed is expired, not closed', () => {
@@ -31,7 +68,7 @@ test('time alone does not override an enrolled offer or an absent timestamp', ()
 
 test('an expiry is quoted as the UTC instant the run note records', () => {
   assert.equal(expiryUtc(NOW), '2027-01-15 08:00 UTC');
-  for (const bad of [undefined, null, NaN, Infinity, 0, -1, '1800000000']) {
+  for (const bad of [undefined, null, NaN, Infinity, 0, -1, '1800000000', Number.MAX_SAFE_INTEGER]) {
     assert.equal(expiryUtc(bad), '', `${String(bad)} is not an expiry`);
   }
 });
@@ -103,6 +140,7 @@ test('confirm reports its answer through the same decision as deny', () => {
     assert.ok(start > 0, `the ${action} handler must exist`);
     const handler = page.slice(start, page.indexOf('};', start));
     assert.match(handler, /actionOutcome\(/, `${action} must use the shared outcome decision`);
+    assert.match(handler, /canActOnOffer\(.*nowSeconds\(\)/, `${action} must check eligibility again on click`);
   }
   const confirm = page.slice(page.indexOf('const confirm = async'), page.indexOf('const deny = async'));
   assert.match(confirm, /fleet\.add\.nosigner/, 'the no-signer answer keeps its specific message');
