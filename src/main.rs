@@ -23,7 +23,6 @@ mod fleet_run;
 mod geoip;
 mod handshake;
 mod history_store;
-#[allow(dead_code)] // proposed v2 inventory projection, no live route
 mod host_engine_inventory;
 #[allow(dead_code)] // proposed host-v2 discovery contract, no live route
 mod host_inventory;
@@ -628,6 +627,13 @@ enum SetupCommand {
 
 #[derive(Debug, Subcommand)]
 enum EngineCommand {
+    /// Report bundled engines and check the local BAFT store against the built-in pin.
+    Inventory {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        host_id: String,
+    },
     /// Check a binary against the manifest's pinned SHA-256 (touches nothing).
     Check {
         #[arg(long)]
@@ -1340,6 +1346,9 @@ async fn run() -> Result<()> {
                 EngineCommand::Verify { store, id } => {
                     let bin = engine_store::verify_current(&store, &id)?;
                     println!("engine {id}: current verified: {}", bin.display());
+                }
+                EngineCommand::Inventory { store, host_id } => {
+                    println!("{}", host_engine_inventory::local_report(&store, &host_id)?);
                 }
                 EngineCommand::Manifest => {
                     print!("{}", baft_engine::PINNED_MANIFEST);

@@ -183,6 +183,40 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn inventory_checks_current_bytes_and_builtin_pin_without_installing() {
+        use crate::host_engine_inventory::*;
+
+        let t = Tmp::new();
+        let store = t.0.join("store");
+        assert!(local_report(&store, "bad/id").is_err());
+        let body = local_report(&store, "node-1").unwrap();
+        let report = decode_engine_inventory(200, &body, "node-1").unwrap();
+        assert_eq!(report.engines.baft.state, BaftState::Absent);
+        assert!(!store.exists());
+
+        let (man, bin) = release(&t, "fixture", b"fixture engine");
+        let text = fs::read_to_string(&man).unwrap().replace("demo", "baft");
+        fs::write(&man, text).unwrap();
+        let pin = load_manifest(&man, "baft").unwrap();
+        install(&store, &man, "baft", &bin).unwrap();
+        let observe = || observe_baft(&store, &Platform::LinuxAmd64, &pin);
+        let valid = observe();
+        assert_eq!(valid.state, BaftState::InstalledVerified);
+        assert_eq!(valid.version.as_deref(), Some("1"));
+        assert_eq!(valid.artifact_sha256, Some(pin.artifact_sha256.clone()));
+        let body = local_report(&store, "node-1").unwrap();
+        let report = decode_engine_inventory(200, &body, "node-1").unwrap();
+        assert_eq!(report.engines.baft.state, BaftState::Incompatible);
+        assert!(report.engines.baft.version.is_none());
+        let binary = verify_current(&store, "baft").unwrap();
+        fs::write(binary, b"tampered").unwrap();
+        assert_eq!(observe().state, BaftState::VerificationFailed);
+        let arm = observe_baft(&store, &Platform::LinuxArm64, &pin);
+        assert_eq!(arm.state, BaftState::UnsupportedPlatform);
+    }
+
+    #[test]
     fn install_upgrade_rollback_and_negative_probes() {
         let t = Tmp::new();
         let store = t.0.join("store");

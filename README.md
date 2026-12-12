@@ -143,6 +143,22 @@ To rehearse it without touching the host, add `--destdir /tmp/root` (staging: no
 
 **ساخت و نصب از سورس (فارسی):** مخزن را با `cargo build --release` بسازید و با `sudo scripts/install.sh --binary target/release/baft-tunnel --register t1` نصب کنید. برای آزمایش بدون تغییر میزبان، `--destdir /tmp/root` را اضافه کنید (فقط فایل؛ بدون کاربر، مالکیت، systemd یا توکن). ارتقا با `sudo scripts/update.sh --binary target/release/baft-tunnel` و حذف با `sudo scripts/uninstall.sh --stop` انجام می‌شود؛ پیکربندی و کلیدها بدون `--purge-config --yes` می‌مانند. دستورهای PKI، جفت‌سازی خودکار و Fleet به `/usr/bin/openssl` نیاز دارند.
 
+## Local engine inventory
+
+Run `baft-tunnel engine inventory --store /path/to/engine-store --host-id node-1`
+with the same store used by `engine install`. The host ID is an operator-supplied
+label. The command writes a host-v2 JSON report to stdout without launching an
+engine or changing the store. A successful command means the report is valid.
+Check `engines.baft.state` before selecting BAFT.
+
+- `installed_verified` means the current artifact matches the bundled SHA-256 pin.
+- `incompatible` means the stored release verifies against its own manifest but differs from the pin.
+- `absent` means there is no current installation at the selected path.
+- `verification_failed`, `unsupported_platform` and `unknown` are unavailable states.
+
+The report covers the selected store only. Standalone binaries, running processes,
+certificate health and end-to-end connectivity require separate checks.
+
 ## Security model
 
 Security is part of the transport design, not an optional add-on.

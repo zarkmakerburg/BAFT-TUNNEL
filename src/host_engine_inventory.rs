@@ -1,12 +1,11 @@
-//! Proposed host-v2 engine observations. No route, store access or installation authority.
+//! Host-v2 engine inventory and read-only local observations.
 
 use crate::host_wire::{digest, identifier, object_only, string_enum};
 use serde::Deserialize;
 
 const MAX_BODY_BYTES: usize = 4096;
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Platform {
     LinuxAmd64,
@@ -15,16 +14,14 @@ pub enum Platform {
     Unknown,
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Builtin {
     Bundled,
     Unknown,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BaftState {
     InstalledVerified,
@@ -35,8 +32,7 @@ pub enum BaftState {
     Unknown,
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaftInstallation {
     #[serde(deserialize_with = "string_enum")]
@@ -48,8 +44,7 @@ pub struct BaftInstallation {
     pub artifact_sha256: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Engines {
     #[serde(rename = "tcp-tls", deserialize_with = "string_enum")]
@@ -60,7 +55,7 @@ pub struct Engines {
     pub baft: BaftInstallation,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostEngineInventory {
     contract_version: u32,
@@ -99,6 +94,89 @@ impl BaftInstallation {
             _ => supported,
         }
     }
+}
+
+pub(crate) fn observe_baft(
+    store: &std::path::Path,
+    platform: &Platform,
+    pin: &crate::runtime_host::EngineRuntime,
+) -> BaftInstallation {
+    use BaftState::*;
+    let unavailable = |state| BaftInstallation {
+        state,
+        version: None,
+        artifact_sha256: None,
+    };
+    if *platform != Platform::LinuxAmd64 {
+        return unavailable(UnsupportedPlatform);
+    }
+    let current = store.join("baft/current");
+    let target = match std::fs::read_link(&current) {
+        Ok(target) => target,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return unavailable(Absent);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+            return unavailable(VerificationFailed);
+        }
+        Err(_) => return unavailable(Unknown),
+    };
+    let Some(sha) = target.to_str().and_then(|s| s.strip_prefix("releases/")) else {
+        return unavailable(VerificationFailed);
+    };
+    if !digest(sha) {
+        return unavailable(VerificationFailed);
+    }
+    let Ok(binary) = crate::engine_store::verify_current(store, "baft") else {
+        return unavailable(VerificationFailed);
+    };
+    let expected = store.join("baft").join(&target).join("engine");
+    if binary != expected || std::fs::read_link(current).ok().as_ref() != Some(&target) {
+        return unavailable(Unknown);
+    }
+    if !sha.eq_ignore_ascii_case(&pin.artifact_sha256) {
+        return unavailable(Incompatible);
+    }
+    BaftInstallation {
+        state: InstalledVerified,
+        version: Some(pin.version.clone()),
+        artifact_sha256: Some(sha.to_owned()),
+    }
+}
+
+pub fn local_report(store: &std::path::Path, host_id: &str) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    anyhow::ensure!(identifier(host_id), "invalid host id");
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Platform::LinuxAmd64,
+        ("linux", "aarch64") => Platform::LinuxArm64,
+        _ => Platform::Other,
+    };
+    let manifest = crate::runtime_host::Manifest::parse(crate::baft_engine::PINNED_MANIFEST)?;
+    let pin = manifest.engine("baft").context("missing BAFT pin")?;
+    let baft = observe_baft(store, &platform, pin);
+    let report = HostEngineInventory {
+        contract_version: 2,
+        host_id: host_id.to_owned(),
+        observed_unix: SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?,
+        platform,
+        engines: Engines {
+            tcp_tls: Builtin::Bundled,
+            noise_tcp: Builtin::Bundled,
+            baft,
+        },
+    };
+    let body = serde_json::to_string(&report)?;
+    anyhow::ensure!(
+        decode_engine_inventory(200, &body, host_id).is_some(),
+        "invalid local inventory"
+    );
+    Ok(body)
 }
 
 /// A malformed, unavailable or misdirected report is never evidence of absence.
