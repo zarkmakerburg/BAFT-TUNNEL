@@ -50,7 +50,23 @@ now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 units=$(systemctl list-unit-files --no-legend 'baft-tunnel*.service' 2>/dev/null | awk '{print $1}' | paste -sd, -)
 [ -n "$units" ] || units=none
 installed=no
-if id baft-tunnel >/dev/null 2>&1; then installed=yes; fi
+if [ -f /usr/local/bin/baft-tunnel ] && [ -x /usr/local/bin/baft-tunnel ]; then installed=yes; fi
+tunnel_user=no
+if id baft-tunnel >/dev/null 2>&1; then tunnel_user=yes; fi
+# Report only fixed product path labels and systemd unit types, never file contents.
+remaining=none
+for path in /etc/baft-tunnel /var/lib/baft-tunnel /var/lib/baft-tunnel-agent /var/lib/baft-tunnel-control /usr/local/bin/baft-tunnel /usr/local/lib/baft-tunnel /usr/local/lib/baft-tunnel-engines; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    if [ "$remaining" = none ]; then remaining=$path; else remaining="$remaining,$path"; fi
+  fi
+done
+unit_types() {
+  local rows
+  if ! rows=$(systemctl "$@" --no-legend --no-pager 'baft-tunnel*'); then echo unknown; return; fi
+  if [ -z "$rows" ]; then echo none; return; fi
+  printf '%s\n' "$rows" | awk '{print $1}' | awk -F. '{print $NF}' | sort | uniq -c | awk '{print $2 "=" $1}' | paste -sd, -
+}
+printf 'tunnel_user=%s remaining=%s files=%s active=%s ' "$tunnel_user" "$remaining" "$(unit_types list-unit-files)" "$(unit_types list-units --state=active)"
 agent=no
 if id baft-tunnel-agent >/dev/null 2>&1; then agent=yes; fi
 conf=none
