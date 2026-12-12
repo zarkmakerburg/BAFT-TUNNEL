@@ -8,6 +8,8 @@ for f in "baft-tunnel-${TAG}-linux-x86_64" "baft-tunnel-${TAG}-linux-x86_64.tar.
          "baft-operator-${TAG}-android.apk" "release-manifest-${TAG}.json"; do
   [[ -f "dist/$f" && ! -L "dist/$f" && -s "dist/$f" ]] || { echo "::error::invalid release artifact $f"; exit 1; }
 done
-[[ "$(find dist -mindepth 1 -printf x | wc -c)" == 8 ]] || { echo "::error::unexpected files in the handover"; exit 1; }
+shopt -s dotglob nullglob
+entries=(dist/*)
+(( ${#entries[@]} == 8 )) || { echo "::error::unexpected files in the handover"; exit 1; }
 MAIN_SHA="$(git rev-parse HEAD)" scripts/release/make-release-manifest.sh --check
 (cd dist && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
