@@ -43,27 +43,38 @@ data class DiagnosticsReport(
     val nextActionText: String?
         get() = (nextAction?.get("text") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
-    val isVerified: Boolean get() = verified == true
+    // Missing evidence stays unknown, even when verified_unix records a previous success.
+    val isVerified: Boolean? get() = verified
 
     fun tier(id: String): DiagTier? = tiers.firstOrNull { it.id == id }
 }
 
 object DiagnosticsJson {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val json = Json { ignoreUnknownKeys = true }
 
-    /** Null when there is no tiers array, so a screen never shows fake diagnostic success. */
+    /** v1 records the time of this run separately from its last successful verification. */
     fun parse(text: String): DiagnosticsReport? = try {
         val root = json.parseToJsonElement(text) as? JsonObject
-        if (root == null || !root.containsKey("tiers")) {
+        if (root == null || root["diagnostics_version"] != JsonPrimitive(1) || !root.containsKey("tiers")) {
             null
         } else {
-            json.decodeFromJsonElement(DiagnosticsReport.serializer(), root)
+            json.decodeFromJsonElement(DiagnosticsReport.serializer(), root).takeIf { report ->
+                report.tiers.isNotEmpty() && report.tiers.none { it.id.isBlank() } &&
+                    (report.atUnix == null || report.atUnix in 1..253_402_300_799L) &&
+                    (report.verified != true || report.hasVerificationEvidence())
+            }
         }
     } catch (_: Exception) {
         null
+    }
+
+    // Mirror the Agent's highest uninterrupted passing tier. A previous report's verification
+    // cannot attest to this run, even if both documents name the same engine.
+    private fun DiagnosticsReport.hasVerificationEvidence(): Boolean {
+        if (atUnix == null || verifiedUnix != atUnix) return false
+        val highest = tiers.takeWhile { it.result == "pass" || it.result == "not_applicable" }
+            .lastOrNull { it.result == "pass" }?.id
+        return highest == highestPassedTier && (highest == "data_path" || highest == "integrity")
     }
 }
 

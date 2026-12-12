@@ -127,7 +127,7 @@ class InstallNavInstrumentedTest {
             back(scenario)
             rule.onNodeWithText(strings.settingsBody).assertIsDisplayed()
 
-            listOf("Engines" to "Modular transport engines", "Diagnostics" to "Node and tunnel health").forEach { (label, subtitle) ->
+            listOf(strings.enginesTitle to strings.enginesSubtitle, strings.diagTitle to strings.diagSubtitle).forEach { (label, subtitle) ->
                 tap(label)
                 rule.onNodeWithText(subtitle).assertIsDisplayed()
                 rule.onNodeWithText(strings.settingsBody).assertDoesNotExist()

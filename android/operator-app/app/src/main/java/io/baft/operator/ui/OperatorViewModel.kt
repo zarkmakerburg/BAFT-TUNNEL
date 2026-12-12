@@ -175,6 +175,10 @@ class OperatorViewModel @JvmOverloads constructor(
         private set
     var diagnosticsBusy by mutableStateOf(false)
         private set
+    var diagnosticsLoading by mutableStateOf(false)
+        private set
+    var diagnosticsStored by mutableStateOf(false)
+        private set
     var geo by mutableStateOf<GeoReport?>(null)
         private set
     var geoError by mutableStateOf<String?>(null)
@@ -193,6 +197,7 @@ class OperatorViewModel @JvmOverloads constructor(
     private var terminalJob: Job? = null
     private var installJob: Job? = null
     private var generation = 0L
+    private var enginesSequence = 0L
     // A run supersedes earlier stored-report reads within this connection. Old HTTP work still
     // belongs to connectionWork and drains normally; only its permission to publish is retired.
     private var diagnosticsSequence = 0L
@@ -335,9 +340,12 @@ class OperatorViewModel @JvmOverloads constructor(
         tunnels = TunnelsState()
         enginesCatalog = null
         enginesError = null
+        enginesSequence += 1
         diagnostics = null
         diagnosticsError = null
         diagnosticsBusy = false
+        diagnosticsLoading = false
+        diagnosticsStored = false
         diagnosticsSequence += 1
         geo = null
         geoError = null
@@ -580,8 +588,14 @@ class OperatorViewModel @JvmOverloads constructor(
     /** Reads the engine catalog from the Agent, preserving failures separately from evidence. */
     fun refreshEngines() {
         val context = liveContext() ?: return
+        val sequence = ++enginesSequence
         launchFor(context.target) {
-            request(context) { agentApi.engines(context.port, context.profile.agentToken) }
+            val answer = request(context) { agentApi.engines(context.port, context.profile.agentToken) }
+            if (sequence != enginesSequence) {
+                addLog("engine catalog read ignored: a newer request owns the catalog")
+                return@launchFor
+            }
+            answer
                 .onSuccess { cat ->
                     enginesCatalog = cat
                     enginesError = null
@@ -601,12 +615,15 @@ class OperatorViewModel @JvmOverloads constructor(
         val context = liveContext() ?: return
         if (diagnosticsBusy) return
         val sequence = ++diagnosticsSequence
+        diagnosticsLoading = true
         launchFor(context.target) {
             val answer = request(context) { agentApi.diagnostics(context.port, context.profile.agentToken) }
             if (sequence != diagnosticsSequence) {
                 addLog("diagnostics read ignored: a newer request owns the report")
                 return@launchFor
             }
+            diagnosticsLoading = false
+            diagnosticsStored = answer.getOrNull() != null
             answer
                 .onSuccess { report ->
                     diagnostics = report
@@ -628,6 +645,8 @@ class OperatorViewModel @JvmOverloads constructor(
         if (diagnosticsBusy) return
         val sequence = ++diagnosticsSequence
         diagnosticsBusy = true
+        diagnosticsLoading = false
+        diagnosticsStored = false
         diagnostics = null
         diagnosticsError = null
         launchFor(context.target, write = "diagnostics run") {
