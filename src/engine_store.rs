@@ -192,7 +192,13 @@ mod tests {
         assert!(local_report(&store, "bad/id").is_err());
         let body = local_report(&store, "node-1").unwrap();
         let report = decode_engine_inventory(200, &body, "node-1").unwrap();
-        assert_eq!(report.engines.baft.state, BaftState::Absent);
+        let supported = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        let expected = if supported {
+            BaftState::Absent
+        } else {
+            BaftState::UnsupportedPlatform
+        };
+        assert_eq!(report.engines.baft.state, expected);
         assert!(!store.exists());
 
         let (man, bin) = release(&t, "fixture", b"fixture engine");
@@ -207,13 +213,26 @@ mod tests {
         assert_eq!(valid.artifact_sha256, Some(pin.artifact_sha256.clone()));
         let body = local_report(&store, "node-1").unwrap();
         let report = decode_engine_inventory(200, &body, "node-1").unwrap();
-        assert_eq!(report.engines.baft.state, BaftState::Incompatible);
+        let expected = if supported {
+            BaftState::Incompatible
+        } else {
+            BaftState::UnsupportedPlatform
+        };
+        assert_eq!(report.engines.baft.state, expected);
         assert!(report.engines.baft.version.is_none());
         let binary = verify_current(&store, "baft").unwrap();
         fs::write(binary, b"tampered").unwrap();
         assert_eq!(observe().state, BaftState::VerificationFailed);
-        let arm = observe_baft(&store, &Platform::LinuxArm64, &pin);
-        assert_eq!(arm.state, BaftState::UnsupportedPlatform);
+        for platform in [Platform::LinuxArm64, Platform::Other, Platform::Unknown] {
+            let observation = observe_baft(&store, &platform, &pin);
+            assert!(observation.consistent_with(&platform));
+            let expected = if platform == Platform::Unknown {
+                BaftState::Unknown
+            } else {
+                BaftState::UnsupportedPlatform
+            };
+            assert_eq!(observation.state, expected);
+        }
     }
 
     #[test]
