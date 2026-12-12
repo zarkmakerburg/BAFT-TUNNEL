@@ -11,7 +11,7 @@
 
 #![allow(dead_code)] // wired into the tunnel in step 4b (ADR-0040)
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ pub enum TokenError {
     BindingMismatch,
     /// The issuing session has not dropped. The token is kept: this is a race, not an attack.
     StillAlive,
+    /// The destination has no capacity. The token and stream owners are kept for a retry.
+    TooManyStreams,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +69,8 @@ impl fmt::Debug for Registry {
     }
 }
 
-/// Result of a successful redeem: the streams the old session carried, now owned by the new one.
+/// Inventory of the streams the old session carried before a successful redeem.
+/// Selected streams now belong to the new session; unselected ones have been released.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Redeemed {
     pub streams: Vec<u64>,
@@ -176,13 +179,28 @@ impl Registry {
 
     /// Redeem a token for a new, live session. The old session must have dropped (H2). On success
     /// its streams move to `new_session` atomically and the old entry and token are gone. A
-    /// mismatch or expiry burns the token; `StillAlive` and `Unknown` do not.
+    /// mismatch or expiry burns the token; `StillAlive`, `Unknown` and `TooManyStreams` do not.
     pub fn redeem(
         &mut self,
         token: &[u8; 16],
         binding: &[u8; 32],
         new_session: SessionId,
         now: Duration,
+    ) -> Result<Redeemed, TokenError> {
+        self.redeem_selected(token, binding, new_session, now, None)
+    }
+
+    /// Redeem only the selected old streams, or all of them when `selected` is `None`.
+    /// For a valid token, capacity is checked before consuming it or changing stream owners.
+    /// Unselected old streams are released on success; the full old inventory is returned
+    /// so the caller can close their local sockets. Unknown selected ids consume no capacity.
+    pub fn redeem_selected(
+        &mut self,
+        token: &[u8; 16],
+        binding: &[u8; 32],
+        new_session: SessionId,
+        now: Duration,
+        selected: Option<&HashSet<u64>>,
     ) -> Result<Redeemed, TokenError> {
         let Some(&old) = self.by_token.get(token) else {
             return Err(TokenError::Unknown);
@@ -212,12 +230,25 @@ impl Registry {
             self.remove(old);
             return Err(TokenError::BindingMismatch);
         }
+        let incoming = entry
+            .streams
+            .iter()
+            .filter(|stream| selected.is_none_or(|ids| ids.contains(*stream)))
+            .count();
+        let destination = self.sessions.get(&new_session).expect("checked above");
+        if destination.streams.len().saturating_add(incoming) > MAX_STREAMS_PER_SESSION {
+            return Err(TokenError::TooManyStreams);
+        }
         let old_entry = self.remove_keep_streams(old);
         let streams: Vec<u64> = old_entry.streams.iter().copied().collect();
         let new = self.sessions.get_mut(&new_session).expect("checked above");
         for s in &streams {
-            new.streams.insert(*s);
-            self.owner.insert(*s, new_session);
+            if selected.is_none_or(|ids| ids.contains(s)) {
+                new.streams.insert(*s);
+                self.owner.insert(*s, new_session);
+            } else {
+                self.owner.remove(s);
+            }
         }
         Ok(Redeemed { streams })
     }
@@ -336,6 +367,82 @@ mod tests {
             r.bind_stream(b, i).unwrap();
         }
         assert_eq!(r.bind_stream(b, 9999), Err(RegistryError::TooManyStreams));
+    }
+
+    #[test]
+    fn redeem_preserves_the_stream_limit_and_capacity_refusal_is_retryable() {
+        let mut r = Registry::new(G, 4);
+        let old = r.register([1; 16], [9; 32], secs(0)).unwrap();
+        for id in 0..(MAX_STREAMS_PER_SESSION - 1) as u64 {
+            r.bind_stream(old, id).unwrap();
+        }
+        let new = r.register([2; 16], [8; 32], secs(0)).unwrap();
+        r.bind_stream(new, 1000).unwrap();
+        r.bind_stream(new, 1001).unwrap();
+        r.drop_session(old, secs(1));
+        assert!(
+            r.redeem(&[1; 16], &[9; 32], new, secs(2)).is_err(),
+            "resume must not exceed the destination session stream limit"
+        );
+        assert_eq!(r.len(), 2);
+        assert_eq!(r.stream_count(), MAX_STREAMS_PER_SESSION + 1);
+        for id in 0..(MAX_STREAMS_PER_SESSION - 1) as u64 {
+            assert_eq!(r.owner_of(id), Some(old));
+        }
+        assert_eq!(r.owner_of(1000), Some(new));
+        assert_eq!(r.owner_of(1001), Some(new));
+
+        // Free one slot: the same token must now work, filling the destination exactly.
+        r.unbind_stream(1001);
+        let resumed = r.redeem(&[1; 16], &[9; 32], new, secs(3)).unwrap();
+        assert_eq!(resumed.streams.len(), MAX_STREAMS_PER_SESSION - 1);
+        assert_eq!(r.stream_count(), MAX_STREAMS_PER_SESSION);
+        assert_eq!(r.owner_of(1000), Some(new));
+        for id in resumed.streams {
+            assert_eq!(r.owner_of(id), Some(new));
+        }
+        assert_eq!(r.bind_stream(new, 1002), Err(RegistryError::TooManyStreams));
+
+        // A full session can still move into an empty replacement, consuming its token once.
+        r.drop_session(new, secs(4));
+        let next = r.register([3; 16], [7; 32], secs(5)).unwrap();
+        let resumed = r.redeem(&[2; 16], &[8; 32], next, secs(6)).unwrap();
+        assert_eq!(resumed.streams.len(), MAX_STREAMS_PER_SESSION);
+        assert_eq!(r.owner_of(1000), Some(next));
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            r.redeem(&[2; 16], &[8; 32], next, secs(6)),
+            Err(TokenError::Unknown)
+        );
+    }
+
+    #[test]
+    fn capacity_refusal_keeps_original_grace_and_binding_checks() {
+        for (binding, now, expected) in [
+            ([0; 32], secs(3), TokenError::BindingMismatch),
+            ([9; 32], secs(62), TokenError::Expired),
+        ] {
+            let mut r = Registry::new(G, 4);
+            let old = r.register([1; 16], [9; 32], secs(0)).unwrap();
+            r.bind_stream(old, 1).unwrap();
+            r.drop_session(old, secs(1));
+            let new = r.register([2; 16], [8; 32], secs(2)).unwrap();
+            for id in 1000..1000 + MAX_STREAMS_PER_SESSION as u64 {
+                r.bind_stream(new, id).unwrap();
+            }
+            assert_eq!(
+                r.redeem(&[1; 16], &[9; 32], new, secs(2)),
+                Err(TokenError::TooManyStreams)
+            );
+            // Full capacity must not mask a bad binding or extend the original drop's grace.
+            assert_eq!(r.redeem(&[1; 16], &binding, new, now), Err(expected));
+            assert_eq!(r.owner_of(1), None);
+            assert_eq!(r.stream_count(), MAX_STREAMS_PER_SESSION);
+            assert_eq!(
+                r.redeem(&[1; 16], &[9; 32], new, now),
+                Err(TokenError::Unknown)
+            );
+        }
     }
 
     #[test]

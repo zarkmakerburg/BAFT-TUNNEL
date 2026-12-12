@@ -132,11 +132,11 @@ impl ResumeHello {
             &self.old_client_nonce,
             &self.old_server_nonce,
         );
+        let listed: HashSet<u64> = self.streams.iter().map(|s| s.stream_id).collect();
         let owned = registry
-            .redeem(&token, &binding, new_session, now)
+            .redeem_selected(&token, &binding, new_session, now, Some(&listed))
             .map_err(WireError::Token)?
             .streams;
-        let listed: HashSet<u64> = self.streams.iter().map(|s| s.stream_id).collect();
         let owned_set: HashSet<u64> = owned.iter().copied().collect();
         let mut out = Redeemed::default();
         for pos in &self.streams {
@@ -148,7 +148,6 @@ impl ResumeHello {
         }
         for id in owned {
             if !listed.contains(&id) {
-                registry.unbind_stream(id);
                 out.orphaned.push(id);
             }
         }
@@ -304,6 +303,50 @@ mod tests {
             h2.redeem(&mut reg, new, &who("iran", "abroad", "t", D), NOW),
             Err(WireError::Token(TokenError::Unknown)),
             "a replayed hello must not work"
+        );
+    }
+
+    #[test]
+    fn hello_capacity_counts_only_owned_streams_selected_for_resume() {
+        let (cn, sn) = ("a".repeat(64), "b".repeat(64));
+        let mut reg = Registry::new(Duration::from_secs(60), 4);
+        let (new, token) = setup(&mut reg, &cn, &sn);
+        let old = reg.owner_of(1).unwrap();
+        for id in 1000..1000 + MAX_RESUME_STREAMS as u64 - 1 {
+            reg.bind_stream(new, id).unwrap();
+        }
+        let mut h = hello(&token, &cn, &sn);
+        h.streams.push(StreamPos {
+            stream_id: 3,
+            recv_offset: 0,
+        });
+        assert!(
+            h.redeem(&mut reg, new, &who("iran", "abroad", "t", D), NOW)
+                .is_err(),
+            "resume hello must not exceed the destination session stream limit"
+        );
+        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.stream_count(), MAX_RESUME_STREAMS + 1);
+        assert_eq!(reg.owner_of(1), Some(old));
+        assert_eq!(reg.owner_of(3), Some(old));
+        assert_eq!(reg.owner_of(1000), Some(new));
+
+        // The known subset fits. A listed unknown id is Gone and consumes no capacity.
+        h.streams[1].stream_id = 2;
+        let out = h
+            .redeem(&mut reg, new, &who("iran", "abroad", "t", D), NOW)
+            .unwrap();
+        assert_eq!(out.resumable, vec![h.streams[0].clone()]);
+        assert_eq!(out.gone, vec![2]);
+        assert_eq!(out.orphaned, vec![3]);
+        assert_eq!(reg.owner_of(1), Some(new));
+        assert_eq!(reg.owner_of(3), None);
+        assert_eq!(reg.owner_of(1000), Some(new));
+        assert_eq!(reg.stream_count(), MAX_RESUME_STREAMS);
+        assert_eq!(reg.len(), 1);
+        assert_eq!(
+            h.redeem(&mut reg, new, &who("iran", "abroad", "t", D), NOW),
+            Err(WireError::Token(TokenError::Unknown))
         );
     }
 
