@@ -44,11 +44,11 @@ for side in iran abroad; do
     tar -xf - -C "$dir"
     bash "$dir/uninstall.sh" --stop --purge-config --yes >"$dir/result" 2>&1 || { echo "BAFT uninstall failed"; exit 1; }
     for path in /etc/baft-tunnel /var/lib/baft-tunnel /var/lib/baft-tunnel-agent /var/lib/baft-tunnel-control /usr/local/bin/baft-tunnel /usr/local/lib/baft-tunnel /usr/local/lib/baft-tunnel-engines; do
-      test ! -e "$path" && test ! -L "$path" || exit 1
+      test ! -e "$path" && test ! -L "$path" || { echo "remaining product path: $path"; exit 1; }
     done
     units=$(systemctl list-unit-files --no-legend "baft-tunnel*")
-    test -z "$units"
+    test -z "$units" || { echo "remaining unit files"; exit 1; }
     active=$(systemctl list-units --state=active --no-legend "baft-tunnel*")
-    test -z "$active"'
+    test -z "$active" || { echo "remaining active units"; exit 1; }'
   echo "BAFT_RESET side=$side removed=pass units=absent"
 done
