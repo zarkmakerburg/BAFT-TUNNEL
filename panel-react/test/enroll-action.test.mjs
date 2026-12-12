@@ -10,9 +10,35 @@ import { actionOutcome } from '../src/enroll-action.mjs';
 
 const source = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 
-test('a 200 answer is the only success', () => {
-  assert.deepEqual(actionOutcome({ status: 200, body: { state: 'closed' } }), { ok: true, reason: '' });
-  assert.deepEqual(actionOutcome({ status: 200, body: { state: 'enrolled' } }), { ok: true, reason: '' });
+test('only confirm accepts an issued-unconfirmed receipt, and only deny accepts closed', () => {
+  const issued = { status: 202, body: { state: 'issued-unconfirmed' } };
+  const closed = { status: 200, body: { state: 'closed' } };
+  assert.deepEqual(actionOutcome(issued, 'confirm'), { ok: true, reason: '' });
+  assert.deepEqual(actionOutcome(closed, 'deny'), { ok: true, reason: '' });
+  assert.equal(actionOutcome(issued, 'deny').ok, false);
+  assert.equal(actionOutcome(issued).ok, false);
+  assert.equal(actionOutcome(closed, 'confirm').ok, false);
+  for (const bad of [
+    { status: 200, body: { state: 'enrolled' } },
+    { status: 200, body: issued.body },
+    { status: 202, body: closed.body },
+    { status: 202, body: { state: 'enrolled' } },
+    { ...issued, body: { ...issued.body, error: 'failed' } },
+    { ...closed, body: { ...closed.body, error: 'failed' } },
+    { status: 202 }, { status: 200 },
+  ]) {
+    for (const action of ['confirm', 'deny']) assert.equal(actionOutcome(bad, action).ok, false);
+  }
+});
+
+test('both languages describe the outstanding first report after a confirm receipt', () => {
+  const page = source('pages/AddServer.tsx');
+  const i18n = source('i18n.ts');
+  assert.match(page, /actionOutcome\(r, 'confirm'\)/);
+  assert.match(page, /fleet\.add\.issued/);
+  assert.doesNotMatch(page, /fleet\.add\.done/);
+  assert.match(i18n, /'fleet\.add\.issued': '.*first report/);
+  assert.match(i18n, /'fleet\.add\.issued': '.*نخستین گزارش/);
 });
 
 test('an Agent error string is the reason, not a generic failure', () => {

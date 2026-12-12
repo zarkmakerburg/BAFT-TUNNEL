@@ -10,4 +10,4 @@ export interface ActionOutcome {
   reason: string;
 }
 
-export function actionOutcome(response: AgentAnswer | null | undefined): ActionOutcome;
+export function actionOutcome(response: AgentAnswer | null | undefined, action: 'confirm' | 'deny'): ActionOutcome;

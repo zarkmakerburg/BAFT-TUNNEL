@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { offersFrom } from '../src/enroll-view.mjs';
+import { offersFrom, pollOffers } from '../src/enroll-view.mjs';
 
 const list = [{ id: 'o1', node_id: 'n1', state: 'waiting-for-node' }];
 const shown = { status: 'ok', offers: list, why: '' };
@@ -25,6 +25,48 @@ test('a body without an offers array is a failure, not zero offers', () => {
   const got = offersFrom({ status: 200, body: { ok: true } }, shown);
   assert.equal(got.status, 'error');
   assert.equal(got.why, 'HTTP 200');
+});
+
+test('malformed or ambiguous offer rows cannot turn stale data into a fresh read', () => {
+  assert.equal(offersFrom({ status: 200, body: { offers: list, error: 'failed' } }, shown).status, 'error');
+  for (const offers of [[null], [{}], [...list, ...list], [{ ...list[0], fingerprint: {} }], [{ ...list[0], expires: 'bad' }]]) {
+    const got = offersFrom({ status: 200, body: { offers } }, shown);
+    assert.equal(got.status, 'error');
+    assert.equal(got.offers, shown.offers);
+  }
+});
+
+test('a late read from before an action cannot overwrite the next list or its error', async () => {
+  for (const current of [{ status: 200, body: { offers: [] } }, null]) {
+    let resolve;
+    const pending = new Promise((done) => { resolve = done; });
+    const seen = [];
+    const cancel = pollOffers(() => pending, (answer) => seen.push(answer));
+    cancel();
+    const stop = pollOffers(async () => {
+      if (!current) throw new Error('offline');
+      return current;
+    }, (answer) => seen.push(answer));
+    try {
+      resolve({ status: 200, body: { offers: list } });
+      await new Promise((done) => setImmediate(done));
+      assert.deepEqual(seen, [current]);
+    } finally { stop(); }
+  }
+});
+
+test('a stalled list becomes stale and its late answer is ignored', async () => {
+  let resolve;
+  const pending = new Promise((done) => { resolve = done; });
+  const seen = [];
+  const stop = pollOffers(() => pending, (answer) => seen.push(answer), 0);
+  try {
+    await new Promise((done) => setTimeout(done, 10));
+    assert.deepEqual(seen, [null]);
+    resolve({ status: 200, body: { offers: list } });
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(seen, [null]);
+  } finally { stop(); }
 });
 
 test('a first read that fails claims nothing at all', () => {

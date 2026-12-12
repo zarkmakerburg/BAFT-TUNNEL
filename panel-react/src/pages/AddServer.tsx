@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApp } from '../app';
 import { Banner, CopyButton, Field, Ltr, Pill } from '../components/ui';
 import { actionOutcome } from '../enroll-action.mjs';
-import { expiryUtc, offersWithHistory, withExpiry } from '../enroll-offers.mjs';
+import { canActOnOffer, expiryUtc, offersWithHistory, validExpiry, withExpiry } from '../enroll-offers.mjs';
 import type { Kind } from '../derive';
-import { offersFrom, type Offer, type OffersList } from '../enroll-view.mjs';
+import { offersFrom, pollOffers, type Offer, type OffersList } from '../enroll-view.mjs';
 
-interface Secrets { id: string; node_id: string; join_offer: string; expires?: number }
+interface Secrets { id: string; node_id: string; join_offer: string; expires: number }
+const nowSeconds = () => Math.floor(Date.now() / 1000);
 const KIND: Record<string, Kind> = {
   'waiting-for-node': 'info',
   'needs-confirmation': 'warn',
@@ -30,24 +31,45 @@ export function AddServer() {
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [now, setNow] = useState(nowSeconds);
 
-  const refresh = useCallback(async () => {
-    // No answer at all (Agent down, request aborted) is a failure to report, not an empty fleet.
-    const r = await call('GET', '/v1/fleet/enroll').catch(() => null);
-    setList((prev) => {
-      const next = offersFrom(r, prev);
-      if (next.status !== 'ok' || !next.offers) return next;
-      // A successful read also ages each row against `expires` and keeps a row the Agent no
-      // longer lists as unlisted, so a cancel is not read as the node having vanished.
-      const fresh = withExpiry(next.offers, Math.floor(Date.now() / 1000));
-      return { ...next, offers: offersWithHistory(fresh, prev.offers) };
-    });
-  }, [call]);
   useEffect(() => {
-    void refresh();
-    const h = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(h);
-  }, [refresh]);
+    if (busy) return;
+    return pollOffers(() => call('GET', '/v1/fleet/enroll'), (r) => {
+      setNow(nowSeconds());
+      setList((prev) => {
+        const next = offersFrom(r, prev);
+        if (next.status !== 'ok' || !next.offers) return next;
+        return { ...next, offers: offersWithHistory(next.offers, prev.offers) };
+      });
+    });
+  }, [call, busy, retry]);
+
+  // Expiry still advances if the Agent stops answering.
+  useEffect(() => {
+    let next = secrets?.expires ?? Infinity;
+    for (const o of list.offers ?? []) {
+      if (!o.unlisted && o.state !== 'enrolled' && o.expires && o.expires >= now) next = Math.min(next, o.expires);
+    }
+    if (!Number.isFinite(next)) return;
+    const delay = Math.min((next + 1) * 1000 - Date.now(), 2_147_483_647);
+    const h = window.setTimeout(() => setNow(nowSeconds()), delay);
+    return () => window.clearTimeout(h);
+  }, [secrets, list.offers, now]);
+  // A consumed, withdrawn or expired code can no longer be shared.
+  useEffect(() => {
+    if (!secrets) return;
+    const offer = list.offers?.find((o) => o.id === secrets.id);
+    if (now > secrets.expires || list.status === 'unavailable' ||
+        (list.status === 'ok' && (offer?.state !== 'waiting-for-node' || offer.unlisted))) setSecrets(null);
+  }, [list, now, secrets]);
+
+  const finish = () => {
+    // Keep pre-write rows read-only until the next poll returns, including after a lost answer.
+    setList((prev) => ({ ...prev, status: 'loading', why: '' }));
+    setBusy(false);
+  };
 
   const why = (r: { body?: any; status: number }): string => (r.body?.error ? String(r.body.error) : t('fail'));
   const create = async () => {
@@ -56,45 +78,54 @@ export function AddServer() {
     setBusy(true);
     try {
       const r = await call('POST', '/v1/fleet/enroll/offer', { node_id: nodeId });
-      if (r.status === 200) { setSecrets(r.body); setNodeId(''); void refresh(); } else setErr(why(r));
+      if (r.status === 200 && r.body?.error == null && r.body?.node_id === nodeId && typeof r.body.id === 'string' && r.body.id.trim() &&
+          typeof r.body.join_offer === 'string' && r.body.join_offer.trim() &&
+          validExpiry(r.body.expires) && nowSeconds() <= r.body.expires) {
+        setSecrets(r.body);
+        setNodeId('');
+      } else setErr(why(r));
     } catch { setErr(t('fail')); }
-    setBusy(false);
+    finally { finish(); }
   };
   const confirm = async (o: Offer) => {
+    const fingerprint = (typed[o.id] ?? '').trim();
+    if (busy || !fingerprint || !canActOnOffer(list, o, 'confirm', nowSeconds())) return;
     setBusy(true);
     try {
-      const r = await call('POST', '/v1/fleet/enroll/confirm', { id: o.id, fingerprint: (typed[o.id] ?? '').trim() });
-      const out = actionOutcome(r);
-      if (out.ok) toast(t('fleet.add.done'), 'ok');
+      const r = await call('POST', '/v1/fleet/enroll/confirm', { id: o.id, fingerprint });
+      const out = actionOutcome(r, 'confirm');
+      if (out.ok) toast(t('fleet.add.issued'), 'ok');
       else toast(r.status === 503 ? t('fleet.add.nosigner') : out.reason, 'bad');
     } catch { toast(t('fail'), 'bad'); }
-    setBusy(false);
-    void refresh();
+    finally { finish(); }
   };
   const deny = async (o: Offer) => {
+    if (busy || !canActOnOffer(list, o, 'deny', nowSeconds())) return;
     setBusy(true);
     try {
-      const out = actionOutcome(await call('POST', '/v1/fleet/enroll/deny', { id: o.id }));
+      const r = await call('POST', '/v1/fleet/enroll/deny', { id: o.id });
+      const out = actionOutcome(r, 'deny');
+      if (out.ok && secrets?.id === o.id) setSecrets(null);
       toast(out.ok ? t('fleet.add.denied') : out.reason, out.ok ? 'ok' : 'bad');
     } catch { toast(t('fail'), 'bad'); }
-    setBusy(false);
-    void refresh();
+    finally { finish(); }
   };
 
-  if (list.status === 'loading') return <p className="muted">{t('fleet.add.loading')}</p>;
+  if (list.status === 'loading' && !list.offers && !secrets) return <p className="muted">{t('fleet.add.loading')}</p>;
   if (list.status === 'unavailable' && !secrets) return <p className="muted">{t('fleet.add.unavail')}</p>;
-  const offers = list.offers ?? [];
+  const offers = withExpiry(list.offers, now);
   const createdExpiry = expiryUtc(secrets?.expires);
   return (
     <div className="stack">
       {list.status === 'error' && (
         <Banner kind="bad" title={t('fleet.add.loadfail', { why: list.why || t('fail') })}
-          action={<button type="button" className="ghost" onClick={() => void refresh()}>{t('ui.retry')}</button>}>
+          action={<button type="button" className="ghost" disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t('ui.retry')}</button>}>
           {/* A kept list is only named if there is one; an empty last read has nothing to show. */}
           {offers.length > 0 && <p className="sub"><Pill kind="warn">{t('stale')}</Pill> {t('fleet.add.stale')}</p>}
         </Banner>
       )}
       {err && <Banner kind="warn">{err}</Banner>}
+      {list.status === 'loading' && <p className="muted">{t('fleet.add.loading')}</p>}
       <Field label={t('fleet.add.nodeid')} hint={t('fleet.add.nodeid.hint')}>
         {(p) => <input {...p} dir="ltr" value={nodeId} autoComplete="off" onChange={(e) => setNodeId(e.target.value.toLowerCase())} />}
       </Field>
@@ -113,15 +144,16 @@ export function AddServer() {
         <ul className="list">
           {offers.map((o) => {
             const expiry = expiryUtc(o.expires);
+            const canDeny = canActOnOffer(list, o, 'deny', now);
             return (
             <li key={o.id}>
               <div className="row"><Ltr>{o.node_id}</Ltr> <Pill kind={KIND[o.state] ?? 'unknown'}>{t('fleet.enr.' + (KIND[o.state] ? o.state : 'closed'))}</Pill></div>
               <p className="muted">{t('fleet.enr.id')}: <Ltr><code>{o.id}</code></Ltr>
                 {expiry ? <> · {t('fleet.enr.expires')} <Ltr>{expiry}</Ltr></> : null}</p>
-              {o.state === 'waiting-for-node' && <p className="muted">{t('fleet.enr.waiting')}</p>}
+              {o.state === 'waiting-for-node' && canDeny && <p className="muted">{t('fleet.enr.waiting')}</p>}
               {o.state === 'expired' && <p className="muted">{t('fleet.enr.expired.hint')}</p>}
               {o.state === 'unlisted' && <p className="muted">{t('fleet.enr.unlisted.hint')}</p>}
-              {o.state === 'needs-confirmation' && (
+              {canActOnOffer(list, o, 'confirm', now) && (
                 <>
                   <p className="muted">{t('fleet.enr.type')}</p>
                   {o.fingerprint && (
@@ -137,7 +169,7 @@ export function AddServer() {
                   <button type="button" className="primary" disabled={busy || !(typed[o.id] ?? '').trim()} onClick={() => void confirm(o)}>{t('fleet.enr.confirm')}</button>
                 </>
               )}
-              {(o.state === 'waiting-for-node' || o.state === 'needs-confirmation') && (
+              {canDeny && (
                 <button type="button" className="ghost" disabled={busy} onClick={() => void deny(o)}>{t('fleet.enr.deny')}</button>
               )}
             </li>
