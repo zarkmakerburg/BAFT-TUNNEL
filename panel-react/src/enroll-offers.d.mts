@@ -1,11 +1,17 @@
 /** Types for `enroll-offers.mjs`. */
 
-export type OfferState = 'waiting-for-node' | 'needs-confirmation' | 'enrolled' | 'closed' | 'expired';
+import type { Offer, OffersList } from './enroll-view.mjs';
+
+export type OfferState = 'waiting-for-node' | 'needs-confirmation' | 'signing' | 'issued-unconfirmed'
+  | 'awaiting-first-report' | 'enrolled' | 'closed' | 'expired' | 'unlisted';
+
+export function validExpiry(value: unknown): value is number;
+export function canActOnOffer(list: OffersList, offer: Offer | null | undefined, action: 'confirm' | 'deny', now: number): boolean;
 
 export function offerState(
-  offer: { state?: string; expires?: number } | null | undefined,
+  offer: { state?: string; expires?: number; unlisted?: boolean } | null | undefined,
   now: number,
-): string;
+): OfferState;
 
 export function expiryUtc(expires: unknown): string;
 
