@@ -1,0 +1,248 @@
+{
+  "contract_version": 2,
+  "availability": "proposed",
+  "state_cases": [
+    {
+      "wire": "accepted",
+      "expected": "in_progress"
+    },
+    {
+      "wire": "running",
+      "expected": "in_progress"
+    },
+    {
+      "wire": "succeeded",
+      "expected": "terminal"
+    },
+    {
+      "wire": "failed",
+      "expected": "terminal"
+    },
+    {
+      "wire": "aborted",
+      "expected": "terminal"
+    },
+    {
+      "wire": "interrupted",
+      "expected": "reconciliation_required"
+    },
+    {
+      "wire": "partial",
+      "expected": "reconciliation_required"
+    },
+    {
+      "wire": "queued",
+      "expected": "invalid"
+    },
+    {
+      "wire": "cancelled",
+      "expected": "invalid"
+    },
+    {
+      "wire": "unknown",
+      "expected": "invalid"
+    },
+    {
+      "wire": "SUCCEEDED",
+      "expected": "invalid"
+    },
+    {
+      "wire": "",
+      "expected": "invalid"
+    }
+  ],
+  "key_cases": [
+    {
+      "id": "minimum",
+      "key": "Abc_12-x",
+      "valid": true
+    },
+    {
+      "id": "maximum",
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "id": "short",
+      "key": "aaaaaaa",
+      "valid": false
+    },
+    {
+      "id": "long",
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    },
+    {
+      "id": "empty",
+      "key": "",
+      "valid": false
+    },
+    {
+      "id": "space",
+      "key": "abc defg",
+      "valid": false
+    },
+    {
+      "id": "unicode",
+      "key": "abcdefgé",
+      "valid": false
+    },
+    {
+      "id": "slash",
+      "key": "abcdef/g",
+      "valid": false
+    },
+    {
+      "id": "dot",
+      "key": "abcdef.g",
+      "valid": false
+    },
+    {
+      "id": "newline",
+      "key": "abcdefgh\n",
+      "valid": false
+    }
+  ],
+  "binding_cases": [
+    {
+      "id": "same_request",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "same_request"
+    },
+    {
+      "id": "changed_body",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "conflict"
+    },
+    {
+      "id": "changed_target",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-other",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "conflict"
+    },
+    {
+      "id": "changed_command",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.commit",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "conflict"
+    },
+    {
+      "id": "changed_revision",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-8"
+      },
+      "expected": "conflict"
+    },
+    {
+      "id": "different_key",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-002",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "different_key"
+    },
+    {
+      "id": "different_host",
+      "existing": {
+        "host_id": "host-example-a",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "incoming": {
+        "host_id": "host-example-b",
+        "idempotency_key": "key-example-001",
+        "target_instance": "example-edge",
+        "command": "tunnel.prepare",
+        "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_revision": "example-revision-7"
+      },
+      "expected": "different_host"
+    }
+  ]
+}

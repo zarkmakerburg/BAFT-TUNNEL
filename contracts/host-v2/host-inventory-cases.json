@@ -1,0 +1,706 @@
+{
+  "contract_version": 2,
+  "availability": "proposed",
+  "cases": [
+    {
+      "id": "empty",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": true
+    },
+    {
+      "id": "mixed",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"سرور یک\",\"country_override\":\"IR\"},\"capabilities\":[\"host_inventory\",\"diagnostics_read\",\"tunnel_prepare\"],\"total\":5,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142},{\"instance\":\"beta\",\"agent_listen\":\"[::1]:8080\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:2\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tunnel_id\":\"pair:2\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"reverse\",\"role\":\"service\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":0},{\"instance\":\"gamma\",\"agent_listen\":null,\"state\":\"configured\",\"config\":{\"revision\":\"cfg:3\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":null,\"tunnel_id\":\"pair:3\",\"peer_host_id\":null,\"peer_instance\":null,\"engine\":\"baft\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":null},{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null},{\"instance\":\"unknown1\",\"agent_listen\":null,\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": true
+    },
+    {
+      "id": "all-route-capabilities",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\",\"engine_install\",\"tunnel_prepare\",\"tunnel_pair\",\"tunnel_commit\",\"tunnel_manage\",\"diagnostics_read\",\"diagnostics_run\",\"operation_detail\",\"operation_list\",\"workflow_list\",\"workflow_detail\",\"workflow_prepare\",\"workflow_manage\",\"metadata_update\",\"import_prepare\",\"import_commit\"],\"total\":0,\"instances\":[]}",
+      "accepted": true
+    },
+    {
+      "id": "persian-zwnj-and-escaped-key",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_\\u006eame\":\"آزمایش‌گاه\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": true
+    },
+    {
+      "id": "display-name-128-utf8-bytes",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"مممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممم\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": true
+    },
+    {
+      "id": "loopback-boundaries",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":2,\"instances\":[{\"instance\":\"a______________________________________________________________\",\"agent_listen\":\"127.255.255.255:1\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null},{\"instance\":\"B-9\",\"agent_listen\":\"[::1]:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": true
+    },
+    {
+      "id": "noise-direct-shared-port-number",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"noise-tcp\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":65535,\"transport_port\":65535,\"service_port\":65535},\"last_verified_unix\":142}]}",
+      "accepted": true
+    },
+    {
+      "id": "reverse-entry-service-port-one",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"reverse\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":1024,\"service_port\":1},\"last_verified_unix\":142}]}",
+      "accepted": true
+    },
+    {
+      "id": "max-timestamp-and-agent-label",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":9223372036854775807,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1+preview-2\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":9223372036854775807}]}",
+      "accepted": true
+    },
+    {
+      "id": "unknown-platform-and-states",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"unknown\",\"engines\":{\"tcp-tls\":\"unknown\",\"noise-tcp\":\"unknown\",\"baft\":{\"state\":\"unknown\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"unknown1\",\"agent_listen\":null,\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": true
+    },
+    {
+      "id": "wrong-host",
+      "http_status": 200,
+      "expected_host_id": "node:b2",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "accepted-http-status-is-not-a-read",
+      "http_status": 202,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "wrong-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":1,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-label-path",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"1/2\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "unexpected-root-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[],\"ready\":true}",
+      "accepted": false
+    },
+    {
+      "id": "engine-verification-without-pin",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "invalid-metadata-revision",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"a/b\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "missing-country-override",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\"},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "lowercase-country",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":\"ir\"},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-escaped-name",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_\\u006eame\":\"x\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "metadata-sequence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":[\"meta:1\",\"Server 1\",null],\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-blank",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"   \",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-129-utf8-bytes",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"ممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممA\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-c0",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"a\\nb\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-c1",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"ab\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-bidi-override",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"a‮b\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-bidi-isolate",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"a⁦b\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-line-separator",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"a b\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-unpaired-surrogate",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"a\\ud800b\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "no-host-capability",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"operation_list\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "unknown-capability",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\",\"unsupported\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-capability",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\",\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "non-string-capability",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\",true],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "quoted-total",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":\"0\",\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "total-too-high",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "instances-is-not-a-list",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":{}}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-instance-name",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":2,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null},{\"instance\":\"setup1\",\"agent_listen\":null,\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-agent-endpoint",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":2,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null},{\"instance\":\"unknown1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "instance-leading-dash",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"-demo\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "instance-over-63",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "unknown-instance-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null,\"detail\":\"x\"}]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-escaped-instance-key",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"inst\\u0061nce\":\"a\",\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "missing-agent-address",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"unknown1\",\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-wildcard",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"0.0.0.0:18080\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-hostname",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"localhost:18080\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv4-leading-zero",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.0.00.1:19090\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv4-out-of-range",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.0.256.1:19090\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv6-noncanonical",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[0:0:0:0:0:0:0:1]:1\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-zero-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.0.0.1:0\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-port-overflow",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[::1]:65536\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-port-leading-zero",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[::1]:01\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "unknown-state-label",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"ready\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "configured-without-config",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"configured\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "setup-with-config",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "missing-nullable-config",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"unknown1\",\"agent_listen\":null,\"state\":\"unknown\",\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "unknown-with-verification",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"unknown1\",\"agent_listen\":null,\"state\":\"unknown\",\"config\":null,\"last_verified_unix\":0}]}",
+      "accepted": false
+    },
+    {
+      "id": "future-verification",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":143}]}",
+      "accepted": false
+    },
+    {
+      "id": "negative-verification",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":-1}]}",
+      "accepted": false
+    },
+    {
+      "id": "config-as-sequence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":[\"cfg:1\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pair:1\",\"node:b2\",\"other\",\"tcp-tls\",\"direct\",\"entry\",1024,8443,443],\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-escaped-config-key",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"eng\\u0069ne\":\"baft\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "unexpected-config-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443,\"path\":\"inline\"},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "missing-observed-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "bad-config-revision",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "bad-canonical-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "bad-observed-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "invalid-tunnel-id",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair 1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "peer-on-same-host",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:a1\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "peer-without-instance",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":null,\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "instance-without-peer",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":null,\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "invalid-peer-instance",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"a.b\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "unrecognized-engine",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "unrecognized-role",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"forward\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "low-user-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1023,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "low-transport-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":1023,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "zero-service-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":0},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "overflow-service-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":65536},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "quoted-transport-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":\"8443\",\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "fractional-service-port",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"direct\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443.0},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "baft-reverse",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"baft\",\"direction\":\"reverse\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "noise-reverse",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"noise-tcp\",\"direction\":\"reverse\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "legacy-route-unavailable",
+      "http_status": 404,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-contract-version",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "duplicate-nested-engine-digest",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "invalid-country-length",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":\"IRN\"},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "unexpected-metadata-field",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null,\"alias\":\"a\"},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-empty",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "display-name-del",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"ab\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "negative-total",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":-1,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "total-too-low",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "instance-as-sequence",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[[\"setup1\",\"127.1.2.3:65535\",\"setup\",null,null]]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv6-other",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[::2]:1\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "unrecognized-direction",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"alpha\",\"agent_listen\":\"127.0.0.1:19090\",\"state\":\"configured\",\"config\":{\"revision\":\"cfg:1\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"pair:1\",\"peer_host_id\":\"node:b2\",\"peer_instance\":\"other\",\"engine\":\"tcp-tls\",\"direction\":\"other\",\"role\":\"entry\",\"user_port\":1024,\"transport_port\":8443,\"service_port\":443},\"last_verified_unix\":142}]}",
+      "accepted": false
+    },
+    {
+      "id": "unicode-blank",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"  　\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "zero-width-only",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"‌​‍\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv6-scope",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[::1%1]:18080\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "agent-ipv4-mapped",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"[::ffff:127.0.0.1]:18080\",\"state\":\"setup\",\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "instance-state-object",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"unknown1\",\"agent_listen\":null,\"state\":{\"unknown\":null},\"config\":null,\"last_verified_unix\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "missing-last-observation",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":142,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":1,\"instances\":[{\"instance\":\"setup1\",\"agent_listen\":\"127.1.2.3:65535\",\"state\":\"setup\",\"config\":null}]}",
+      "accepted": false
+    },
+    {
+      "id": "non-integer-observation",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":\"142\",\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"absent\",\"version\":null,\"artifact_sha256\":null}},\"agent_version\":\"0.6.1\",\"metadata\":{\"revision\":\"meta:1\",\"display_name\":\"Server 1\",\"country_override\":null},\"capabilities\":[\"host_inventory\"],\"total\":0,\"instances\":[]}",
+      "accepted": false
+    },
+    {
+      "id": "long-identifiers",
+      "http_status": 200,
+      "expected_host_id": "node:a1",
+      "body": "{\"contract_version\":2,\"host_id\":\"node:a1\",\"observed_unix\":9223372036854775807,\"platform\":\"linux-amd64\",\"engines\":{\"tcp-tls\":\"bundled\",\"noise-tcp\":\"bundled\",\"baft\":{\"state\":\"installed_verified\",\"version\":\"0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"artifact_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}},\"agent_version\":\"1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"metadata\":{\"revision\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"display_name\":\"مممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممممم\",\"country_override\":\"IR\"},\"capabilities\":[\"host_inventory\",\"engine_install\",\"tunnel_prepare\",\"tunnel_pair\",\"tunnel_commit\",\"tunnel_manage\",\"diagnostics_read\",\"diagnostics_run\",\"operation_detail\",\"operation_list\",\"workflow_list\",\"workflow_detail\",\"workflow_prepare\",\"workflow_manage\",\"metadata_update\",\"import_prepare\",\"import_commit\"],\"total\":1,\"instances\":[{\"instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa10\",\"agent_listen\":\"127.255.255.255:10010\",\"state\":\"configured\",\"config\":{\"revision\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"config_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"observed_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tunnel_id\":\"tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"peer_host_id\":\"pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\",\"peer_instance\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"engine\":\"tcp-tls\",\"direction\":\"reverse\",\"role\":\"service\",\"user_port\":65535,\"transport_port\":65534,\"service_port\":65533},\"last_verified_unix\":9223372036854775807}]}",
+      "accepted": true
+    }
+  ]
+}
