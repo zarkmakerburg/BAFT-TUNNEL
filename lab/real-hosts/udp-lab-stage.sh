@@ -41,7 +41,7 @@ TP=18300          # TCP carrier (abroad)
 TCP_SINK=18097    # TCP echo destination (abroad, loopback)
 UDP_ENDPOINT=18301 # QUIC datagram endpoint (abroad)
 UDP_TARGET=18095  # UDP echo destination (abroad, loopback)
-ENTRY=18080       # TCP entry (iran, loopback)
+ENTRY=18197       # TCP entry (iran, loopback)
 UDP_ENTRY=18090   # UDP entry (iran, loopback)
 RUN_ID="${GITHUB_RUN_ID:-local-$$}"
 DIR="/tmp/baft-udp-lab-${RUN_ID}"
@@ -172,7 +172,7 @@ baseline() { # side -> "tcp udp fw"
 preflight() {
   for side_name in iran abroad; do
     read -r tcp udp fw <<<"$(baseline "$side_name")"
-    echo "UDP_LAB_PREFLIGHT side=$side_name host=$(side "$side_name" hostname) kernel=$(side "$side_name" uname -r) listeners_tcp=$tcp listeners_udp=$udp fw_rules=$fw"
+    echo "UDP_LAB_PREFLIGHT side=$side_name kernel=$(side "$side_name" uname -r) listeners_tcp=$tcp listeners_udp=$udp fw_rules=$fw"
     echo "$tcp $udp $fw" >"$WORK/base-$side_name"
   done
 }

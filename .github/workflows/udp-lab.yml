@@ -161,7 +161,7 @@ jobs:
           umask 077
           W="$RUNNER_TEMP/udp-lab"; mkdir -p "$W"
           GEN_ONLY=1 "$GITHUB_WORKSPACE/bench/baft_up.sh" "$W/pki" "$RUNNER_TEMP/under-test/baft-tunnel" \
-            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18080 "" ""
+            "0.0.0.0:18300" "ABROAD_ADDR:18300" 127.0.0.1:18097 127.0.0.1:18197 "" ""
 
       - name: Run the datagram acceptance on both LAB hosts
         env:
