@@ -46,9 +46,13 @@ for side in iran abroad; do
     for path in /etc/baft-tunnel /var/lib/baft-tunnel /var/lib/baft-tunnel-agent /var/lib/baft-tunnel-control /usr/local/bin/baft-tunnel /usr/local/lib/baft-tunnel /usr/local/lib/baft-tunnel-engines; do
       test ! -e "$path" && test ! -L "$path" || exit 1
     done
-    units=$(systemctl list-unit-files --no-legend "baft-tunnel*")
+    # A name pattern with no matches can make systemctl exit 1. Check
+    # enumeration separately so a real systemd failure still aborts.
+    units=$(systemctl list-unit-files --no-legend --no-pager)
+    units=$(printf "%s\n" "$units" | awk "/^[[:space:]]*baft-tunnel/ {print}")
     test -z "$units"
-    active=$(systemctl list-units --state=active --no-legend "baft-tunnel*")
+    active=$(systemctl list-units --state=active --plain --no-legend --no-pager)
+    active=$(printf "%s\n" "$active" | awk "/^[[:space:]]*baft-tunnel/ {print}")
     test -z "$active"'
   echo "BAFT_RESET side=$side removed=pass units=absent"
 done
