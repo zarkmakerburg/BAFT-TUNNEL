@@ -65,6 +65,10 @@ class InstallNavInstrumentedTest {
 
     /** Chooses a bottom-bar item or a button by its text. */
     private fun tap(label: String) {
+        if (label in listOf(strings.tabTerminal, strings.tabLogs, strings.tabSettings)) {
+            rule.onNodeWithText(strings.toolsMenu).performClick()
+            rule.waitForIdle()
+        }
         val node = rule.onNodeWithText(label)
         runCatching { node.performScrollTo() }
         node.performClick()

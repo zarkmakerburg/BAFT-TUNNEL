@@ -114,9 +114,9 @@ private fun StatePill(state: String) {
         else -> state.ifBlank { strings.unknown }
     }
     val accent = when (StateKind.of(state)) {
-        StateKind.OK -> Color(0xFF2E9E5B)
+        StateKind.OK -> MaterialTheme.colorScheme.secondary
         StateKind.BAD -> MaterialTheme.colorScheme.error
-        StateKind.WARN -> Color(0xFFB7791F)
+        StateKind.WARN -> MaterialTheme.colorScheme.tertiary
         StateKind.INFO -> MaterialTheme.colorScheme.primary
         StateKind.UNKNOWN -> MaterialTheme.colorScheme.outline
     }

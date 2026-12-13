@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.LayoutDirection
@@ -97,7 +98,7 @@ class UiLocalizationInstrumentedTest {
         rule.onNodeWithText(persian.loginTitle).assertIsDisplayed()
         rule.onNodeWithText(persian.signIn).assertIsDisplayed()
 
-        vm.setLanguage(Lang.EN)
+        rule.onNodeWithText("English").performClick()
         rule.waitForIdle()
         val english = stringsFor(Lang.EN)
         rule.onNodeWithText(english.loginTitle).assertIsDisplayed()

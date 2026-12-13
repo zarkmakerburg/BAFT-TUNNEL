@@ -36,7 +36,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -58,107 +60,24 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * The moving light behind the glass. Two soft colour fields drift very slowly, so the glass
- * surfaces above them have something to refract. The blur needs Android 12; on older versions the
- * gradients still paint, only without the softening.
- */
 @Composable
 fun LiquidBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val dark = LocalDarkTheme.current
-    val sky = if (dark) {
-        listOf(Color(0xFF04060D), Color(0xFF0A1024), Color(0xFF060A17))
-    } else {
-        listOf(Color(0xFFF9FAFF), Color(0xFFE7ECFF), Color(0xFFF3F9FF))
-    }
-    val drift = rememberInfiniteTransition(label = "liquid")
-    val phase by drift.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(26_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "phase",
-    )
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(sky))) {
-        Canvas(Modifier.fillMaxSize().blur(80.dp)) {
-            val w = size.width
-            val h = size.height
-            val angle = phase * 2f * PI.toFloat()
-            val bloom = if (dark) 0.55f else 0.40f
-
-            fun field(color: Color, x: Float, y: Float, radius: Float, alpha: Float) {
-                val center = Offset(x * w, y * h)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = alpha), Color.Transparent),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
-                )
-            }
-
-            field(
-                Palette.Violet,
-                0.18f + 0.06f * sin(angle),
-                0.16f + 0.04f * cos(angle),
-                w * 0.85f,
-                bloom,
-            )
-            field(
-                Palette.Aqua,
-                0.86f + 0.05f * cos(angle * 0.8f),
-                0.34f + 0.05f * sin(angle * 0.7f),
-                w * 0.75f,
-                 bloom * 0.8f,
-            )
-            field(
-                Palette.Rose,
-                0.24f + 0.05f * cos(angle * 1.2f),
-                0.92f + 0.04f * sin(angle * 0.9f),
-                w * 0.7f,
-                bloom * 0.55f,
-            )
-        }
-        content()
-    }
+    val colors = MaterialTheme.colorScheme
+    val start = if (LocalDarkTheme.current) Color(0xFF30251E) else Color(0xFFF4E8D8)
+    Box(modifier.fillMaxSize().background(Brush.linearGradient(listOf(start, colors.background,
+        colors.background, start))), content = content)
 }
 
-/** A translucent panel with a bright rim: the basic unit of the liquid glass look. */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(28.dp),
+    shape: Shape = RoundedCornerShape(22.dp),
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val dark = LocalDarkTheme.current
-    val fill = if (dark) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.11f), Color.White.copy(alpha = 0.03f)))
-    } else {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.90f), Color.White.copy(alpha = 0.58f)))
-    }
-    val rim = if (dark) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.04f)))
-    } else {
-        Brush.linearGradient(listOf(Color.White, Color.White.copy(alpha = 0.55f)))
-    }
-    Column(
-        modifier = modifier
-            .shadow(
-                elevation = 22.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = if (dark) 0.30f else 0.12f),
-                spotColor = Palette.Violet.copy(alpha = if (dark) 0.22f else 0.16f),
-            )
-            .clip(shape)
-            .background(fill)
-            .border(1.dp, rim, shape)
-            .padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
+    Column(modifier.clip(shape).background(MaterialTheme.colorScheme.surface)
+        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(contentPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 
 @Composable
@@ -167,39 +86,17 @@ fun GlassPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    disconnect: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    Box(
-        modifier = modifier
-            .height(54.dp)
-            .shadow(
-                elevation = 18.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Palette.Violet.copy(alpha = if (enabled) 0.45f else 0.10f),
-                spotColor = Palette.Aqua.copy(alpha = if (enabled) 0.40f else 0.10f),
-            )
-            .clip(shape)
-            .background(
-                if (enabled) {
-                    Brush.horizontalGradient(listOf(Palette.Indigo, Palette.Violet, Palette.Aqua))
-                } else {
-                    Brush.horizontalGradient(listOf(Color.Gray.copy(alpha = 0.5f), Color.Gray.copy(alpha = 0.4f)))
-                },
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 22.dp),
-        contentAlignment = Alignment.Center,
+    val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(if (disconnect) colors.tertiary else colors.primary, label = "action")
+    androidx.compose.material3.Button(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 54.dp),
+        shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(10.dp),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = fill, contentColor = if (disconnect) colors.onTertiary else colors.onPrimary),
     ) {
-        Text(
-            text = text,
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(text, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -211,27 +108,14 @@ fun GlassButton(
     enabled: Boolean = true,
     accent: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val dark = LocalDarkTheme.current
-    val shape = RoundedCornerShape(18.dp)
-    val fill = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.62f)
-    Box(
-        modifier = modifier
-            .height(46.dp)
-            .clip(shape)
-            .background(fill)
-            .border(1.dp, accent.copy(alpha = if (dark) 0.45f else 0.35f), shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (enabled) accent else accent.copy(alpha = 0.45f),
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.material3.OutlinedButton(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(15.dp), contentPadding = PaddingValues(8.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            contentColor = accent, containerColor = colors.surfaceVariant),
+    ) { Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center) }
 }
 
 @Composable
@@ -248,7 +132,7 @@ fun GlassField(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val dark = LocalDarkTheme.current
-    val tint = if (dark) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.70f)
+    val tint = MaterialTheme.colorScheme.surfaceVariant
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(
             value = value,
@@ -304,7 +188,7 @@ fun GlassSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
             ),
         )
@@ -333,13 +217,13 @@ fun GlassSegmented(
         options.forEachIndexed { index, option ->
             val active = index == selected
             val textColor by animateColorAsState(
-                targetValue = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 label = "segmentText",
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (active) {
@@ -355,7 +239,7 @@ fun GlassSegmented(
                     text = option,
                     color = textColor,
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -376,7 +260,7 @@ fun GlassPill(text: String, accent: Color = MaterialTheme.colorScheme.primary, m
             text = text,
             style = MaterialTheme.typography.labelMedium,
             color = accent,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -397,14 +281,14 @@ fun StatTile(label: String, value: String, accent: Color, modifier: Modifier = M
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -437,7 +321,8 @@ fun GlyphIcon(
     tint: Color = LocalContentColor.current,
     stroke: Dp = 1.7.dp,
 ) {
-    Canvas(modifier.size(22.dp)) {
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    Canvas(modifier.size(22.dp).scale(if (rtl && glyph == Glyph.Back) -1f else 1f, 1f)) {
         val s = size.minDimension
         val w = stroke.toPx()
         fun at(x: Float, y: Float) = Offset(x * s, y * s)

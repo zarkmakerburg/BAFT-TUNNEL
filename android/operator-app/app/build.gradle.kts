@@ -38,6 +38,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Rust and JVM conformance tests read the exact same repository fixture bytes.
