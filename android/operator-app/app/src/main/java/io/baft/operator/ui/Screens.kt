@@ -35,7 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.safeDrawingPadding
+import io.baft.operator.core.Lang
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -100,11 +101,11 @@ internal fun Header(
         if (onBack != null) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f))
                     .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                    .clickable(onClick = onBack),
+                    .clickable(onClickLabel = LocalStrings.current.actionBack, onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
                 GlyphIcon(Glyph.Back, tint = MaterialTheme.colorScheme.onSurface)
@@ -171,41 +172,19 @@ fun LoginScreen(vm: OperatorViewModel, onSignedIn: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.horizontalGradient(listOf(Palette.Indigo, Palette.Aqua)),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    GlyphIcon(Glyph.Lock, tint = Color.White, stroke = 2.dp)
-                }
-                Text(
-                    text = strings.appName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-            Text(
-                text = strings.loginTitle,
-                style = MaterialTheme.typography.displaySmall.copy(
-                    brush = Brush.horizontalGradient(listOf(Palette.Indigo, Palette.Violet, Palette.Aqua)),
-                ),
-            )
-            Text(
-                text = strings.loginSubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlyphIcon(Glyph.Lock, tint = Palette.Aqua)
+            Text(strings.appName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground)
+            GlassButton(if (vm.lang == Lang.FA) "English" else "فارسی",
+                onClick = { vm.setLanguage(if (vm.lang == Lang.FA) Lang.EN else Lang.FA) })
         }
+        Text(strings.loginTitle, style = MaterialTheme.typography.headlineMedium, color = Palette.Aqua)
+        Text(strings.loginSubtitle, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         ProfileForm(
             vm = vm,
             submitLabel = strings.signIn,
@@ -361,6 +340,7 @@ private fun ProfileForm(
                     value = agentToken,
                     onValueChange = { agentToken = it },
                     label = strings.fieldToken,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     helper = strings.fieldTokenHint,
                     visualTransformation = PasswordVisualTransformation(),
                 )
@@ -368,6 +348,8 @@ private fun ProfileForm(
                     value = privateKey,
                     onValueChange = { privateKey = it },
                     label = strings.fieldKey,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(),
                     helper = strings.fieldKeyHint,
                     singleLine = false,
                 )
@@ -375,6 +357,7 @@ private fun ProfileForm(
                     value = passphrase,
                     onValueChange = { passphrase = it },
                     label = strings.fieldPassphrase,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation(),
                 )
                 GlassField(
@@ -431,6 +414,8 @@ fun HomeScreen(
     vm: OperatorViewModel,
     onOpenServers: () -> Unit,
     onOpenLogs: () -> Unit,
+    onTunnels: () -> Unit,
+    onDiagnostics: () -> Unit,
     onOpenInstall: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -454,30 +439,35 @@ fun HomeScreen(
                 )
             }
         } else {
+            val online = connection.phase == ConnectionState.Phase.CONNECTED
+            val pending = connection.phase == ConnectionState.Phase.CONNECTING
             GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Row(Modifier.fillMaxWidth().clickable(onClickLabel = strings.tabServers, onClick = onOpenServers),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = profile.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${profile.user}@${profile.host}:${profile.sshPort}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(profile.name, style = MaterialTheme.typography.titleLarge)
+                        Text("${profile.user}@${profile.host}:${profile.sshPort}",
+                            style = MaterialTheme.typography.bodySmall.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     val (label, accent) = statusText(vm)
-                    GlassPill(text = label, accent = accent)
+                    GlassPill(label, accent)
                 }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    androidx.compose.runtime.key(profile.id) { ConnectionBadge(connection.phase) }
+                }
+                connection.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            GlassPrimaryButton(
+                text = if (pending) strings.statusConnecting else if (online) strings.actionDisconnect else strings.actionConnect,
+                onClick = { if (online) vm.disconnect() else vm.connect() },
+                enabled = !pending && !vm.busy, modifier = Modifier.fillMaxWidth(), disconnect = online,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(strings.tunnelsTitle, onTunnels, Modifier.weight(1f))
+                GlassButton(strings.diagLabel, onDiagnostics, Modifier.weight(1f))
+            }
+            GlassCard {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(
                         label = strings.labelLocalForward,
@@ -498,42 +488,17 @@ fun HomeScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = connection.hostKey ?: profile.hostKeyPin?.display ?: strings.unknown,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                connection.message?.let { message ->
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassPrimaryButton(
-                        text = if (connection.phase == ConnectionState.Phase.CONNECTED) {
-                            strings.actionDisconnect
-                        } else {
-                            strings.actionConnect
-                        },
-                        onClick = {
-                            if (connection.phase == ConnectionState.Phase.CONNECTED) {
-                                vm.disconnect()
-                            } else {
-                                vm.connect()
-                            }
-                        },
-                        enabled = connection.phase != ConnectionState.Phase.CONNECTING && !vm.busy,
-                        modifier = Modifier.weight(1f),
-                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        SelectionContainer {
+                            Text(connection.hostKey ?: profile.hostKeyPin?.display ?: strings.unknown,
+                                style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
                         text = strings.actionReadAgent,
+                        enabled = online && connection.localPort != null && !vm.busy,
                         onClick = { vm.refreshAgent() },
                         modifier = Modifier.weight(1f),
                         accent = Palette.Aqua,
@@ -635,13 +600,13 @@ fun ServersScreen(vm: OperatorViewModel, onAddServer: () -> Unit, onOpenHome: ()
             trailing = {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Brush.horizontalGradient(listOf(Palette.Indigo, Palette.Aqua)))
-                        .clickable(onClick = onAddServer),
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClickLabel = strings.addServer, onClick = onAddServer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlyphIcon(Glyph.Plus, tint = Color.White, stroke = 2.dp)
+                    GlyphIcon(Glyph.Plus, tint = MaterialTheme.colorScheme.onPrimary, stroke = 2.dp)
                 }
             },
         )
@@ -659,7 +624,19 @@ fun ServersScreen(vm: OperatorViewModel, onAddServer: () -> Unit, onOpenHome: ()
                 )
             }
         }
-        vm.profiles.forEach { profile ->
+        var query by remember { mutableStateOf("") }
+        var pendingRemoval by remember { mutableStateOf<String?>(null) }
+        val matches = vm.profiles.filter { it.matchesQuery(query) }
+        if (vm.profiles.size > 1 || query.isNotEmpty()) {
+            GlassField(query, { query = it }, strings.searchNodes)
+            if (matches.isEmpty()) Text(strings.noResults)
+        }
+        vm.profiles.firstOrNull { it.id == pendingRemoval }?.let { target ->
+            ConfirmRemoval(strings.removeNode + "\n" + target.name + "\n" +
+                target.user + "@" + target.host + ":" + target.sshPort, strings.actionDelete,
+                { pendingRemoval = null }, { pendingRemoval = null; vm.deleteProfile(target.id) })
+        }
+        matches.forEach { profile ->
             val active = vm.selectedId == profile.id
             GlassCard(
                 contentPadding = PaddingValues(16.dp),
@@ -716,15 +693,17 @@ fun ServersScreen(vm: OperatorViewModel, onAddServer: () -> Unit, onOpenHome: ()
                     )
                     GlassButton(
                         text = strings.actionDelete,
-                        onClick = { vm.deleteProfile(profile.id) },
+                        onClick = { pendingRemoval = profile.id },
                         modifier = Modifier.weight(1f),
                         accent = Palette.Rose,
                     )
                 }
             }
         }
-        if (vm.selected != null) {
+        if (vm.selected != null && matches.any { it.id == vm.selectedId } &&
+            vm.connection.phase != ConnectionState.Phase.CONNECTED) {
             GlassButton(
+                enabled = !vm.busy && vm.connection.phase != ConnectionState.Phase.CONNECTING,
                 text = "${strings.actionConnect} ${vm.selected?.name.orEmpty()}",
                 onClick = { vm.connect() },
                 modifier = Modifier.fillMaxWidth(),
@@ -801,7 +780,11 @@ fun TerminalScreen(vm: OperatorViewModel) {
 fun LogsScreen(vm: OperatorViewModel) {
     val strings = LocalStrings.current
     val clipboard = LocalClipboardManager.current
-    val logText = vm.log.asReversed().joinToString("\n")
+    var query by remember { mutableStateOf("") }
+    var clearing by remember { mutableStateOf(false) }
+    val logText = vm.log.asReversed().filter { it.contains(query.trim(), true) }.joinToString("\n")
+    if (clearing) ConfirmRemoval(strings.clearEvents, strings.actionClear,
+        { clearing = false }, { vm.clearLog(); clearing = false; query = "" })
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -833,19 +816,17 @@ fun LogsScreen(vm: OperatorViewModel) {
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { vm.clearLog() }
+                            .clickable(enabled = vm.log.isNotEmpty()) { clearing = true }
                             .padding(8.dp),
                     )
                 }
             },
         )
-        GlassCard(
-            shape = RoundedCornerShape(22.dp),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            if (vm.log.isEmpty()) {
+        GlassField(query, { query = it }, strings.searchEvents)
+        GlassCard {
+            if (logText.isEmpty()) {
                 Text(
-                    text = strings.logsEmpty,
+                    text = if (vm.log.isEmpty()) strings.logsEmpty else strings.noResults,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -968,7 +949,7 @@ fun SettingsScreen(
         GlassCard {
             Text(strings.aboutTitle, style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "${strings.appName} · ${strings.versionLabel} 0.1.0-draft",
+                text = "${strings.appName} · ${strings.versionLabel} ${io.baft.operator.BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -988,13 +969,13 @@ fun SettingsScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassButton(
-                    text = "Engines",
+                    text = strings.engineLabelNav,
                     onClick = onOpenEngines,
                     modifier = Modifier.weight(1f),
                     accent = Palette.Aqua,
                 )
                 GlassButton(
-                    text = "Diagnostics",
+                    text = strings.diagLabel,
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f),
                     accent = Palette.Mint,
@@ -1741,7 +1722,7 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         if (vm.connection.localPort != null) vm.refreshEngines()
     }
     scrollScreen {
-        Header(title = "Engines", subtitle = "Modular transport engines", onBack = onBack, trailing = {
+        Header(title = strings.engineLabelNav, subtitle = strings.transportLabel, onBack = onBack, trailing = {
             Text(
                 text = strings.actionRefresh,
                 style = MaterialTheme.typography.labelLarge,
@@ -1753,7 +1734,7 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
             )
         })
         if (vm.connection.localPort == null) {
-            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            GlassCard { Text(strings.connectFirstHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@scrollScreen
         }
         vm.enginesError?.let { message ->
@@ -1769,42 +1750,42 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(text = engine.id, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            text = engine.maturity ?: "unknown",
+                            text = engine.maturity ?: strings.unknown,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (engine.guidedAvailable) Palette.Mint else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Text(
-                        text = io.baft.operator.core.EngineGuide.guide(engine.id)?.what ?: "No description published by the Agent.",
+                        text = io.baft.operator.core.EngineGuide.guide(engine.id)?.what ?: strings.noEngineInfo,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Directions: ${engine.directions.joinToString().ifBlank { "unknown" }}",
+                        text = "${strings.directionLabel} · ${engine.directions.joinToString().ifBlank { strings.unknown }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Carrier: ${engine.carrier ?: "unknown"}  Security: ${engine.security ?: "unknown"}",
+                        text = "${strings.carrierLabel} · ${engine.carrier ?: strings.unknown}  ${strings.securityLabel} · ${engine.security ?: strings.unknown}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (engine.osList != null) {
-                        Text(text = "OS: ${engine.osList}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "${strings.osLabel} · ${engine.osList}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (engine.minAgent != null) {
-                        Text(text = "Min agent: ${engine.minAgent}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "${strings.minAgentLabel} · ${engine.minAgent}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!engine.guidedAvailable) {
                         Text(
-                            text = "Guided setup unavailable: ${engine.guidedReason ?: "not supported on this host"}",
+                            text = "${strings.guideUnavailable} · ${engine.guidedReason ?: strings.unsupportedReason}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
                     if (engine.reverseState != null) {
                         Text(
-                            text = "Reverse: ${engine.reverseState}${engine.reverseReason?.let { " ($it)" } ?: ""}",
+                            text = "${strings.reverseLabel} · ${engine.reverseState}${engine.reverseReason?.let { " ($it)" } ?: ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1814,7 +1795,7 @@ fun EnginesScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         }
         catalog?.let {
             Text(
-                text = "Contract ${it.contractVersion ?: "?"}, agent ${it.agentVersion ?: "unknown"}",
+                text = "${strings.contractLabel} ${it.contractVersion ?: "?"} · ${strings.agentTitle} ${it.agentVersion ?: strings.unknown}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1829,9 +1810,9 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         if (vm.connection.localPort != null) vm.refreshDiagnostics()
     }
     scrollScreen {
-        Header(title = "Diagnostics", subtitle = "Node and tunnel health", onBack = onBack, trailing = {
+        Header(title = strings.diagLabel, subtitle = strings.diagSubtitle, onBack = onBack, trailing = {
             Text(
-                text = "Run",
+                text = strings.runCheck,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
@@ -1841,7 +1822,7 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
             )
         })
         if (vm.connection.localPort == null) {
-            GlassCard { Text("Connect a server first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            GlassCard { Text(strings.connectFirstHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@scrollScreen
         }
         vm.diagnosticsError?.let { message ->
@@ -1852,14 +1833,14 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
         }
         val report = vm.diagnostics
         if (report == null && !vm.diagnosticsBusy && vm.diagnosticsError == null) {
-            GlassCard { Text("No diagnostics report yet. Tap Run.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            GlassCard { Text(strings.noReport, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         report?.let { r ->
             GlassCard {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(text = "Verified: ${r.isVerified}", style = MaterialTheme.typography.titleSmall, color = if (r.isVerified) Palette.Mint else MaterialTheme.colorScheme.error)
-                    Text(text = "Highest passed tier: ${r.highestPassedTier ?: "none"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    r.nextActionText?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Text(text = if (r.isVerified) strings.verifiedLabel else strings.unverifiedLabel, style = MaterialTheme.typography.titleSmall, color = if (r.isVerified) Palette.Mint else MaterialTheme.colorScheme.error)
+                    Text(text = "${strings.topTier} · ${r.highestPassedTier ?: strings.unknown}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    r.nextActionText?.let { Text(text = "${strings.nextStepLabel} · $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             r.tiers.forEach { tier ->
@@ -1871,10 +1852,26 @@ fun DiagnosticsScreen(vm: OperatorViewModel, onBack: () -> Unit) {
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         })
                         tier.evidence?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        tier.next?.let { Text(text = "Next: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        tier.next?.let { Text(text = "${strings.nextStepLabel} · $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
             }
         }
     }
+}
+
+internal fun ServerProfile.matchesQuery(query: String): Boolean {
+    val term = query.trim()
+    return name.contains(term, true) || host.contains(term, true) || user.contains(term, true)
+}
+
+@Composable
+private fun ConfirmRemoval(detail: String, action: String, dismiss: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(action) },
+        text = { Text(detail) },
+        confirmButton = { GlassButton(action, confirm, accent = MaterialTheme.colorScheme.error) },
+        dismissButton = { GlassButton(LocalStrings.current.cancel, dismiss) },
+    )
 }

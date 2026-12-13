@@ -11,13 +11,13 @@ class AppPreferences(context: Context) {
         .getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     var themeMode: ThemeMode
-        get() = ThemeMode.fromName(prefs.getString(KEY_THEME, null))
+        get() = ThemeMode.fromName(prefs.getString(KEY_THEME, ThemeMode.DARK.name))
         set(value) {
             prefs.edit().putString(KEY_THEME, value.name).apply()
         }
 
     var lang: Lang
-        get() = Lang.fromTag(prefs.getString(KEY_LANG, null))
+        get() = Lang.fromTag(prefs.getString(KEY_LANG, Lang.FA.tag))
         set(value) {
             prefs.edit().putString(KEY_LANG, value.tag).apply()
         }

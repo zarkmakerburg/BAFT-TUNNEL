@@ -11,84 +11,71 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** Accents of the liquid glass look. Shared by both themes. */
-object Palette {
-    val Violet = Color(0xFF7C5CFF)
-    val Indigo = Color(0xFF4C6FFF)
-    val Aqua = Color(0xFF31D8D0)
-    val Mint = Color(0xFF5BF0B4)
-    val Rose = Color(0xFFFF7AA8)
-    val Amber = Color(0xFFFFC26B)
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import io.baft.operator.R
 
-    val NightInk = Color(0xFF05070F)
-    val NightDeep = Color(0xFF0A0F22)
-    val DayMist = Color(0xFFF4F6FF)
-    val DayDeep = Color(0xFFE6EBFF)
+object Palette {
+    val Indigo @Composable get() = MaterialTheme.colorScheme.primary
+    val Violet @Composable get() = MaterialTheme.colorScheme.tertiary
+    val Aqua @Composable get() = MaterialTheme.colorScheme.primary
+    val Mint @Composable get() = MaterialTheme.colorScheme.secondary
+    val Rose @Composable get() = MaterialTheme.colorScheme.error
+    val Amber @Composable get() = MaterialTheme.colorScheme.tertiary
 }
 
 private val LightScheme = lightColorScheme(
-    primary = Palette.Indigo,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE2E7FF),
-    onPrimaryContainer = Color(0xFF0B1445),
-    secondary = Color(0xFF0E8F8C),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD6F5F3),
-    onSecondaryContainer = Color(0xFF00302F),
-    tertiary = Color(0xFF8A44C9),
-    onTertiary = Color.White,
-    background = Palette.DayMist,
-    onBackground = Color(0xFF0C1024),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0C1024),
-    surfaceVariant = Color(0xFFE9EDFB),
-    onSurfaceVariant = Color(0xFF444A66),
-    outline = Color(0xFF9AA2C2),
-    outlineVariant = Color(0xFFD4DAF0),
-    error = Color(0xFFC62828),
-    onError = Color.White,
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410002),
+    primary = Color(0xFF74440E), onPrimary = Color.White,
+    secondary = Color(0xFF804122), tertiary = Color(0xFF794418),
+    background = Color(0xFFF9F4ED), surface = Color(0xFFFFFBF6),
+    onSurface = Color(0xFF281D16), onBackground = Color(0xFF281D16),
+    surfaceVariant = Color(0xFFF1E7DB), onSurfaceVariant = Color(0xFF605246),
+    primaryContainer = Color(0xFFF8DFC2), onPrimaryContainer = Color(0xFF49260B),
+    secondaryContainer = Color(0xFFF0DAC2), onSecondaryContainer = Color(0xFF412411),
+    outline = Color(0xFF887666), outlineVariant = Color(0xFFDACABA),
+    surfaceContainerHigh = Color(0xFFFFF8F1), surfaceContainer = Color(0xFFF7EFE7),
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFF9C8CFF),
-    onPrimary = Color(0xFF0B0724),
-    primaryContainer = Color(0xFF2A2160),
-    onPrimaryContainer = Color(0xFFE7E2FF),
-    secondary = Color(0xFF5BF0DF),
-    onSecondary = Color(0xFF00201E),
-    secondaryContainer = Color(0xFF07403D),
-    onSecondaryContainer = Color(0xFFB9FFF7),
-    tertiary = Color(0xFFD9A6FF),
-    onTertiary = Color(0xFF2A0A40),
-    background = Palette.NightInk,
-    onBackground = Color(0xFFECEEFF),
-    surface = Color(0xFF0C1120),
-    onSurface = Color(0xFFECEEFF),
-    surfaceVariant = Color(0xFF171D31),
-    onSurfaceVariant = Color(0xFFB7BEDC),
-    outline = Color(0xFF3B4467),
-    outlineVariant = Color(0xFF232B46),
-    error = Color(0xFFFF8A8A),
-    onError = Color(0xFF2A0505),
-    errorContainer = Color(0xFF4A1010),
-    onErrorContainer = Color(0xFFFFDAD6),
+    primary = Color(0xFFF3D497), onPrimary = Color(0xFF281D16),
+    secondary = Color(0xFFF6CE8F), onSecondary = Color(0xFF281D16),
+    tertiary = Color(0xFFE5A27C), onTertiary = Color(0xFF281D16),
+    background = Color(0xFF111111), surface = Color(0xFF292522),
+    onSurface = Color(0xFFFFF7E9), onBackground = Color(0xFFFFF7E9),
+    surfaceVariant = Color(0xFF302B27), onSurfaceVariant = Color(0xFFCBC1B7),
+    primaryContainer = Color(0xFF56412F), onPrimaryContainer = Color(0xFFFFE6B8),
+    secondaryContainer = Color(0xFF503B2B), onSecondaryContainer = Color(0xFFFFE5BF),
+    outline = Color(0xFFAD9783), outlineVariant = Color(0xFF605245),
+    surfaceContainerHigh = Color(0xFF332E29), surfaceContainer = Color(0xFF282522),
+    surfaceContainerLow = Color(0xFF211E1A), surfaceContainerHighest = Color(0xFF44382D),
+    error = Color(0xFFFFA18D),
 )
 
+private val Vazir = FontFamily(
+    Font(R.font.vazir_medium, FontWeight.Medium),
+    Font(R.font.vazir_semibold, FontWeight.SemiBold),
+    Font(R.font.vazir_bold, FontWeight.Bold),
+    Font(R.font.vazir_extrabold, FontWeight.ExtraBold),
+)
 private val Base = Typography()
-
 private val BaftTypography = Typography(
-    displaySmall = Base.displaySmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp),
-    headlineLarge = Base.headlineLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
-    headlineMedium = Base.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-    titleLarge = Base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-    titleMedium = Base.titleMedium.copy(fontWeight = FontWeight.Medium),
-    labelLarge = Base.labelLarge.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
-    bodyMedium = Base.bodyMedium.copy(lineHeight = 22.sp),
+    displayLarge = Base.displayLarge.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    displayMedium = Base.displayMedium.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    displaySmall = Base.displaySmall.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    headlineLarge = Base.headlineLarge.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    headlineMedium = Base.headlineMedium.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    headlineSmall = Base.headlineSmall.copy(fontFamily = Vazir, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.sp),
+    titleLarge = Base.titleLarge.copy(fontFamily = Vazir, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
+    titleMedium = Base.titleMedium.copy(fontFamily = Vazir, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
+    titleSmall = Base.titleSmall.copy(fontFamily = Vazir, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
+    bodyLarge = Base.bodyLarge.copy(fontFamily = Vazir, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+    bodyMedium = Base.bodyMedium.copy(fontFamily = Vazir, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+    bodySmall = Base.bodySmall.copy(fontFamily = Vazir, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+    labelLarge = Base.labelLarge.copy(fontFamily = Vazir, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    labelMedium = Base.labelMedium.copy(fontFamily = Vazir, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    labelSmall = Base.labelSmall.copy(fontFamily = Vazir, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
 )
 
-/** True when the dark colours are active. Glass surfaces use it to pick their light or dark tint. */
 val LocalDarkTheme = staticCompositionLocalOf { true }
 
 @Composable

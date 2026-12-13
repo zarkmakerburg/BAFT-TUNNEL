@@ -1,6 +1,10 @@
 package io.baft.operator.ui
 
 import android.app.Activity
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,7 +78,7 @@ fun OperatorApp(vm: OperatorViewModel = viewModel()) {
     BaftTheme(dark = dark) {
         OperatorLocale(lang) {
             SystemBars(dark)
-            LiquidBackdrop {
+            LiquidBackdrop(Modifier.imePadding()) {
                 if (vm.profiles.isEmpty()) {
                     LoginScreen(vm = vm, onSignedIn = {})
                 } else {
@@ -130,6 +134,8 @@ private fun Shell(vm: OperatorViewModel) {
                         vm = vm,
                         onOpenServers = { nav.selectTab(Tab.SERVERS.ordinal) },
                         onOpenLogs = { nav.selectTab(Tab.LOGS.ordinal) },
+                        onTunnels = { nav.open(Overlay.TUNNELS) },
+                        onDiagnostics = { nav.open(Overlay.DIAGNOSTICS) },
                         onOpenInstall = { nav.open(Overlay.INSTALL) },
                     )
                     Tab.SERVERS -> ServersScreen(
@@ -161,51 +167,41 @@ private fun Shell(vm: OperatorViewModel) {
 @Composable
 private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit) {
     val strings = LocalStrings.current
-    val dark = LocalDarkTheme.current
-    val shape = RoundedCornerShape(26.dp)
-    Row(
-        modifier = Modifier
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                if (dark) Color(0xFF0B1020).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.80f),
-            )
-            .border(1.dp, Color.White.copy(alpha = if (dark) 0.16f else 0.85f), shape)
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Tab.entries.forEachIndexed { index, item ->
-            val active = index == selected
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        if (active) {
-                            Brush.horizontalGradient(listOf(Palette.Indigo, Palette.Violet))
-                        } else {
-                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                        },
-                    )
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                GlyphIcon(
-                    glyph = item.glyph,
-                    tint = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    stroke = 1.6.dp,
-                )
-                Text(
-                    text = item.label(strings),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(24.dp)
+    val tools = listOf(Tab.SETTINGS, Tab.TERMINAL, Tab.LOGS)
+    var expanded by remember { mutableStateOf(false) }
+    Row(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
+        .fillMaxWidth().clip(shape).background(colors.surface)
+        .border(1.dp, colors.outlineVariant, shape).padding(5.dp)) {
+        listOf(Tab.HOME, Tab.SERVERS, Tab.MANAGEMENT, null).forEach { tab ->
+            val active = tab?.ordinal == selected || (tab == null && Tab.entries[selected] in tools)
+            val tint = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
+            Box(Modifier.weight(1f)) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp))
+                        .background(if (active) colors.primaryContainer else Color.Transparent)
+                        .selectable(active, role = Role.Tab) {
+                            if (tab == null) expanded = true else onSelect(tab.ordinal)
+                        }.heightIn(min = 60.dp).padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    GlyphIcon(tab?.glyph ?: Glyph.Settings, tint = tint)
+                    Text(tab?.label?.invoke(strings) ?: strings.toolsMenu, color = tint,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+                if (tab == null) {
+                    androidx.compose.material3.DropdownMenu(expanded, { expanded = false },
+                        containerColor = colors.surface) {
+                        tools.forEach { tool ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(tool.label(strings)) },
+                                leadingIcon = { GlyphIcon(tool.glyph) },
+                                onClick = { expanded = false; onSelect(tool.ordinal) })
+                        }
+                    }
+                }
             }
         }
     }
