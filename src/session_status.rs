@@ -465,7 +465,7 @@ pub fn start_publisher() {
             &counters_body(started),
             &mut counters_streak,
         );
-        publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
+        publish_health(&d, &mut health_streak);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(COUNTER_SECONDS));
             loop {
@@ -477,7 +477,7 @@ pub fn start_publisher() {
                     &counters_body(started),
                     &mut counters_streak,
                 );
-                publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut health_streak);
+                publish_health(&d, &mut health_streak);
             }
         });
     });
@@ -492,7 +492,15 @@ fn publish_health_now() {
     let target = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some((d, _)) = target else { return };
     let mut streak = 0;
-    publish_or_report(&d, HEALTH_FILE, &health_body(now()), &mut streak);
+    publish_health(&d, &mut streak);
+}
+
+// The timer and session transitions share .health.json.tmp. Serialize the snapshot too:
+// an old sample must not overwrite a newer transition after waiting for the writer.
+fn publish_health(dir: &Path, streak: &mut u64) {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    publish_or_report(dir, HEALTH_FILE, &health_body(now()), streak);
 }
 
 /// Record the stage of a failed connection attempt, if the error carries one. Only the stage
@@ -646,6 +654,30 @@ mod tests {
         assert!(ev["link_switches_total"].as_u64().unwrap() >= 1);
         assert!(ev["last_rotation_unix"].is_u64() && ev["last_link_switch_unix"].is_u64());
         unsafe { std::env::remove_var("RUNTIME_DIRECTORY") };
+    }
+
+    #[test]
+    fn concurrent_health_publishers_leave_complete_snapshots() {
+        let dir = std::env::temp_dir().join(format!("baft-health-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let mut streak = 0;
+                    for _ in 0..32 {
+                        publish_health(&dir, &mut streak);
+                        assert_eq!(streak, 0);
+                        let bytes = std::fs::read(dir.join(HEALTH_FILE)).unwrap();
+                        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(body["pid"], std::process::id());
+                    }
+                });
+            }
+        });
+        assert!(!dir.join(".health.json.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A write that cannot happen is an error, not a silent no-op: the datagram publisher has to
