@@ -4,7 +4,7 @@ version = "0.6.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Authenticated TCP forwarding for BAFT-TUNNEL"
-license = "LicenseRef-Proprietary"
+license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]

@@ -1,0 +1,18 @@
+BAFT-TUNNEL — licensing scope
+
+The project-owned Rust core and web panels, and their corresponding source,
+build, test, installation and documentation files, in this licensed revision
+are offered under GNU AGPL version 3 only (SPDX: AGPL-3.0-only). See LICENSE.
+Copyright remains with the respective rightsholders. This license applies
+only to material for which the project owner has licensing authority.
+
+Excluded from the grant:
+* android/ (Android operator application); not relicensed by this decision.
+* Third-party works used by the covered software, including dependencies,
+  the Vazirmatn fonts (SIL OFL 1.1; see panel/fonts/OFL.txt), and separate
+  engines; their original notices and licence terms remain applicable.
+* Earlier proprietary releases, private repositories, and BAFT-One.
+
+The separate BAFT engine remains governed by its upstream licence, exact
+pinned source and notices. No third-party licence is modified here.
+The covered software is provided without warranty as described in LICENSE.

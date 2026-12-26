@@ -8,7 +8,7 @@ A security-first, Linux-native tunnel platform built around authenticated connec
 
 <br />
 
-**Public repository, all rights reserved · Rust core · TCP + TLS 1.3 · Direct / Reverse**
+**Public repository · AGPL-3.0-only core and web panels · Rust core · TCP + TLS 1.3 · Direct / Reverse**
 
 <img alt="release" src="https://img.shields.io/badge/release-v0.5.0-blue">
 <img alt="status" src="https://img.shields.io/badge/status-not%20production--ready-red">
@@ -237,9 +237,11 @@ The authoritative phase model and delivery order are maintained in [docs/PRODUCT
 
 ## Repository access and use
 
-The source is publicly viewable on GitHub, but this is an owner-controlled project and **no open-source license is granted**: all rights are reserved. Do not redistribute, sublicense, or reuse this code without the owner's explicit written permission.
+The BAFT-TUNNEL project-owned Rust core, web panels, and corresponding source and supporting build, test, installation and documentation files are licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (SPDX: `AGPL-3.0-only`). See [NOTICE](NOTICE) for the scope and third-party exceptions.
 
-The licence metadata is now consistent: `panel-react/package.json` declares `LicenseRef-Proprietary`, matching `Cargo.toml` and this statement. The owner chose Option A on 2026-12-07 (see [docs/LICENSING_METADATA.md](docs/LICENSING_METADATA.md)); the panel is the owner's own work and no third-party AGPL source was copied into it.
+The owner approved this change on 26 December 2026. Earlier proprietary releases are not retroactively relicensed by this decision. The Android operator application under `android/` is outside the scope of this grant; third-party code, fonts, and separately distributed engines retain their respective licences. No licence is granted for BAFT-One or any private repository by this change.
+
+If you distribute covered binaries, comply with the AGPL's source and notice requirements. Users interacting remotely with a modified covered program must have the source opportunity required by section 13. See [the licensing record and release checklist](docs/LICENSING_METADATA.md).
 
 ---
 
