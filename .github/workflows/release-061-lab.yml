@@ -1,0 +1,88 @@
+name: Published 0.6.1 two-host transport acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        required: true
+        type: string
+        description: Type RUN_RELEASE_061_LAB to test the published Linux binary on the established pair
+permissions:
+  contents: read
+  checks: read
+concurrency:
+  group: baft-tunnel-trusted-lab-hosts
+  cancel-in-progress: false
+jobs:
+  release-transport:
+    if: github.repository == 'zarkmakerburg/BAFT-TUNNEL' && github.ref == 'refs/heads/main' && inputs.confirm == 'RUN_RELEASE_061_LAB'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: baft-tunnel-lab
+    env:
+      CANDIDATE_SHA: 75c69b155b6c4be525ad69b34328cd6bbc991274
+      BINARY_SHA256: a7edd2c0114483a902c807cc4475a765e900d3badf9c2cd1099a3382f0c4fc60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require reviewed release ancestry and exact published bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$CANDIDATE_SHA" "$GITHUB_SHA"
+          test "$(git rev-parse 'refs/tags/v0.6.1^{commit}')" = "$CANDIDATE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+          for check in rust ubuntu-2204-baseline lab-config; do
+            jq -e --arg key "$check" '[.check_runs[] | select(.name==$key)] | length>0 and all(.conclusion=="success")' "$RUNNER_TEMP/checks.json" >/dev/null
+          done
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 120 \
+            https://github.com/zarkmakerburg/BAFT-TUNNEL/releases/download/v0.6.1/baft-tunnel-v0.6.1-linux-x86_64 -o "$RUNNER_TEMP/release-bin"
+          echo "$BINARY_SHA256  $RUNNER_TEMP/release-bin" | sha256sum --check --status
+          chmod 700 "$RUNNER_TEMP/release-bin"
+      - name: Direct pairing and reconnect
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+          LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+          CANDIDATE_BINARY: ${{ runner.temp }}/release-bin
+        run: bash lab/trusted/phase1-cli-pair.sh
+      - name: Reverse acceptance and teardown
+        env:
+          LAB_IRAN_HOST: ${{ secrets.LAB_IRAN_HOST }}
+          LAB_ABROAD_HOST: ${{ secrets.LAB_ABROAD_HOST }}
+          LAB_SSH_PRIVATE_KEY: ${{ secrets.LAB_SSH_PRIVATE_KEY }}
+          LAB_SSH_KNOWN_HOSTS: ${{ secrets.LAB_SSH_KNOWN_HOSTS }}
+          LAB_IRAN_SSH_USER: ${{ vars.LAB_IRAN_SSH_USER }}
+          LAB_ABROAD_SSH_USER: ${{ vars.LAB_ABROAD_SSH_USER }}
+          LAB_IRAN_SSH_PORT: ${{ vars.LAB_IRAN_SSH_PORT }}
+          LAB_ABROAD_SSH_PORT: ${{ vars.LAB_ABROAD_SSH_PORT }}
+          SOAK: '120'
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/release-bin"
+          echo "$BINARY_SHA256  $candidate" | sha256sum --check --status
+          install -D -m 0755 "$candidate" target/release/baft-tunnel
+          trap 'rm -f "$RUNNER_TEMP/rev-lab-id_ed25519" "$RUNNER_TEMP/rev-lab-known_hosts"' EXIT
+          previous_umask=$(umask)
+          umask 077
+          printf '%s\n' "$LAB_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/rev-lab-id_ed25519"
+          printf '%s\n' "$LAB_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/rev-lab-known_hosts"
+          chmod 600 "$RUNNER_TEMP/rev-lab-id_ed25519" "$RUNNER_TEMP/rev-lab-known_hosts"
+          unset LAB_SSH_PRIVATE_KEY LAB_SSH_KNOWN_HOSTS
+          umask "$previous_umask"
+          export SSH_KEY_FILE="$RUNNER_TEMP/rev-lab-id_ed25519"
+          export SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/rev-lab-known_hosts"
+          export MVP_BINARY="$PWD/target/release/baft-tunnel"
+          export BAFT_TUNNEL_BINARY="$PWD/target/release/baft-tunnel"
+          export MVP_SOURCE="$CANDIDATE_SHA"
+          export LAB_SOAK_SECONDS=0 LAB_IMPAIR=0 LAB_SETUP=0 LAB_ROLLOVER=0
+          export LAB_REVERSE=0 LAB_MVP=0 LAB_OPS=0 LAB_AGENT_SVC=0
+          export LAB_REVERSE_ACCEPT="$SOAK"
+          bash lab/real-hosts/phase1-two-host-e2e.sh
